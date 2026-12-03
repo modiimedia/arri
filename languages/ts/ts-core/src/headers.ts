@@ -1,6 +1,3 @@
-/**
- * Header keys that map to message fields. They cannot be used as custom headers.
- */
 export const RESERVED_HEADERS = [
     'req-id',
     'content-type',

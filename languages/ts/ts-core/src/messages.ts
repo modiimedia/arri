@@ -662,3 +662,23 @@ export function parseServerMessage(
     }
     return Ok(result.value);
 }
+
+export function unwrapReqId(msg: Message): string | undefined {
+    switch (msg.type) {
+        case 'HEARTBEAT':
+        case 'CONNECTION_START':
+        case 'GOAWAY':
+            return undefined;
+        case 'CANCEL':
+        case 'ERROR':
+        case 'INVOCATION':
+        case 'OK':
+        case 'STREAM_DATA':
+        case 'STREAM_END':
+        case 'STREAM_START':
+            return msg.reqId;
+        default:
+            msg satisfies never;
+            return undefined;
+    }
+}

@@ -163,8 +163,8 @@ describe('round trip', () => {
         test(name, () => {
             expect(text(encodeMessage(msg))).toBe(encoded);
             const result = parseMessage(utf8(encoded));
-            expect(result.success).toBe(true);
-            if (!result.success) return;
+            expect(result.ok).toBe(true);
+            if (!result.ok) return;
             expect(toComparable(result.value)).toStrictEqual(toComparable(msg));
         });
     }
@@ -181,8 +181,8 @@ describe('binary bodies', () => {
             body: nonUtf8BodyContainingHeadTerminator,
         });
         const result = parseMessage(encoded);
-        expect(result.success).toBe(true);
-        if (!result.success || result.value.type !== 'STREAM_DATA') return;
+        expect(result.ok).toBe(true);
+        if (!result.ok || result.value.type !== 'STREAM_DATA') return;
         expect(result.value.body).toStrictEqual(
             nonUtf8BodyContainingHeadTerminator,
         );
@@ -195,7 +195,7 @@ describe('binary bodies', () => {
             body: nonUtf8BodyContainingHeadTerminator,
         });
         const result = parseMessage(encoded);
-        if (!result.success || result.value.type !== 'OK') {
+        if (!result.ok || result.value.type !== 'OK') {
             throw new Error('expected OK message');
         }
         expect(result.value.body?.buffer).toBe(encoded.buffer);
@@ -209,7 +209,7 @@ describe('binary bodies', () => {
                 body: new Uint8Array(),
             }),
         );
-        if (!result.success || result.value.type !== 'OK') {
+        if (!result.ok || result.value.type !== 'OK') {
             throw new Error('expected OK message');
         }
         expect(result.value.body).toBeUndefined();
@@ -283,96 +283,97 @@ describe('parsing', () => {
     const parse = (input: string) => parseMessage(utf8(input));
 
     test('rejects other protocol versions', () => {
-        expect(parse('ARRIRPC/1 HEARTBEAT\n\n').success).toBe(false);
+        expect(parse('ARRIRPC/1 HEARTBEAT\n\n').ok).toBe(false);
     });
     test('rejects missing header terminator', () => {
-        expect(parse('ARRIRPC/0 HEARTBEAT\n').success).toBe(false);
-        expect(parseMessage(new Uint8Array()).success).toBe(false);
+        expect(parse('ARRIRPC/0 HEARTBEAT\n').ok).toBe(false);
+        expect(parseMessage(new Uint8Array()).ok).toBe(false);
     });
     test('rejects non-ASCII and control characters in the head', () => {
-        expect(parse('ARRIRPC/0 OK\nreq-id: 1\nx-foo: café\n\n').success).toBe(
+        expect(parse('ARRIRPC/0 OK\nreq-id: 1\nx-foo: café\n\n').ok).toBe(
             false,
         );
-        expect(parse('ARRIRPC/0 OK\nreq-id: 1\nx-foo: a\rb\n\n').success).toBe(
+        expect(parse('ARRIRPC/0 OK\nreq-id: 1\nx-foo: a\rb\n\n').ok).toBe(
             false,
         );
-        expect(parse('ARRIRPC/0 OK\r\nx-foo: 1\r\n\r\n').success).toBe(false);
+        expect(parse('ARRIRPC/0 OK\r\nx-foo: 1\r\n\r\n').ok).toBe(false);
         const input = new Uint8Array([
             ...utf8('ARRIRPC/0 OK\nreq-id: 1\nx-foo: '),
             0xff,
             ...utf8('\n\n'),
         ]);
-        expect(parseMessage(input).success).toBe(false);
+        expect(parseMessage(input).ok).toBe(false);
     });
     test('allows non-ASCII bytes in the body', () => {
         const result = parse('ARRIRPC/0 OK\nreq-id: 1\n\ncafé');
-        expect(result.success).toBe(true);
+        expect(result.ok).toBe(true);
     });
     test('rejects unknown message types', () => {
-        expect(parse('ARRIRPC/0 FOO\n\n').success).toBe(false);
+        expect(parse('ARRIRPC/0 FOO\n\n').ok).toBe(false);
     });
     test('header keys are case-insensitive', () => {
         const result = parse(
             'ARRIRPC/0 OK\nReq-ID: 5\nContent-Type: application/json\nX-Foo: bar\n\n',
         );
-        expect(result).toStrictEqual({
-            success: true,
-            value: {
-                type: 'OK',
-                reqId: '5',
-                contentType: 'application/json',
-                headers: new ArriHeaders({ 'x-foo': 'bar' }),
-                body: undefined,
-            },
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        expect(result.value).toStrictEqual({
+            type: 'OK',
+            reqId: '5',
+            contentType: 'application/json',
+            headers: new ArriHeaders({ 'x-foo': 'bar' }),
+            body: undefined,
         });
     });
     test('rejects duplicate headers (case-insensitive)', () => {
         expect(
-            parse('ARRIRPC/0 OK\nreq-id: 1\nx-foo: 1\nx-foo: 2\n\n').success,
+            parse('ARRIRPC/0 OK\nreq-id: 1\nx-foo: 1\nx-foo: 2\n\n').ok,
         ).toBe(false);
         expect(
-            parse('ARRIRPC/0 OK\nreq-id: 1\nX-Foo: 1\nx-foo: 2\n\n').success,
+            parse('ARRIRPC/0 OK\nreq-id: 1\nX-Foo: 1\nx-foo: 2\n\n').ok,
         ).toBe(false);
     });
     test('allows header keys that collide with Object.prototype properties', () => {
         const result = parse(
             'ARRIRPC/0 OK\nreq-id: 1\nconstructor: 1\n__proto__: 2\n\n',
         );
-        expect(result).toStrictEqual({
-            success: true,
-            value: {
-                type: 'OK',
-                reqId: '1',
-                contentType: undefined,
-                headers: new ArriHeaders([
-                    ['constructor', '1'],
-                    ['__proto__', '2'],
-                ]),
-                body: undefined,
-            },
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        expect(result.value).toStrictEqual({
+            type: 'OK',
+            reqId: '1',
+            contentType: undefined,
+            headers: new ArriHeaders([
+                ['constructor', '1'],
+                ['__proto__', '2'],
+            ]),
+            body: undefined,
         });
     });
     test('trims spaces and tabs from header values', () => {
         const result = parse(
             'ARRIRPC/0 STREAM_END\nreq-id:\t 1 \t\nreason:   done  \n\n',
         );
-        expect(result).toStrictEqual({
-            success: true,
-            value: { type: 'STREAM_END', reqId: '1', reason: 'done' },
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        expect(result.value).toStrictEqual({
+            type: 'STREAM_END',
+            reqId: '1',
+            reason: 'done',
         });
     });
     test('rejects invalid req-ids', () => {
-        expect(parse('ARRIRPC/0 OK\nreq-id: \n\n').success).toBe(false);
-        expect(parse('ARRIRPC/0 OK\nreq-id: a b\n\n').success).toBe(false);
-        expect(
-            parse(`ARRIRPC/0 OK\nreq-id: ${'a'.repeat(129)}\n\n`).success,
-        ).toBe(false);
+        expect(parse('ARRIRPC/0 OK\nreq-id: \n\n').ok).toBe(false);
+        expect(parse('ARRIRPC/0 OK\nreq-id: a b\n\n').ok).toBe(false);
+        expect(parse(`ARRIRPC/0 OK\nreq-id: ${'a'.repeat(129)}\n\n`).ok).toBe(
+            false,
+        );
     });
     test('ignores headers reserved for transport bindings', () => {
         const result = parse(
             'ARRIRPC/0 OK\nreq-id: 1\nArri-Connection-Id: abc\nx-foo: bar\n\n',
         );
-        if (!result.success || result.value.type !== 'OK') {
+        if (!result.ok || result.value.type !== 'OK') {
             throw new Error('expected OK message');
         }
         expect(result.value.headers.toJSON()).toStrictEqual({ 'x-foo': 'bar' });
@@ -381,10 +382,11 @@ describe('parsing', () => {
         const result = parse(
             'ARRIRPC/0 HEARTBEAT\nreq-id: 1\nx-unknown: foo\n\n',
         );
-        expect(result).toStrictEqual({
-            success: true,
-            value: { type: 'HEARTBEAT', heartbeatInterval: undefined },
-        });
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        expect(result.value.type).toBe('HEARTBEAT');
+        if (result.value.type !== 'HEARTBEAT') return;
+        expect(result.value.heartbeatInterval).toBe(undefined);
     });
     test('requires a req-id on messages that belong to a call', () => {
         for (const firstLine of [
@@ -395,27 +397,25 @@ describe('parsing', () => {
             'STREAM_END',
             'CANCEL',
         ]) {
-            expect(parse(`ARRIRPC/0 ${firstLine}\n\n`).success).toBe(false);
+            expect(parse(`ARRIRPC/0 ${firstLine}\n\n`).ok).toBe(false);
         }
     });
     test('allows ERROR without a req-id (connection-level error)', () => {
-        expect(parse('ARRIRPC/0 ERROR\n\n').success).toBe(true);
+        expect(parse('ARRIRPC/0 ERROR\n\n').ok).toBe(true);
     });
     test('enforces message direction', () => {
+        expect(parseClientMessage(utf8('ARRIRPC/0 OK\nreq-id: 1\n\n')).ok).toBe(
+            false,
+        );
         expect(
-            parseClientMessage(utf8('ARRIRPC/0 OK\nreq-id: 1\n\n')).success,
-        ).toBe(false);
-        expect(
-            parseServerMessage(utf8('ARRIRPC/0 CANCEL\nreq-id: 1\n\n')).success,
+            parseServerMessage(utf8('ARRIRPC/0 CANCEL\nreq-id: 1\n\n')).ok,
         ).toBe(false);
         for (const type of ['STREAM_START', 'STREAM_DATA', 'STREAM_END']) {
             expect(
-                parseClientMessage(utf8(`ARRIRPC/0 ${type}\nreq-id: 1\n\n`))
-                    .success,
+                parseClientMessage(utf8(`ARRIRPC/0 ${type}\nreq-id: 1\n\n`)).ok,
             ).toBe(true);
             expect(
-                parseServerMessage(utf8(`ARRIRPC/0 ${type}\nreq-id: 1\n\n`))
-                    .success,
+                parseServerMessage(utf8(`ARRIRPC/0 ${type}\nreq-id: 1\n\n`)).ok,
             ).toBe(true);
         }
     });
@@ -426,47 +426,47 @@ describe('req-id recovery on parse failure', () => {
         parseMessage(typeof input === 'string' ? utf8(input) : input);
 
     test('unknown message type', () => {
-        expect(parse('ARRIRPC/0 FOO\nreq-id: 7\n\n')).toStrictEqual({
-            success: false,
-            error: expect.any(String),
-            reqId: '7',
-        });
+        const parseResult = parse('ARRIRPC/0 FOO\nreq-id: 7\n\n');
+        expect(parseResult.ok).toBe(false);
+        if (parseResult.ok) return;
+        expect(parseResult.error.message.length).toBeGreaterThan(0);
+        expect(parseResult.error.reqId).toBe('7');
     });
     test('unsupported protocol version', () => {
         const result = parse('ARRIRPC/9 INVOCATION foo\nreq-id: 7\n\n');
-        expect(!result.success && result.reqId).toBe('7');
+        expect(!result.ok && result.error.reqId).toBe('7');
     });
     test('invalid header elsewhere in the message', () => {
         const result = parse(
             'ARRIRPC/0 INVOCATION foo\nnot a header\nREQ-ID: 7\n\n',
         );
-        expect(!result.success && result.reqId).toBe('7');
+        expect(!result.ok && result.error.reqId).toBe('7');
     });
     test('non-ASCII byte elsewhere in the head', () => {
         const result = parse(
             'ARRIRPC/0 INVOCATION foo\nreq-id: 7\nx-foo: é\n\n',
         );
-        expect(!result.success && result.reqId).toBe('7');
+        expect(!result.ok && result.error.reqId).toBe('7');
     });
     test('missing head terminator', () => {
         const result = parse('ARRIRPC/0 INVOCATION foo\nreq-id: 7\n');
-        expect(!result.success && result.reqId).toBe('7');
+        expect(!result.ok && result.error.reqId).toBe('7');
     });
     test('wrong direction', () => {
         const result = parseServerMessage(
             utf8('ARRIRPC/0 INVOCATION foo\nreq-id: 7\n\n'),
         );
-        expect(!result.success && result.reqId).toBe('7');
+        expect(!result.ok && result.error.reqId).toBe('7');
     });
     test('no req-id available', () => {
         const result = parse('ARRIRPC/0 FOO\n\n');
-        expect(result).toStrictEqual({
-            success: false,
-            error: expect.any(String),
-        });
+        expect(result.ok).toBe(false);
+        if (result.ok) return;
+        expect(result.error.message.length).toBeGreaterThan(0);
+        expect(result.error.reqId).toBe(undefined);
     });
     test('invalid req-id is not recovered', () => {
         const result = parse('ARRIRPC/0 FOO\nreq-id: a b\n\n');
-        expect(!result.success && result.reqId).toBe(undefined);
+        expect(!result.ok && result.error.reqId).toBe(undefined);
     });
 });

@@ -1,4 +1,4 @@
-import { ArriHeaders, Message, ServerMessage } from '@arrirpc/core';
+import { ArriHeaders, ServerMessage, unwrapReqId } from '@arrirpc/core';
 import { a } from '@arrirpc/schema';
 
 import { ArriApp } from './core';
@@ -48,7 +48,7 @@ class ReqResponseStore {
         return len;
     }
     push(msg: ServerMessage) {
-        const id = reqId(msg);
+        const id = unwrapReqId(msg);
         if (!id) {
             this.connectionMessages.push(msg);
             return;
@@ -116,27 +116,7 @@ class ReqResponseStore {
     }
 }
 
-function reqId(msg: Message): string | undefined {
-    switch (msg.type) {
-        case 'HEARTBEAT':
-        case 'CONNECTION_START':
-        case 'GOAWAY':
-            return undefined;
-        case 'CANCEL':
-        case 'ERROR':
-        case 'INVOCATION':
-        case 'OK':
-        case 'STREAM_DATA':
-        case 'STREAM_END':
-        case 'STREAM_START':
-            return msg.reqId;
-        default:
-            msg satisfies never;
-            return undefined;
-    }
-}
-
-test('simulate transport send/receive', async () => {
+test('unary rpcs', async () => {
     const app = new ArriApp();
 
     const User = a.object({

@@ -108,7 +108,7 @@ describe('valid messages', () => {
         describe(fixture.name, () => {
             test('parses', () => {
                 const result = parseMessage(input);
-                if (!result.success) throw new Error(result.error);
+                if (!result.ok) throw new Error(result.error.message);
                 expect(toComparable(result.value)).toStrictEqual(
                     toComparable(expected),
                 );
@@ -120,11 +120,11 @@ describe('valid messages', () => {
             } else {
                 test('re-encodes to an equivalent and stable canonical message', () => {
                     const parsed = parseMessage(input);
-                    if (!parsed.success) throw new Error(parsed.error);
+                    if (!parsed.ok) throw new Error(parsed.error.message);
                     const canonicalEncoding = encodeMessage(parsed.value);
                     expect(canonicalEncoding).not.toStrictEqual(input);
                     const reparsed = parseMessage(canonicalEncoding);
-                    if (!reparsed.success) throw new Error(reparsed.error);
+                    if (!reparsed.ok) throw new Error(reparsed.error.message);
                     expect(toComparable(reparsed.value)).toStrictEqual(
                         toComparable(expected),
                     );
@@ -135,20 +135,16 @@ describe('valid messages', () => {
             }
             test('client parser only accepts client messages', () => {
                 const result = parseClientMessage(input);
-                expect(result.success).toBe(
-                    clientTypes.includes(expected.type),
-                );
-                if (!result.success) {
-                    expect(result.reqId).toBe(fixture.message.reqId);
+                expect(result.ok).toBe(clientTypes.includes(expected.type));
+                if (!result.ok) {
+                    expect(result.error.reqId).toBe(fixture.message.reqId);
                 }
             });
             test('server parser only accepts server messages', () => {
                 const result = parseServerMessage(input);
-                expect(result.success).toBe(
-                    serverTypes.includes(expected.type),
-                );
-                if (!result.success) {
-                    expect(result.reqId).toBe(fixture.message.reqId);
+                expect(result.ok).toBe(serverTypes.includes(expected.type));
+                if (!result.ok) {
+                    expect(result.error.reqId).toBe(fixture.message.reqId);
                 }
             });
             test('fails to parse when truncated before the end of the head', () => {
@@ -156,9 +152,7 @@ describe('valid messages', () => {
                 expect(headEnd).toBeGreaterThan(0);
                 for (let i = 0; i <= headEnd + 1; i++) {
                     const result = parseMessage(input.subarray(0, i));
-                    expect(result.success, `truncated to ${i} bytes`).toBe(
-                        false,
-                    );
+                    expect(result.ok, `truncated to ${i} bytes`).toBe(false);
                 }
             });
         });
@@ -176,10 +170,10 @@ describe('invalid messages', () => {
             ] as const) {
                 test(`${parserName} fails and recovers the req-id`, () => {
                     const result = parse(input);
-                    expect(result.success).toBe(false);
-                    if (result.success) return;
-                    expect(result.error.length).toBeGreaterThan(0);
-                    expect(result.reqId).toBe(fixture.reqId);
+                    expect(result.ok).toBe(false);
+                    if (result.ok) return;
+                    expect(result.error.message.length).toBeGreaterThan(0);
+                    expect(result.error.reqId).toBe(fixture.reqId);
                 });
             }
         });
