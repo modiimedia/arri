@@ -52,7 +52,7 @@ export type RpcHandlerInStream<TIn, TOut> = (
 export type RpcHandlerOutStream<TIn, TOut> = (
     input: TIn,
     call: RpcCall,
-) => AsyncIterable<TOut> | Iterable<TOut>;
+) => MaybePromise<AsyncIterable<TOut> | Iterable<TOut>>;
 
 export type RpcHandlerDuplexStream<TIn, TOut> = (
     input: AsyncIterable<TIn>,
@@ -82,11 +82,11 @@ export function defineInStreamRpc<TIn, TOut>(
 
 export function defineOutStreamRpc<TIn, TOut>(
     input: RpcBuilder<TIn, TOut, 'out_stream'>,
-) {
+): Rpc<TIn, TOut> {
     return {
         type: 'out_stream',
         ...input,
-    } satisfies Rpc<TIn, TOut>;
+    } satisfies OutStreamRpc<TIn, TOut>;
 }
 
 export function defineDuplexStreamRpc<TIn, TOut>(

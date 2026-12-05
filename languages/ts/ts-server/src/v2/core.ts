@@ -15,7 +15,7 @@ import {
 } from '@arrirpc/schema';
 
 import { RpcCall } from './context';
-import { ArriError } from './errors';
+import { ArriError, defineError } from './errors';
 import { Middleware } from './middleware';
 import { MessageReceiver } from './receiver';
 import { Rpc } from './rpc';
@@ -26,6 +26,10 @@ export class ArriApp {
     private procedures: Map<string, Rpc<any, any>> = new Map();
     private middlewares: Middleware[] = [];
     private transports: Map<string, TransportAdapter> = new Map();
+    private writeStreams: Map<string, AsyncIterable<any> | Iterable<any>> =
+        new Map();
+    private readStreams: Map<string, AsyncIterable<any> | Iterable<any>> =
+        new Map();
 
     use(middleware: Middleware): void;
     use(transport: TransportAdapter): void;
@@ -220,6 +224,66 @@ export class ArriApp {
                 break;
             }
             case 'out_stream': {
+                const input = this.parseBody(
+                    rpc.input,
+                    msg.contentType,
+                    msg.body,
+                );
+                if (!input.ok) {
+                    const errorBody: ArriErrorPayload = {
+                        code: 'INVALID_INPUT',
+                        type: 'invalid_input',
+                        data: input.error,
+                        message: errorMessageFromErrors(input.error),
+                    };
+                    await transport.send({
+                        type: 'ERROR',
+                        reqId: msg.reqId,
+                        contentType: call.contentType,
+                        headers: new ArriHeaders(),
+                        body: textEncoder.encode(JSON.stringify(errorBody)),
+                    });
+                    return;
+                }
+                const output = await rpc.handler(input.value, call);
+                await transport.send({
+                    type: 'STREAM_START',
+                    contentType: msg.contentType,
+                    headers: new ArriHeaders(),
+                    reqId: msg.reqId,
+                });
+                for await (const item of output) {
+                    const serializeResult = this.serializeBody(
+                        rpc.output,
+                        msg.contentType,
+                        item,
+                    );
+                    if (!serializeResult.ok) {
+                        const error = defineError('OUTPUT_ENCODING_ERROR', {
+                            data: serializeResult.error,
+                            message: errorMessageFromErrors(
+                                serializeResult.error,
+                            ),
+                        });
+                        await transport.send(
+                            error.toMessage({
+                                reqId: msg.reqId,
+                                contentType: msg.contentType,
+                            }),
+                        );
+                        return;
+                    }
+                    await transport.send({
+                        type: 'STREAM_DATA',
+                        reqId: msg.reqId,
+                        body: serializeResult.value,
+                    });
+                }
+                await transport.send({
+                    type: 'STREAM_END',
+                    reqId: msg.reqId,
+                    reason: undefined,
+                });
                 break;
             }
             case 'duplex_stream': {
@@ -239,14 +303,18 @@ export class ArriApp {
                     await this.handleInvocation(transport, msg);
                     return;
                 }
-                case 'STREAM_START':
+                case 'STREAM_START': {
                     break;
-                case 'STREAM_DATA':
+                }
+                case 'STREAM_DATA': {
                     break;
-                case 'STREAM_END':
+                }
+                case 'STREAM_END': {
                     break;
-                case 'CANCEL':
+                }
+                case 'CANCEL': {
                     break;
+                }
                 default: {
                     msg satisfies never;
                 }

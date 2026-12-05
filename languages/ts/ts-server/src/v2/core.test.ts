@@ -3,7 +3,7 @@ import { a } from '@arrirpc/schema';
 
 import { ArriApp } from './core';
 import { defineError } from './errors';
-import { defineRpc } from './rpc';
+import { defineOutStreamRpc, defineRpc } from './rpc';
 import { TestAdapter } from './transport';
 
 const textEncoder = new TextEncoder();
@@ -289,4 +289,35 @@ test('unary rpcs', async () => {
             }),
         },
     ] satisfies ServerMessage[]);
+});
+
+test('output stream rpcs', async () => {
+    const app = new ArriApp();
+    const WatchMessagesInput = a.object({ channelId: a.string() });
+    const ChatMessage = a.object({
+        id: a.string(),
+        channelId: a.string(),
+        userId: a.string(),
+        content: a.string(),
+    });
+    type ChatMessage = a.infer<typeof ChatMessage>;
+    const messages = new Map<string, ServerMessage[]>();
+    const transport = new TestAdapter((msg) => {
+        const reqId = unwrapReqId(msg) ?? '';
+        const list = messages.get(reqId) ?? [];
+        list.push(msg);
+        messages.set(reqId, list);
+    });
+    app.use(transport);
+
+    app.rpc(
+        'chat.watchMessages',
+        defineOutStreamRpc({
+            input: WatchMessagesInput,
+            output: ChatMessage,
+            handler(_, __) {
+                throw new Error('unimplemented');
+            },
+        }),
+    );
 });
