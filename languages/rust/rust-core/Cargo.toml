@@ -24,6 +24,12 @@ time = ["dep:time"]
 indexmap = ["dep:indexmap"]
 # Implements serde's `Serialize` / `Deserialize` for arri's own types (Timestamp, Nullable, Value, etc.)
 serde = ["dep:serde"]
+# Implements sqlx 0.9's `Type`, `Encode`, and `Decode` for `arri::sqlx::Json<T>`, `Value`, `Nullable<T>`, and `Timestamp` on PostgreSQL
+sqlx-postgres = ["dep:sqlx", "sqlx/postgres", "sqlx/json"]
+# Implements sqlx 0.9's `Type`, `Encode`, and `Decode` for `arri::sqlx::Json<T>`, `Value`, `Nullable<T>`, and `Timestamp` on MySQL
+sqlx-mysql = ["dep:sqlx", "sqlx/mysql"]
+# Implements sqlx 0.9's `Type`, `Encode`, and `Decode` for `arri::sqlx::Json<T>`, `Value`, `Nullable<T>`, and `Timestamp` on SQLite
+sqlx-sqlite = ["dep:sqlx", "dep:sqlx-sqlite"]
 
 [dependencies]
 arri_derive = { path = "../rust-derive", version = "0.86.1", optional = true }
@@ -33,12 +39,19 @@ chrono = { version = "0.4", optional = true, default-features = false }
 time = { version = "0.3", optional = true, default-features = false }
 indexmap = { version = "2", optional = true }
 serde = { version = "1", optional = true, default-features = false, features = ["std"] }
+sqlx = { version = "0.9", optional = true, default-features = false }
+# `sqlx` has no SQLite feature that avoids forcing either `bundled` or `unbundled` (`buildtime_bindgen`),
+# so depend on `sqlx-sqlite` with no features here; `sqlx = "0.9"` keeps its patch version in lockstep
+# and lets downstream crates choose bundled vs. unbundled SQLite via their own `sqlx` features.
+sqlx-sqlite = { version = "0.9", optional = true, default-features = false }
 
 [dev-dependencies]
 chrono = { version = "0.4", default-features = false, features = ["serde", "alloc"] }
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json.workspace = true
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "derive"] }
+tokio = { version = "1", features = ["macros", "rt"] }
 trybuild = "1"
 
 [[bench]]

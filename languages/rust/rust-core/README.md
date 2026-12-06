@@ -96,12 +96,25 @@ every attribute.
 | `derive`   | yes     | `#[derive(Arri)]`                                                       |
 | `chrono`   | no      | support for `chrono::DateTime<Utc>` and `chrono::DateTime<FixedOffset>`      |
 | `time`     | no      | support for `time::OffsetDateTime` and `time::UtcDateTime`                   |
-| `indexmap` | no      | support for `indexmap::IndexMap<String, V>`                                  |
-| `serde`    | no      | serde `Serialize` / `Deserialize` for arri's own types (`Timestamp`, `Nullable`, `Value`, etc.) |
+| `indexmap`      | no      | support for `indexmap::IndexMap<String, V>`                                                                  |
+| `serde`         | no      | serde `Serialize` / `Deserialize` for arri's own types (`Timestamp`, `Nullable`, `Value`, etc.)              |
+| `sqlx-postgres` | no      | `sqlx` 0.9 `Type` / `Encode` / `Decode` (and `PgHasArrayType`) for `sqlx::Json`, `Value`, `Nullable`, `Timestamp` on PostgreSQL |
+| `sqlx-mysql`    | no      | `sqlx` 0.9 `Type` / `Encode` / `Decode` for `sqlx::Json`, `Value`, `Nullable`, and `Timestamp` on MySQL      |
+| `sqlx-sqlite`   | no      | `sqlx` 0.9 `Type` / `Encode` / `Decode` for `sqlx::Json`, `Value`, `Nullable`, and `Timestamp` on SQLite     |
+
+### sqlx timestamp notes
+
+- **PostgreSQL**: `Timestamp` maps to `TIMESTAMPTZ`. Columns declared as `TIMESTAMP` (without time
+  zone) are rejected when decoding; use `TIMESTAMPTZ` or cast in the query (`created_at::timestamptz`).
+- **SQLite**: `Timestamp` is stored as fixed-width UTC text (`YYYY-MM-DDTHH:MM:SS.fffffffffZ`), so
+  `ORDER BY` and range comparisons follow chronological order. SQLite's `CURRENT_TIMESTAMP` and
+  `datetime()` write `YYYY-MM-DD HH:MM:SS` instead. Those values still decode (as UTC) but don't sort
+  correctly against arri-written values, so avoid mixing them in one column or compare through
+  `unixepoch(column)`.
 
 ## Minimum supported Rust version
 
-Rust 1.88. The derive's output also works in crates using older editions (2018 and 2021).
+Rust 1.88 (Rust 1.94 when any `sqlx-*` feature is enabled, as required by `sqlx` 0.9). The derive's output also works in crates using older editions (2018 and 2021).
 
 ## License
 
