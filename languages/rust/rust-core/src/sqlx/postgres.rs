@@ -1,13 +1,13 @@
-use sqlx_core::{
+use ::sqlx::{
+    TypeInfo, ValueRef,
     decode::Decode as SqlxDecode,
     encode::{Encode as SqlxEncode, IsNull},
     error::BoxDynError,
-    type_info::TypeInfo,
+    postgres::{
+        PgArgumentBuffer, PgHasArrayType, PgTypeInfo, PgValueFormat, PgValueRef, Postgres,
+        types::Oid,
+    },
     types::{JsonValue, Type as SqlxType},
-    value::ValueRef,
-};
-use sqlx_postgres::{
-    PgArgumentBuffer, PgHasArrayType, PgTypeInfo, PgValueFormat, PgValueRef, Postgres, types::Oid,
 };
 
 use super::{Json, parse_sql_timestamp};

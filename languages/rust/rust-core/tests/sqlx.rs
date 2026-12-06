@@ -189,6 +189,70 @@ mod sqlite_integration {
     }
 
     #[tokio::test]
+    async fn sqlite_timestamp_ordering_and_range_queries() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query(
+            r#"
+            CREATE TABLE events (
+                id INTEGER PRIMARY KEY,
+                at DATETIME NOT NULL
+            )
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Mix non-UTC offsets and varying fractional-second precisions out of chronological order
+        let samples = [
+            (1i64, "2001-01-01T08:00:00-08:00"),   // 16:00:00.000000000Z
+            (2, "2001-01-01T10:00:00Z"),           // 10:00:00.000000000Z
+            (3, "2001-01-01T16:00:00.000001Z"),    // 16:00:00.000001000Z
+            (4, "2001-01-01T16:00:00.001Z"),       // 16:00:00.001000000Z
+            (5, "2001-01-01T16:00:00.000000001Z"), // 16:00:00.000000001Z
+            (6, "2001-01-01T21:30:00+05:30"),      // 16:00:00.000000000Z (same instant as id=1)
+        ];
+
+        for (id, raw) in samples {
+            let ts = Timestamp::parse(raw).unwrap();
+            sqlx::query("INSERT INTO events (id, at) VALUES (?, ?)")
+                .bind(id)
+                .bind(ts)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+
+        // ORDER BY must match chronological order (with id tie-breaker for equal instants)
+        let ordered_ids: Vec<i64> =
+            sqlx::query_scalar("SELECT id FROM events ORDER BY at ASC, id ASC")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(ordered_ids, vec![2, 1, 6, 5, 3, 4]);
+
+        // Range query using non-UTC bound must match UTC-normalized rows
+        let lower = Timestamp::parse("2001-01-01T08:00:00-08:00").unwrap();
+        let upper = Timestamp::parse("2001-01-01T16:00:00.001Z").unwrap();
+        let in_range: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM events WHERE at >= ? AND at < ? ORDER BY at ASC, id ASC",
+        )
+        .bind(lower)
+        .bind(upper)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(in_range, vec![1, 6, 5, 3]);
+
+        // Stored format is accepted by SQLite's built-in datetime/unixepoch functions
+        let epoch: i64 = sqlx::query_scalar("SELECT unixepoch(at) FROM events WHERE id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(epoch, 978_364_800);
+    }
+
+    #[tokio::test]
     async fn sqlite_decode_errors_propagate_arri_errors() {
         let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
         let err = sqlx::query_scalar::<_, Json<UserSettings>>("SELECT '{\"theme\":123}'")

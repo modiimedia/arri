@@ -1,7 +1,9 @@
-//! Optional [sqlx](https://docs.rs/sqlx) integration (`sqlx-postgres`, `sqlx-mysql`, `sqlx-sqlite`).
+//! Optional [sqlx](https://docs.rs/sqlx) `0.9` integration (`sqlx-postgres`, `sqlx-mysql`, `sqlx-sqlite`).
+//!
+//! Enabling any `sqlx-*` feature targets `sqlx` `0.9` (which requires Rust 1.94+).
 //!
 //! Wrap any type implementing [`Encode`] / [`Decode`] in [`Json`] to bind or fetch it as a SQL
-//! JSON column without requiring `serde` or `serde_json`:
+//! JSON column without requiring `serde` or `serde_json` in your model types:
 //!
 //! ```rust,ignore
 //! use arri::{Arri, Nullable, Timestamp, Value, sqlx::Json};
@@ -33,14 +35,12 @@ use std::{
     ops::{Deref, DerefMut},
 };
 
-use sqlx_core::{
-    database::Database,
+use ::sqlx::{
+    Database, TypeInfo, ValueRef,
     decode::Decode as SqlxDecode,
     encode::{Encode as SqlxEncode, IsNull},
     error::BoxDynError,
-    type_info::TypeInfo,
     types::Type as SqlxType,
-    value::ValueRef,
 };
 
 use crate::{
@@ -198,7 +198,7 @@ where
 {
     fn encode_by_ref(
         &self,
-        buf: &mut <DB as Database>::ArgumentBuffer<'q>,
+        buf: &mut <DB as Database>::ArgumentBuffer,
     ) -> Result<IsNull, BoxDynError> {
         <Json<&Self> as SqlxEncode<'q, DB>>::encode(Json(self), buf)
     }
@@ -245,7 +245,7 @@ where
     }
 
     #[inline]
-    fn encode(self, buf: &mut <DB as Database>::ArgumentBuffer<'q>) -> Result<IsNull, BoxDynError> {
+    fn encode(self, buf: &mut <DB as Database>::ArgumentBuffer) -> Result<IsNull, BoxDynError> {
         match self {
             Nullable::Present(value) => value.encode(buf),
             Nullable::Null => Ok(IsNull::Yes),
@@ -255,7 +255,7 @@ where
     #[inline]
     fn encode_by_ref(
         &self,
-        buf: &mut <DB as Database>::ArgumentBuffer<'q>,
+        buf: &mut <DB as Database>::ArgumentBuffer,
     ) -> Result<IsNull, BoxDynError> {
         match self {
             Nullable::Present(value) => value.encode_by_ref(buf),

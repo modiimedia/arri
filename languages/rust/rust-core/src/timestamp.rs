@@ -210,7 +210,7 @@ impl Timestamp {
     }
 
     /// Calendar components in UTC: `(year, month, day, hour, minute, second, nanos)`.
-    #[cfg(feature = "sqlx-mysql")]
+    #[cfg(any(feature = "sqlx-mysql", feature = "sqlx-sqlite"))]
     pub(crate) fn utc_components(&self) -> (i64, u32, u32, u32, u32, u32, u32) {
         let days = self.secs.div_euclid(SECS_PER_DAY);
         let secs_of_day = self.secs.rem_euclid(SECS_PER_DAY) as u32;

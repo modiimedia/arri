@@ -1,11 +1,11 @@
-use sqlx_core::{
+use ::sqlx::{
+    TypeInfo,
     decode::Decode as SqlxDecode,
     encode::{Encode as SqlxEncode, IsNull},
     error::BoxDynError,
-    type_info::TypeInfo,
+    mysql::{MySql, MySqlTypeInfo, MySqlValueRef},
     types::Type as SqlxType,
 };
-use sqlx_mysql::{MySql, MySqlTypeInfo, MySqlValueRef};
 
 use super::{Json, parse_sql_timestamp};
 use crate::{Decode, Encode, Timestamp};

@@ -98,13 +98,13 @@ every attribute.
 | `time`     | no      | support for `time::OffsetDateTime` and `time::UtcDateTime`                   |
 | `indexmap`      | no      | support for `indexmap::IndexMap<String, V>`                                                                  |
 | `serde`         | no      | serde `Serialize` / `Deserialize` for arri's own types (`Timestamp`, `Nullable`, `Value`, etc.)              |
-| `sqlx-postgres` | no      | `sqlx` `Type` / `Encode` / `Decode` (and `PgHasArrayType`) for `sqlx::Json`, `Value`, `Nullable`, `Timestamp` on PostgreSQL |
-| `sqlx-mysql`    | no      | `sqlx` `Type` / `Encode` / `Decode` for `sqlx::Json`, `Value`, `Nullable`, and `Timestamp` on MySQL          |
-| `sqlx-sqlite`   | no      | `sqlx` `Type` / `Encode` / `Decode` for `sqlx::Json`, `Value`, `Nullable`, and `Timestamp` on SQLite         |
+| `sqlx-postgres` | no      | `sqlx` 0.9 `Type` / `Encode` / `Decode` (and `PgHasArrayType`) for `sqlx::Json`, `Value`, `Nullable`, `Timestamp` on PostgreSQL |
+| `sqlx-mysql`    | no      | `sqlx` 0.9 `Type` / `Encode` / `Decode` for `sqlx::Json`, `Value`, `Nullable`, and `Timestamp` on MySQL      |
+| `sqlx-sqlite`   | no      | `sqlx` 0.9 `Type` / `Encode` / `Decode` for `sqlx::Json`, `Value`, `Nullable`, and `Timestamp` on SQLite     |
 
 ## Minimum supported Rust version
 
-Rust 1.88. The derive's output also works in crates using older editions (2018 and 2021).
+Rust 1.88 (Rust 1.94 when any `sqlx-*` feature is enabled, as required by `sqlx` 0.9). The derive's output also works in crates using older editions (2018 and 2021).
 
 ## License
 

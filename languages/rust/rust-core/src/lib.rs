@@ -55,9 +55,9 @@
 //! | `time`     | no      | arri traits for `time::OffsetDateTime` and `time::UtcDateTime` |
 //! | `indexmap`      | no      | arri traits for `indexmap::IndexMap<String, V>` |
 //! | `serde`         | no      | serde `Serialize` / `Deserialize` for arri's own types ([`Timestamp`], [`Nullable`], [`Value`], [`Number`], [`Primitive`]) and `Serialize` for [`TypeDef`] / [`Metadata`] / [`AppDef`] |
-//! | `sqlx-postgres` | no      | `sqlx` `Type` / `Encode` / `Decode` (and `PgHasArrayType`) for [`sqlx::Json`], [`Value`], [`Nullable`], and [`Timestamp`] on PostgreSQL |
-//! | `sqlx-mysql`    | no      | `sqlx` `Type` / `Encode` / `Decode` for [`sqlx::Json`], [`Value`], [`Nullable`], and [`Timestamp`] on MySQL |
-//! | `sqlx-sqlite`   | no      | `sqlx` `Type` / `Encode` / `Decode` for [`sqlx::Json`], [`Value`], [`Nullable`], and [`Timestamp`] on SQLite |
+//! | `sqlx-postgres` | no      | `sqlx` 0.9 `Type` / `Encode` / `Decode` (and `PgHasArrayType`) for [`sqlx::Json`], [`Value`], [`Nullable`], and [`Timestamp`] on PostgreSQL |
+//! | `sqlx-mysql`    | no      | `sqlx` 0.9 `Type` / `Encode` / `Decode` for [`sqlx::Json`], [`Value`], [`Nullable`], and [`Timestamp`] on MySQL |
+//! | `sqlx-sqlite`   | no      | `sqlx` 0.9 `Type` / `Encode` / `Decode` for [`sqlx::Json`], [`Value`], [`Nullable`], and [`Timestamp`] on SQLite |
 
 // allows the derive macro output (which references `::arri`) to be used inside this crate
 extern crate self as arri;
