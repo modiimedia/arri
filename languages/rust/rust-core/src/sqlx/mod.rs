@@ -29,6 +29,18 @@
 //!
 //! When using `sqlx`'s compile-time checked macros (`query!`, `query_as!`), use SQLx's column
 //! type override syntax (e.g. `settings AS "settings: arri::sqlx::Json<UserSettings>"`).
+//!
+//! # Timestamp columns
+//!
+//! - **PostgreSQL**: [`Timestamp`] maps to `TIMESTAMPTZ` (`timestamp with time zone`). Columns
+//!   declared as `TIMESTAMP` (`timestamp without time zone`) are rejected as incompatible when
+//!   decoding; declare them as `TIMESTAMPTZ` or cast in the query (e.g. `created_at::timestamptz`).
+//! - **SQLite**: [`Timestamp`] is stored as `TEXT` in a fixed-width UTC format
+//!   (`YYYY-MM-DDTHH:MM:SS.fffffffffZ`) so that text comparisons (`ORDER BY`, `<`, `>`,
+//!   `BETWEEN`) follow chronological order. SQLite's own `CURRENT_TIMESTAMP` and `datetime()`
+//!   produce `YYYY-MM-DD HH:MM:SS` (a space instead of `T`, no fraction). Those values still decode
+//!   (as UTC), but they do not sort correctly against values written by arri. Avoid mixing the two
+//!   in one column, or compare through `unixepoch(column)` / `julianday(column)`.
 
 use std::{
     borrow::Cow,
