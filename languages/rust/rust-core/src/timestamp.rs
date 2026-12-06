@@ -38,6 +38,13 @@ const MIN_SECS: i64 = -62_167_219_200;
 const MAX_SECS: i64 = 253_402_300_799;
 /// RFC 3339 offsets are limited to +/-23:59
 const MAX_OFFSET_MINUTES: i16 = 23 * 60 + 59;
+/// Maximum SQL timezone offset with seconds precision (+/-23:59:59)
+#[cfg(any(
+    feature = "sqlx-postgres",
+    feature = "sqlx-mysql",
+    feature = "sqlx-sqlite"
+))]
+const MAX_OFFSET_SECS: i32 = 23 * 3600 + 59 * 60 + 59;
 
 /// An error produced when creating or parsing a [`Timestamp`]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +65,15 @@ impl TimestampError {
 
     fn invalid_format(reason: &'static str) -> Self {
         Self::new(format!("invalid RFC 3339 timestamp: {reason}"))
+    }
+
+    #[cfg(any(
+        feature = "sqlx-postgres",
+        feature = "sqlx-mysql",
+        feature = "sqlx-sqlite"
+    ))]
+    pub(crate) fn invalid_sql_format(reason: &'static str) -> Self {
+        Self::new(format!("invalid SQL timestamp: {reason}"))
     }
 }
 
@@ -151,7 +167,11 @@ impl Timestamp {
         }
     }
 
-    /// Construct a timestamp from validated calendar components and a UTC offset in minutes.
+    /// Construct a timestamp from validated calendar components and a UTC offset in seconds.
+    ///
+    /// When `offset_secs` is not a whole number of minutes (e.g. historical PostgreSQL offsets
+    /// such as `+05:53:28`), the exact UTC instant is preserved and `offset_minutes` is normalized
+    /// to `0` (UTC).
     #[cfg(any(
         feature = "sqlx-postgres",
         feature = "sqlx-mysql",
@@ -166,40 +186,47 @@ impl Timestamp {
         minute: u32,
         second: u32,
         nanos: u32,
-        offset_minutes: i16,
+        offset_secs: i32,
     ) -> Result<Self, TimestampError> {
         if !(0..=9999).contains(&year) {
             return Err(TimestampError::out_of_range());
         }
         if !(1..=12).contains(&month) {
-            return Err(TimestampError::invalid_format(
+            return Err(TimestampError::invalid_sql_format(
                 "month must be between 01 and 12",
             ));
         }
         if day < 1 || day > days_in_month(year, month) {
-            return Err(TimestampError::invalid_format(
+            return Err(TimestampError::invalid_sql_format(
                 "day is out of range for the month",
             ));
         }
         if hour > 23 || minute > 59 || second > 59 {
-            return Err(TimestampError::invalid_format("time is out of range"));
+            return Err(TimestampError::invalid_sql_format("time is out of range"));
         }
         if nanos >= NANOS_PER_SEC {
             return Err(TimestampError::new(
                 "nanoseconds must be less than 1,000,000,000",
             ));
         }
-        if !(-MAX_OFFSET_MINUTES..=MAX_OFFSET_MINUTES).contains(&offset_minutes) {
+        if !(-MAX_OFFSET_SECS..=MAX_OFFSET_SECS).contains(&offset_secs) {
             return Err(TimestampError::new(
-                "UTC offset must be between -23:59 and +23:59",
+                "UTC offset must be between -23:59:59 and +23:59:59",
             ));
         }
         let local = days_from_civil(year, month, day) * SECS_PER_DAY
             + hour as i64 * 3600
             + minute as i64 * 60
             + second as i64;
-        let secs = local - offset_minutes as i64 * 60;
-        if !(MIN_SECS..=MAX_SECS).contains(&secs) || !(MIN_SECS..=MAX_SECS).contains(&local) {
+        let secs = local - offset_secs as i64;
+        let offset_minutes = if offset_secs % 60 == 0 {
+            (offset_secs / 60) as i16
+        } else {
+            0
+        };
+        if !(MIN_SECS..=MAX_SECS).contains(&secs)
+            || (offset_minutes != 0 && !(MIN_SECS..=MAX_SECS).contains(&local))
+        {
             return Err(TimestampError::out_of_range());
         }
         Ok(Self {

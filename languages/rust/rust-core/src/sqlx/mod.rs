@@ -291,9 +291,11 @@ where
 /// Accepts RFC 3339 as well as common SQL variants:
 /// - `YYYY-MM-DD HH:MM:SS` (and `YYYY-MM-DD HH:MM` for SQLite)
 /// - optional fractional seconds (`.f` through nanosecond precision)
-/// - optional timezone specifier: `Z`/`z`, `±HH`, `±HH:MM`, or `±HHMM`
+/// - optional timezone specifier: `Z`/`z`, `±HH`, `±HH:MM`, `±HHMM`, `±HH:MM:SS`, or `±HHMMSS`
 ///
 /// When `allow_naive_utc` is `true`, timestamps without a timezone offset are interpreted as UTC.
+/// Offsets with non-zero seconds (e.g. historical PostgreSQL offsets like `+05:53:28`) are
+/// converted to the exact UTC instant with `offset_minutes = 0`.
 pub(crate) fn parse_sql_timestamp(
     input: &str,
     allow_naive_utc: bool,
@@ -304,27 +306,29 @@ pub(crate) fn parse_sql_timestamp(
     let b = input.as_bytes();
     // shortest valid naive input with minutes: "YYYY-MM-DD HH:MM" (16 bytes)
     if b.len() < 16 {
-        return Err(Timestamp::parse(input).unwrap_err());
+        return Err(TimestampError::invalid_sql_format("input is too short"));
     }
     let year = parse_ascii_digits(b, 0, 4)? as i64;
     if b[4] != b'-' || b[7] != b'-' {
-        return Err(Timestamp::parse(input).unwrap_err());
+        return Err(TimestampError::invalid_sql_format("expected \"-\" in date"));
     }
     let month = parse_ascii_digits(b, 5, 2)?;
     let day = parse_ascii_digits(b, 8, 2)?;
     if !matches!(b[10], b'T' | b't' | b' ') {
-        return Err(Timestamp::parse(input).unwrap_err());
+        return Err(TimestampError::invalid_sql_format(
+            "expected \"T\" or space between date and time",
+        ));
     }
     let hour = parse_ascii_digits(b, 11, 2)?;
     if b[13] != b':' {
-        return Err(Timestamp::parse(input).unwrap_err());
+        return Err(TimestampError::invalid_sql_format("expected \":\" in time"));
     }
     let minute = parse_ascii_digits(b, 14, 2)?;
 
     let mut pos = 16;
     let second = if b.get(pos) == Some(&b':') {
         if b.len() < pos + 3 {
-            return Err(Timestamp::parse(input).unwrap_err());
+            return Err(TimestampError::invalid_sql_format("incomplete seconds"));
         }
         let s = parse_ascii_digits(b, pos + 1, 2)?;
         pos += 3;
@@ -344,66 +348,78 @@ pub(crate) fn parse_sql_timestamp(
             pos += 1;
         }
         if pos == start {
-            return Err(Timestamp::parse(input).unwrap_err());
+            return Err(TimestampError::invalid_sql_format(
+                "expected fractional seconds after \".\"",
+            ));
         }
     }
 
     let rest = &b[pos..];
-    let offset_minutes: i16 = match rest {
+    let offset_secs: i32 = match rest {
         [] if allow_naive_utc => 0,
+        [] => {
+            return Err(TimestampError::invalid_sql_format(
+                "missing timezone offset",
+            ));
+        }
         [b'Z' | b'z'] => 0,
         [sign @ (b'+' | b'-'), tz @ ..] => {
-            let sign: i16 = if *sign == b'-' { -1 } else { 1 };
-            let (tz_h, tz_m) = match tz {
+            let sign: i32 = if *sign == b'-' { -1 } else { 1 };
+            let (tz_h, tz_m, tz_s) = match tz {
                 // +HH (Postgres text format, e.g. `+00`, `-08`)
-                [h1, h2] if h1.is_ascii_digit() && h2.is_ascii_digit() => {
-                    (parse_ascii_digits(tz, 0, 2)?, 0)
-                }
+                [_, _] => (parse_ascii_digits(tz, 0, 2)?, 0, 0),
                 // +HHMM
-                [h1, h2, m1, m2]
-                    if h1.is_ascii_digit()
-                        && h2.is_ascii_digit()
-                        && m1.is_ascii_digit()
-                        && m2.is_ascii_digit() =>
-                {
-                    (parse_ascii_digits(tz, 0, 2)?, parse_ascii_digits(tz, 2, 2)?)
-                }
+                [_, _, _, _] => (
+                    parse_ascii_digits(tz, 0, 2)?,
+                    parse_ascii_digits(tz, 2, 2)?,
+                    0,
+                ),
                 // +HH:MM
-                [h1, h2, b':', m1, m2]
-                    if h1.is_ascii_digit()
-                        && h2.is_ascii_digit()
-                        && m1.is_ascii_digit()
-                        && m2.is_ascii_digit() =>
-                {
-                    (parse_ascii_digits(tz, 0, 2)?, parse_ascii_digits(tz, 3, 2)?)
+                [_, _, b':', _, _] => (
+                    parse_ascii_digits(tz, 0, 2)?,
+                    parse_ascii_digits(tz, 3, 2)?,
+                    0,
+                ),
+                // +HHMMSS
+                [_, _, _, _, _, _] => (
+                    parse_ascii_digits(tz, 0, 2)?,
+                    parse_ascii_digits(tz, 2, 2)?,
+                    parse_ascii_digits(tz, 4, 2)?,
+                ),
+                // +HH:MM:SS (historical Postgres text format offsets, e.g. `+05:53:28`)
+                [_, _, b':', _, _, b':', _, _] => (
+                    parse_ascii_digits(tz, 0, 2)?,
+                    parse_ascii_digits(tz, 3, 2)?,
+                    parse_ascii_digits(tz, 6, 2)?,
+                ),
+                _ => {
+                    return Err(TimestampError::invalid_sql_format(
+                        "invalid timezone offset",
+                    ));
                 }
-                _ => return Err(Timestamp::parse(input).unwrap_err()),
             };
-            if tz_h > 23 || tz_m > 59 {
-                return Err(Timestamp::parse(input).unwrap_err());
+            if tz_h > 23 || tz_m > 59 || tz_s > 59 {
+                return Err(TimestampError::invalid_sql_format(
+                    "timezone offset is out of range",
+                ));
             }
-            sign * (tz_h * 60 + tz_m) as i16
+            sign * (tz_h * 3600 + tz_m * 60 + tz_s) as i32
         }
-        _ => return Err(Timestamp::parse(input).unwrap_err()),
+        _ => {
+            return Err(TimestampError::invalid_sql_format(
+                "invalid timezone offset",
+            ));
+        }
     };
 
-    Timestamp::from_date_time(
-        year,
-        month,
-        day,
-        hour,
-        minute,
-        second,
-        nanos,
-        offset_minutes,
-    )
+    Timestamp::from_date_time(year, month, day, hour, minute, second, nanos, offset_secs)
 }
 
 fn parse_ascii_digits(b: &[u8], start: usize, len: usize) -> Result<u32, TimestampError> {
     let mut value = 0u32;
     for &byte in &b[start..start + len] {
         if !byte.is_ascii_digit() {
-            return Err(Timestamp::parse("").unwrap_err());
+            return Err(TimestampError::invalid_sql_format("expected ASCII digit"));
         }
         value = value * 10 + (byte - b'0') as u32;
     }
@@ -440,6 +456,75 @@ mod tests {
         // Reject naive when timezone is required
         assert!(parse_sql_timestamp("2001-01-01 16:00:00", false).is_err());
         assert!(parse_sql_timestamp("not-a-timestamp", true).is_err());
+    }
+
+    #[test]
+    fn parse_sql_timestamp_postgres_second_precision_offsets() {
+        // Historical Asia/Kolkata LMT offset (+05:53:28) -> exact UTC instant, normalized to UTC
+        let kolkata = parse_sql_timestamp("1900-01-01 05:53:28+05:53:28", false).unwrap();
+        assert_eq!(kolkata.to_rfc3339(), "1900-01-01T00:00:00.000Z");
+        assert_eq!(kolkata.offset_minutes(), 0);
+
+        // Historical America/New_York LMT offset (-04:56:02) with fractional seconds
+        let nyc = parse_sql_timestamp("1883-11-18 12:03:58.5-04:56:02", false).unwrap();
+        assert_eq!(nyc.to_rfc3339(), "1883-11-18T17:00:00.500Z");
+        assert_eq!(nyc.offset_minutes(), 0);
+
+        // Compact ±HHMMSS form also works
+        let compact = parse_sql_timestamp("1900-01-01 05:53:28+055328", false).unwrap();
+        assert_eq!(compact, kolkata);
+        assert_eq!(compact.offset_minutes(), 0);
+
+        // Whole-minute ±HH:MM:00 preserves offset_minutes
+        let whole_min = parse_sql_timestamp("2001-01-01 21:30:00+05:30:00", false).unwrap();
+        assert_eq!(whole_min.offset_minutes(), 330);
+        assert_eq!(whole_min.to_rfc3339(), "2001-01-01T21:30:00.000+05:30");
+
+        // Out-of-range offset seconds rejected
+        let err = parse_sql_timestamp("1900-01-01 05:53:28+05:53:60", false).unwrap_err();
+        assert!(err.to_string().contains("timezone offset is out of range"));
+    }
+
+    #[test]
+    fn parse_sql_timestamp_error_messages_describe_failure() {
+        let cases = [
+            ("2001-01-01", true, "input is too short"),
+            ("200x-01-01 16:00:00", true, "expected ASCII digit"),
+            ("2001/01/01 16:00:00", true, "expected \"-\" in date"),
+            (
+                "2001-01-01_16:00:00",
+                true,
+                "expected \"T\" or space between date and time",
+            ),
+            ("2001-01-01 16-00:00", true, "expected \":\" in time"),
+            ("2001-01-01 16:00:5", true, "incomplete seconds"),
+            (
+                "2001-01-01 16:00:00.",
+                true,
+                "expected fractional seconds after \".\"",
+            ),
+            ("2001-01-01 16:00:00", false, "missing timezone offset"),
+            ("2001-01-01 16:00:00+5", false, "invalid timezone offset"),
+            (
+                "2001-01-01 16:00:00+25:00",
+                false,
+                "timezone offset is out of range",
+            ),
+            (
+                "2001-13-01 16:00:00+00",
+                false,
+                "month must be between 01 and 12",
+            ),
+        ];
+
+        for (input, allow_naive, expected) in cases {
+            let err = parse_sql_timestamp(input, allow_naive).unwrap_err();
+            let msg = err.to_string();
+            assert!(
+                msg.contains(expected),
+                "input {input:?}: expected error containing {expected:?}, got {msg:?}"
+            );
+        }
     }
 
     #[cfg(feature = "derive")]
