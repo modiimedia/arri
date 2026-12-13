@@ -12,6 +12,11 @@ use crate::{Decode, Encode, Timestamp};
 
 // --- Json<T> ---
 
+// A column declared as `JSON` has NUMERIC affinity in SQLite, so a JSON document that is a bare
+// number (e.g. `1.5` or `42`) is stored as `REAL` / `INTEGER` instead of `TEXT`. SQLite keeps the
+// full value when it does that, so those storage classes are accepted too and converted back to
+// JSON text before decoding.
+
 impl<T: ?Sized> SqlxType<Sqlite> for Json<T> {
     fn type_info() -> SqliteTypeInfo {
         <str as SqlxType<Sqlite>>::type_info()
@@ -19,6 +24,8 @@ impl<T: ?Sized> SqlxType<Sqlite> for Json<T> {
 
     fn compatible(ty: &SqliteTypeInfo) -> bool {
         <&str as SqlxType<Sqlite>>::compatible(ty)
+            || <i64 as SqlxType<Sqlite>>::compatible(ty)
+            || <f64 as SqlxType<Sqlite>>::compatible(ty)
     }
 }
 
@@ -34,8 +41,19 @@ impl<T: Encode + ?Sized> SqlxEncode<'_, Sqlite> for Json<T> {
 
 impl<'r, T: Decode> SqlxDecode<'r, Sqlite> for Json<T> {
     fn decode(value: SqliteValueRef<'r>) -> Result<Self, BoxDynError> {
-        let s = <&str as SqlxDecode<Sqlite>>::decode(value)?;
-        crate::json::from_str(s).map(Json).map_err(Into::into)
+        let result = match value.type_info().name() {
+            "INTEGER" => {
+                let n = <i64 as SqlxDecode<Sqlite>>::decode(value)?;
+                crate::json::from_str(&n.to_string())
+            }
+            "REAL" => {
+                let n = <f64 as SqlxDecode<Sqlite>>::decode(value)?;
+                // arri's float formatting writes the shortest digits that round trip
+                crate::json::from_str(&crate::json::to_string(&n)?)
+            }
+            _ => crate::json::from_str(<&str as SqlxDecode<Sqlite>>::decode(value)?),
+        };
+        result.map(Json).map_err(Into::into)
     }
 }
 

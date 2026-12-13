@@ -30,6 +30,13 @@
 //! When using `sqlx`'s compile-time checked macros (`query!`, `query_as!`), use SQLx's column
 //! type override syntax (e.g. `settings AS "settings: arri::sqlx::Json<UserSettings>"`).
 //!
+//! # JSON columns
+//!
+//! - **SQLite**: prefer declaring JSON columns as `TEXT`. SQLite has no `JSON` type, so a column
+//!   declared `JSON` gets NUMERIC affinity and stores documents that are a bare number (`1.5`,
+//!   `42`) as `REAL` / `INTEGER`. [`Json<T>`] and [`Value`] still decode those values, but `TEXT`
+//!   keeps every document as written and is required for `STRICT` tables.
+//!
 //! # Timestamp columns
 //!
 //! - **PostgreSQL**: [`Timestamp`] maps to `TIMESTAMPTZ` (`timestamp with time zone`). Columns
@@ -74,7 +81,8 @@ mod sqlite;
 /// - **PostgreSQL** (`sqlx-postgres`): maps to `JSONB` (and decodes both `JSONB` and `JSON`).
 ///   Also implements `PgHasArrayType` so `Vec<Json<T>>` works with `JSONB[]` / `JSON[]`.
 /// - **MySQL** (`sqlx-mysql`): maps to `JSON` (and accepts string/blob types).
-/// - **SQLite** (`sqlx-sqlite`): maps to `TEXT`.
+/// - **SQLite** (`sqlx-sqlite`): maps to `TEXT`. Also decodes `INTEGER` / `REAL` values, which SQLite
+///   stores for bare JSON numbers in columns with NUMERIC affinity (e.g. columns declared `JSON`).
 ///
 /// `Json<T>` also forwards Arri's own [`Type`], [`Encode`], and [`Decode`] traits transparently
 /// to `T`, so it can be embedded inside `#[derive(Arri)]` structs if needed.

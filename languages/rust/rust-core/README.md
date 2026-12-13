@@ -102,11 +102,14 @@ every attribute.
 | `sqlx-mysql`    | no      | `sqlx` 0.9 `Type` / `Encode` / `Decode` for `sqlx::Json`, `Value`, `Nullable`, and `Timestamp` on MySQL      |
 | `sqlx-sqlite`   | no      | `sqlx` 0.9 `Type` / `Encode` / `Decode` for `sqlx::Json`, `Value`, `Nullable`, and `Timestamp` on SQLite     |
 
-### sqlx timestamp notes
+### sqlx notes
 
-- **PostgreSQL**: `Timestamp` maps to `TIMESTAMPTZ`. Columns declared as `TIMESTAMP` (without time
+- **SQLite JSON columns**: declare them as `TEXT`. A column declared `JSON` gets NUMERIC affinity,
+  so documents that are a bare number (`1.5`, `42`) are stored as `REAL` / `INTEGER`. `Json<T>` and
+  `Value` still decode those, but `TEXT` keeps every document as written and works with `STRICT` tables.
+- **PostgreSQL timestamps**: `Timestamp` maps to `TIMESTAMPTZ`. Columns declared as `TIMESTAMP` (without time
   zone) are rejected when decoding; use `TIMESTAMPTZ` or cast in the query (`created_at::timestamptz`).
-- **SQLite**: `Timestamp` is stored as fixed-width UTC text (`YYYY-MM-DDTHH:MM:SS.fffffffffZ`), so
+- **SQLite timestamps**: `Timestamp` is stored as fixed-width UTC text (`YYYY-MM-DDTHH:MM:SS.fffffffffZ`), so
   `ORDER BY` and range comparisons follow chronological order. SQLite's `CURRENT_TIMESTAMP` and
   `datetime()` write `YYYY-MM-DD HH:MM:SS` instead. Those values still decode (as UTC) but don't sort
   correctly against arri-written values, so avoid mixing them in one column or compare through

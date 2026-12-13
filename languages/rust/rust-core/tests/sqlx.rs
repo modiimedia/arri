@@ -253,6 +253,75 @@ mod sqlite_integration {
     }
 
     #[tokio::test]
+    async fn sqlite_json_column_with_numeric_affinity() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        // `JSON` isn't a SQLite type, so this column gets NUMERIC affinity and stores bare JSON
+        // numbers as INTEGER / REAL instead of TEXT.
+        sqlx::query("CREATE TABLE docs (id INTEGER PRIMARY KEY, data JSON NOT NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let insert = |id: i64| sqlx::query("INSERT INTO docs (id, data) VALUES (?, ?)").bind(id);
+        insert(1).bind(Json(1.5f64)).execute(&pool).await.unwrap();
+        insert(2).bind(Json(42i32)).execute(&pool).await.unwrap();
+        insert(3)
+            .bind(Json(0.1f64 + 0.2f64))
+            .execute(&pool)
+            .await
+            .unwrap();
+        insert(4)
+            .bind(Value::Number(arri::Number::Float(-2.5e-8)))
+            .execute(&pool)
+            .await
+            .unwrap();
+        insert(5)
+            .bind(Value::Number(arri::Number::Int(-7)))
+            .execute(&pool)
+            .await
+            .unwrap();
+        insert(6)
+            .bind(Json(String::from("12")))
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let storage: Vec<String> = sqlx::query_scalar("SELECT typeof(data) FROM docs ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            storage,
+            ["real", "integer", "real", "real", "integer", "text"]
+        );
+
+        async fn get<T: arri::Decode + Send + Unpin>(pool: &SqlitePool, id: i64) -> T {
+            sqlx::query_scalar::<_, Json<T>>("SELECT data FROM docs WHERE id = ?")
+                .bind(id)
+                .fetch_one(pool)
+                .await
+                .unwrap()
+                .into_inner()
+        }
+        assert_eq!(get::<f64>(&pool, 1).await, 1.5);
+        assert_eq!(get::<i32>(&pool, 2).await, 42);
+        assert_eq!(get::<f64>(&pool, 3).await, 0.1 + 0.2);
+        assert_eq!(get::<f64>(&pool, 4).await, -2.5e-8);
+        assert_eq!(get::<String>(&pool, 6).await, "12");
+
+        let value: Value = sqlx::query_scalar("SELECT data FROM docs WHERE id = 4")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(value.as_number().map(|n| n.as_f64()), Some(-2.5e-8));
+        let value: Nullable<Value> = sqlx::query_scalar("SELECT data FROM docs WHERE id = 5")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(value, Present(Value::Number(arri::Number::Int(-7))));
+    }
+
+    #[tokio::test]
     async fn sqlite_decode_errors_propagate_arri_errors() {
         let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
         let err = sqlx::query_scalar::<_, Json<UserSettings>>("SELECT '{\"theme\":123}'")
