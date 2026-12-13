@@ -83,7 +83,9 @@ fn decode_mysql_timestamp_bytes(bytes: &[u8]) -> Result<Timestamp, BoxDynError> 
     if bytes.is_empty() {
         return Err("empty MySQL timestamp buffer".into());
     }
-    // Binary format starts with a length byte of 0, 4, 7, or 11 (never an ASCII digit '0'..='9').
+    // `MySqlValueRef::format()` is `pub(crate)` in `sqlx-mysql`, so the format is detected from the
+    // bytes instead: binary values start with a length byte of 0, 4, 7, or 11 that matches the
+    // payload length, while text values always start with an ASCII digit ('0'..='9' is 48..=57).
     let len = bytes[0];
     if matches!(len, 0 | 4 | 7 | 11) && bytes.len() == 1 + len as usize {
         return decode_mysql_binary_datetime(&bytes[1..]);

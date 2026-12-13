@@ -25,7 +25,7 @@ indexmap = ["dep:indexmap"]
 # Implements serde's `Serialize` / `Deserialize` for arri's own types (Timestamp, Nullable, Value, etc.)
 serde = ["dep:serde"]
 # Implements sqlx 0.9's `Type`, `Encode`, and `Decode` for `arri::sqlx::Json<T>`, `Value`, `Nullable<T>`, and `Timestamp` on PostgreSQL
-sqlx-postgres = ["dep:sqlx", "sqlx/postgres", "sqlx/json"]
+sqlx-postgres = ["dep:sqlx", "sqlx/postgres"]
 # Implements sqlx 0.9's `Type`, `Encode`, and `Decode` for `arri::sqlx::Json<T>`, `Value`, `Nullable<T>`, and `Timestamp` on MySQL
 sqlx-mysql = ["dep:sqlx", "sqlx/mysql"]
 # Implements sqlx 0.9's `Type`, `Encode`, and `Decode` for `arri::sqlx::Json<T>`, `Value`, `Nullable<T>`, and `Timestamp` on SQLite

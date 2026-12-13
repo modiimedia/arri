@@ -7,11 +7,20 @@ use ::sqlx::{
         PgArgumentBuffer, PgHasArrayType, PgTypeInfo, PgValueFormat, PgValueRef, Postgres,
         types::Oid,
     },
-    types::{JsonValue, Type as SqlxType},
+    types::Type as SqlxType,
 };
 
 use super::{Json, parse_sql_timestamp};
 use crate::{Decode, Encode, Nullable, Timestamp, Value, json::JsonEncoder};
+
+/// Built-in PostgreSQL OIDs for the JSON types.
+///
+/// `sqlx` only exposes these through `sqlx::types::JsonValue`, which requires its `json` feature
+/// (and therefore `serde_json`), so they are declared here instead.
+const PG_JSON_OID: Oid = Oid(114);
+const PG_JSON_ARRAY_OID: Oid = Oid(199);
+const PG_JSONB_OID: Oid = Oid(3802);
+const PG_JSONB_ARRAY_OID: Oid = Oid(3807);
 
 /// PostgreSQL's `jsonb` binary format version prefix.
 const JSONB_VERSION: u8 = 1;
@@ -27,23 +36,26 @@ const PG_TIMESTAMPTZ_ARRAY_OID: Oid = Oid(1185);
 
 // --- Json<T> ---
 
+// Compared with `==` (like `sqlx::types::Json<T>`) so domains over `json` / `jsonb` match too.
+
 impl<T: ?Sized> SqlxType<Postgres> for Json<T> {
     fn type_info() -> PgTypeInfo {
-        <JsonValue as SqlxType<Postgres>>::type_info()
+        PgTypeInfo::with_oid(PG_JSONB_OID)
     }
 
     fn compatible(ty: &PgTypeInfo) -> bool {
-        <JsonValue as SqlxType<Postgres>>::compatible(ty)
+        *ty == PgTypeInfo::with_oid(PG_JSONB_OID) || *ty == PgTypeInfo::with_oid(PG_JSON_OID)
     }
 }
 
 impl<T> PgHasArrayType for Json<T> {
     fn array_type_info() -> PgTypeInfo {
-        <JsonValue as PgHasArrayType>::array_type_info()
+        PgTypeInfo::with_oid(PG_JSONB_ARRAY_OID)
     }
 
     fn array_compatible(ty: &PgTypeInfo) -> bool {
-        <JsonValue as PgHasArrayType>::array_compatible(ty)
+        *ty == PgTypeInfo::with_oid(PG_JSONB_ARRAY_OID)
+            || *ty == PgTypeInfo::with_oid(PG_JSON_ARRAY_OID)
     }
 }
 
@@ -61,7 +73,7 @@ impl<'r, T: Decode> SqlxDecode<'r, Postgres> for Json<T> {
         let mut buf = value.as_bytes()?;
 
         if value.format() == PgValueFormat::Binary
-            && value.type_info().as_ref() == &<JsonValue as SqlxType<Postgres>>::type_info()
+            && *value.type_info() == PgTypeInfo::with_oid(PG_JSONB_OID)
         {
             match buf.first() {
                 Some(&JSONB_VERSION) => buf = &buf[1..],
@@ -80,11 +92,11 @@ impl<'r, T: Decode> SqlxDecode<'r, Postgres> for Json<T> {
 
 impl PgHasArrayType for Value {
     fn array_type_info() -> PgTypeInfo {
-        <JsonValue as PgHasArrayType>::array_type_info()
+        <Json<Self> as PgHasArrayType>::array_type_info()
     }
 
     fn array_compatible(ty: &PgTypeInfo) -> bool {
-        <JsonValue as PgHasArrayType>::array_compatible(ty)
+        <Json<Self> as PgHasArrayType>::array_compatible(ty)
     }
 }
 
@@ -168,27 +180,43 @@ mod tests {
 
     #[test]
     fn json_type_info_and_array_type_info() {
+        type J = Json<String>;
         assert_eq!(
-            <Json<String> as SqlxType<Postgres>>::type_info().name(),
-            "JSONB"
+            <J as SqlxType<Postgres>>::type_info().oid(),
+            Some(PG_JSONB_OID)
         );
-        assert!(<Json<String> as SqlxType<Postgres>>::compatible(
-            &<JsonValue as SqlxType<Postgres>>::type_info()
+        for oid in [PG_JSONB_OID, PG_JSON_OID] {
+            assert!(<J as SqlxType<Postgres>>::compatible(
+                &PgTypeInfo::with_oid(oid)
+            ));
+        }
+        assert!(!<J as SqlxType<Postgres>>::compatible(&<i32 as SqlxType<
+            Postgres,
+        >>::type_info(
+        )));
+        assert!(!<J as SqlxType<Postgres>>::compatible(
+            &PgTypeInfo::with_oid(PG_JSONB_ARRAY_OID)
         ));
-        assert!(<Json<String> as SqlxType<Postgres>>::compatible(
-            &PgTypeInfo::with_oid(Oid(114))
-        ));
-        assert!(!<Json<String> as SqlxType<Postgres>>::compatible(
-            &<i32 as SqlxType<Postgres>>::type_info()
-        ));
+
         assert_eq!(
-            <Json<String> as PgHasArrayType>::array_type_info().name(),
-            "JSONB[]"
+            <J as PgHasArrayType>::array_type_info().oid(),
+            Some(PG_JSONB_ARRAY_OID)
         );
         assert_eq!(
-            <Value as PgHasArrayType>::array_type_info().name(),
-            "JSONB[]"
+            <Value as PgHasArrayType>::array_type_info().oid(),
+            Some(PG_JSONB_ARRAY_OID)
         );
+        for oid in [PG_JSONB_ARRAY_OID, PG_JSON_ARRAY_OID] {
+            assert!(<J as PgHasArrayType>::array_compatible(
+                &PgTypeInfo::with_oid(oid)
+            ));
+            assert!(<Value as PgHasArrayType>::array_compatible(
+                &PgTypeInfo::with_oid(oid)
+            ));
+        }
+        assert!(!<J as PgHasArrayType>::array_compatible(
+            &PgTypeInfo::with_oid(PG_JSONB_OID)
+        ));
     }
 
     #[test]
