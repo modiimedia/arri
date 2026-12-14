@@ -1,7 +1,7 @@
 # Databases used by the `db-test` nx targets.
 #
+#   pnpm db-tests       # start the databases, run every `db-test` target, then stop them
 #   pnpm db-tests:up    # start every database and wait until they're healthy
-#   pnpm db-tests       # start the databases and run every `db-test` target
 #   pnpm db-tests:down  # stop the databases and delete their data
 #
 # Host ports are offset from the defaults so they don't collide with databases already running
