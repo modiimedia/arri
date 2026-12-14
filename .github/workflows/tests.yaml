@@ -208,3 +208,48 @@ jobs:
       - run: pnpm run build
       - run: pnpm i -r
       - run: pnpm run integration-tests --server go --affected
+  db-tests:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          fetch-depth: 0
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v2
+        with:
+          version: 10.6.3
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+          cache: pnpm
+      - name: Install Node Dependencies
+        run: pnpm i -r --frozen-lockfile
+      - name: Set NX Shas
+        uses: nrwl/nx-set-shas@v4
+        with:
+          main-branch-name: master
+      # only start the databases when a project with a `db-test` target is affected
+      - name: Find affected db-test projects
+        id: affected
+        run: |
+          projects="$(pnpm exec nx show projects --affected -t db-test | tr '\n' ' ' | xargs)"
+          echo "projects=$projects" >> "$GITHUB_OUTPUT"
+          echo "Affected db-test projects: ${projects:-none}"
+      # add the toolchains for other languages here as they get `db-test` targets
+      - if: steps.affected.outputs.projects != ''
+        name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - if: steps.affected.outputs.projects != ''
+        name: Start databases
+        run: pnpm db-tests:up
+      - if: steps.affected.outputs.projects != ''
+        run: pnpm nx affected -t db-test
+      - if: failure() && steps.affected.outputs.projects != ''
+        name: Database logs
+        run: docker compose -f tests/databases/docker-compose.yml logs

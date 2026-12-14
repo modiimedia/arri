@@ -1,38 +1,14 @@
 #![deny(warnings)]
 
 #[cfg(all(feature = "sqlx-sqlite", feature = "derive"))]
-mod sqlite_integration {
-    use std::collections::BTreeMap;
+mod sqlx_common;
 
-    use arri::{Arri, Null, Nullable, Present, Timestamp, Value, sqlx::Json};
+#[cfg(all(feature = "sqlx-sqlite", feature = "derive"))]
+mod sqlite_integration {
+    use arri::{Null, Nullable, Present, Timestamp, Value, sqlx::Json};
     use sqlx::{FromRow, SqlitePool};
 
-    #[derive(Arri, Debug, PartialEq)]
-    #[arri(rename_all = "camelCase")]
-    struct UserSettings {
-        theme: String,
-        max_items: i64,
-        nickname: Nullable<String>,
-        note: Option<String>,
-        tags: Vec<String>,
-        limits: BTreeMap<String, u64>,
-        role: Role,
-        shape: Shape,
-    }
-
-    #[derive(Arri, Debug, PartialEq)]
-    #[arri(rename_all = "SCREAMING_SNAKE_CASE")]
-    enum Role {
-        Admin,
-        Member,
-    }
-
-    #[derive(Arri, Debug, PartialEq)]
-    #[arri(tag_key = "kind", rename_all = "camelCase")]
-    enum Shape {
-        Circle { radius: f64 },
-        Empty,
-    }
+    use crate::sqlx_common::{UserSettings, sample_extra, sample_settings};
 
     #[derive(FromRow, Debug, PartialEq)]
     struct UserRow {
@@ -67,25 +43,8 @@ mod sqlite_integration {
         .await
         .unwrap();
 
-        let mut limits = BTreeMap::new();
-        limits.insert("requests".to_string(), u64::MAX);
-        let settings = UserSettings {
-            theme: "dark".into(),
-            max_items: i64::MIN,
-            nickname: Null,
-            note: Some("hello".into()),
-            tags: vec!["rust".into(), "arri".into()],
-            limits,
-            role: Role::Admin,
-            shape: Shape::Circle { radius: 2.5 },
-        };
-        let extra = Value::Object(vec![
-            ("ok".into(), Value::Bool(true)),
-            (
-                "items".into(),
-                Value::List(vec![Value::from(1), Value::Null]),
-            ),
-        ]);
+        let settings = sample_settings();
+        let extra = sample_extra();
         let created_at = Timestamp::parse("2024-02-29T12:30:45.123456Z").unwrap();
 
         // Row 1: nullable fields are Null, extra is an object

@@ -1,0 +1,52 @@
+# Databases used by the `db-test` nx targets.
+#
+#   pnpm db-tests:up    # start every database and wait until they're healthy
+#   pnpm db-tests       # start the databases and run every `db-test` target
+#   pnpm db-tests:down  # stop the databases and delete their data
+#
+# Host ports are offset from the defaults so they don't collide with databases already running
+# on your machine. Data lives on tmpfs, so every `up` starts from an empty database.
+name: arri-db-tests
+
+services:
+    postgres:
+        image: postgres:18-alpine
+        environment:
+            POSTGRES_USER: arri
+            POSTGRES_PASSWORD: arri
+            POSTGRES_DB: arri
+        # durability isn't needed for throwaway test data
+        command: >-
+            postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+        ports:
+            - '55432:5432'
+        tmpfs:
+            - /var/lib/postgresql
+        healthcheck:
+            test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U arri -d arri']
+            interval: 2s
+            timeout: 5s
+            retries: 30
+
+    mysql:
+        image: mysql:8.4
+        environment:
+            MYSQL_ROOT_PASSWORD: arri
+            MYSQL_USER: arri
+            MYSQL_PASSWORD: arri
+            MYSQL_DATABASE: arri
+        ports:
+            - '53306:3306'
+        tmpfs:
+            - /var/lib/mysql
+        healthcheck:
+            # the image's init step runs a temporary server without networking, so a TCP ping only
+            # succeeds once the real server is accepting connections
+            test:
+                [
+                    'CMD-SHELL',
+                    'mysqladmin ping -h 127.0.0.1 -uarri -parri --silent',
+                ]
+            interval: 2s
+            timeout: 5s
+            retries: 60
