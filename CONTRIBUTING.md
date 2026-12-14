@@ -9,6 +9,7 @@ If you need any additional guidance, feel free to pop into the Arri RPC [discord
 - [Prerequisites](#prerequisites)
 - [Building and Running Tests](#building-and-running-tests)
 - [Running Integration Tests](#running-integration-tests)
+- [Running Database Tests](#running-database-tests)
 - [Project Structure](#project-structure)
 - [Project Scaffolds](#project-scaffolds)
 - [Guidelines For Pull Requests](#guidelines-for-pull-requests)
@@ -83,6 +84,8 @@ Which let's me run `pnpm nx foo my-awesome-project`
 - `compile` - compile the project (Non-TS projects only)
 - `lint` - lint the project
 - `typecheck` - run the Typescript type-checker against the project (TS only)
+- `integration-test` - run a client against the test server (see [Running Integration Tests](#running-integration-tests))
+- `db-test` - run tests against real databases (see [Running Database Tests](#running-database-tests))
 
 ### Global Commands
 
@@ -92,6 +95,7 @@ We also have some npm scripts that execute a target across many projects
 - `pnpm compile` - compile all non-TS projects
 - `pnpm test` - run all unit tests
 - `pnpm integration-tests` - start the test server and run all integration tests
+- `pnpm db-tests` - start the test databases, run all database tests, then stop the databases
 - `pnpm lint` - lint all projects
 - `pnpm typecheck` - type-check all TS projects
 
@@ -117,6 +121,30 @@ pnpm nx integration-test test-client-{{language}}
 ```
 
 That's it.
+
+## Running Database Tests
+
+Some libraries integrate with databases (for example the `sqlx-*` features of the `arri` Rust crate). Their `db-test` targets run against real databases, which are defined in [tests/databases/docker-compose.yml](tests/databases/docker-compose.yml), so you need [Docker](https://docs.docker.com/get-docker/) with Docker Compose.
+
+```bash
+# start the databases, run every db-test target, then stop the databases
+pnpm db-tests
+
+# only run the db tests of affected projects
+pnpm db-tests --affected
+```
+
+`pnpm db-tests` only stops the databases it started. When you're iterating on a single project, start the databases yourself so they stay up between runs:
+
+```bash
+pnpm db-tests:up
+pnpm nx db-test rust-core # run as often as you like
+pnpm db-tests:down # stop the databases and delete their data
+```
+
+The databases listen on non-default ports (Postgres on `55432`, MySQL on `53306`) so they don't collide with databases already running on your machine. In CI they only start when a project with a `db-test` target is affected.
+
+When adding database tests to a project, make sure the project's regular `test` target doesn't need a running database. In Rust this means marking the tests with `#[ignore]` and running them with `cargo test -- --ignored` in the `db-test` target.
 
 ## Using the Playground
 

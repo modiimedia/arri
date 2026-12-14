@@ -32,6 +32,13 @@
         "cwd": "languages/rust/rust-core"
       }
     },
+    "db-test": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "cargo test --all-features --test sqlx_postgres --test sqlx_mysql -- --ignored --nocapture",
+        "cwd": "languages/rust/rust-core"
+      }
+    },
     "publish": {
       "executor": "nx:run-commands",
       "options": {
