@@ -49,7 +49,7 @@ checksum = "940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000"
 
 [[package]]
 name = "arri"
-version = "0.86.1"
+version = "0.86.2"
 dependencies = [
  "arri_derive",
  "chrono",
@@ -71,7 +71,7 @@ version = "0.0.0"
 
 [[package]]
 name = "arri_client"
-version = "0.86.1"
+version = "0.86.2"
 dependencies = [
  "chrono",
  "reqwest",
@@ -80,7 +80,7 @@ dependencies = [
 
 [[package]]
 name = "arri_derive"
-version = "0.86.1"
+version = "0.86.2"
 dependencies = [
  "heck",
  "proc-macro2",

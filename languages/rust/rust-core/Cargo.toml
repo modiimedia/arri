@@ -1,6 +1,6 @@
 [package]
 name = "arri"
-version = "0.86.1"
+version = "0.86.2"
 edition = "2024"
 rust-version = "1.88"
 description = "Schema generation and encoding / decoding for Arri RPC models"
@@ -32,7 +32,7 @@ sqlx-mysql = ["dep:sqlx", "sqlx/mysql"]
 sqlx-sqlite = ["dep:sqlx", "dep:sqlx-sqlite"]
 
 [dependencies]
-arri_derive = { path = "../rust-derive", version = "0.86.1", optional = true }
+arri_derive = { path = "../rust-derive", version = "0.86.2", optional = true }
 # fast float to string conversion (also used by serde_json)
 zmij = "1"
 chrono = { version = "0.4", optional = true, default-features = false }
