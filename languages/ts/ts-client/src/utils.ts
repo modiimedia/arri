@@ -113,3 +113,38 @@ export function linkSignal(
         { once: true },
     );
 }
+
+/**
+ * A connection that has been silent this many heartbeat intervals is treated as dead
+ */
+export const MISSED_HEARTBEATS_BEFORE_DEAD = 2;
+
+/**
+ * Notices a connection that has gone silent. Start it with the heartbeat interval the server
+ * announced, and touch it whenever anything arrives from the server.
+ */
+export class HeartbeatWatchdog {
+    private timer: ReturnType<typeof setTimeout> | undefined;
+    private timeoutMs = 0;
+
+    constructor(private readonly onSilent: (silentForMs: number) => void) {}
+
+    /** Does nothing if `intervalMs` isn't a positive number */
+    start(intervalMs: number): void {
+        if (!(intervalMs > 0)) return;
+        this.timeoutMs = intervalMs * MISSED_HEARTBEATS_BEFORE_DEAD;
+        this.touch();
+    }
+
+    touch(): void {
+        if (this.timeoutMs === 0) return;
+        clearTimeout(this.timer);
+        const timeoutMs = this.timeoutMs;
+        this.timer = setTimeout(() => this.onSilent(timeoutMs), timeoutMs);
+    }
+
+    stop(): void {
+        clearTimeout(this.timer);
+        this.timeoutMs = 0;
+    }
+}

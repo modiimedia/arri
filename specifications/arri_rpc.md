@@ -24,6 +24,8 @@ How these messages are carried over a specific transport is defined separately b
 - [Request IDs](#request-ids)
 - [Content Types](#content-types)
 - [Call Flows](#call-flows)
+- [Connection Liveness](#connection-liveness)
+- [Resuming Output Streams](#resuming-output-streams)
 - [Errors](#errors)
     - [Error Codes](#error-codes)
     - [Connection-Level Errors](#connection-level-errors)
@@ -276,6 +278,29 @@ The client and server streams are independent. Either side's messages may be int
 - A `CANCEL` from the client terminates the call. The server should stop executing the procedure.
 - If a connection is closed, every call on that connection is terminated.
 
+## Connection Liveness
+
+A connection can die without either side being told, for example when a laptop sleeps or a network changes. Intermediaries such as proxies and load balancers also close connections that look idle. Heartbeats address both.
+
+How and when heartbeats are sent is up to each [binding](#transport-bindings), because only the binding knows what its connections are and what its transport offers natively. What they mean is defined here:
+
+- A server that sends heartbeats announces the interval, in milliseconds, with the `heartbeat-interval` header. Where it is announced is defined by the binding (e.g. on `CONNECTION_START`).
+- Any message from the server shows the connection is alive, not only `HEARTBEAT`.
+- A client that has received nothing for two announced intervals treats the connection as dead. Every call on it terminates with the client-side code `CONNECTION_ERROR`.
+- A client that never received an interval does not time connections out.
+
+Native liveness checks (e.g. WebSocket ping frames) are not always visible to the client application, so bindings may send `HEARTBEAT` even where their transport has its own mechanism.
+
+## Resuming Output Streams
+
+When an output stream is interrupted, the client may call the procedure again, and the server may continue where the stream left off.
+
+- The server may give any `STREAM_DATA` a `msg-id`. Ids are defined by the application.
+- When the client calls the procedure again, it sends the `msg-id` of the last item it received as the `INVOCATION`'s `last-msg-id`. The server should continue the stream after that item. A server that can't resume starts the stream over.
+- Clients should reconnect output streams that fail with `CONNECTION_ERROR` or `UNAVAILABLE`, waiting longer after each consecutive failure and adding jitter so that clients that lost the same server don't all return at once. Other errors end the stream.
+- Each reconnect is a new call. Clients resolve its headers again, so that it can carry fresh credentials.
+- Input and bidirectional streams are not reconnected, because the input already sent can't be replayed. They fail with the error instead.
+
 ## Errors
 
 The body of an `ERROR` message contains the error details. When the content type is `application/json` it has the following shape:
@@ -403,5 +428,4 @@ The following have been discussed but not yet decided:
 - **Flow control**: Per-stream flow control for bindings where many streams share a single connection. Deferred until after v1.
 - **Trailers**: Allowing custom headers on the server's final `STREAM_END`.
 - **Typed error declarations**: Whether error types are declared per procedure, shared across an app, or both.
-- **Heartbeats**: Whether heartbeats are sent by the server core for every connection or only for bindings without native liveness checks (e.g. WebSocket ping frames).
 - **Version negotiation**: What a server sends when it receives a message with an unsupported protocol version.

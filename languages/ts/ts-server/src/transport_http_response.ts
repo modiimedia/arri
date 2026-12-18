@@ -9,7 +9,7 @@ import {
 } from '@arrirpc/core';
 
 import { ArriError } from './errors';
-import { textDecoder, textEncoder } from './utils';
+import { startHeartbeat, textDecoder, textEncoder } from './utils';
 
 /**
  * See "Error Codes to HTTP Status Codes" in the HTTP binding spec. Client error codes are never sent
@@ -122,13 +122,16 @@ export class HttpCallResponse {
     private resolveResponse!: (response: Response) => void;
     private controller: ReadableStreamDefaultController<Uint8Array> | undefined;
     private state: 'pending' | 'streaming' | 'done' = 'pending';
+    private stopHeartbeat: (() => void) | undefined;
 
     /**
      * @param onDone runs once, when the response is complete. `abandonReason` is set when the call may
      * still be running and should be stopped (the client went away, or the output couldn't be written).
+     * @param heartbeatIntervalMs how often an open event stream gets a HEARTBEAT event. 0 sends none.
      */
     constructor(
         private readonly onDone: (abandonReason?: AbandonReason) => void,
+        private readonly heartbeatIntervalMs = 0,
     ) {
         this.response = new Promise((resolve) => {
             this.resolveResponse = resolve;
@@ -210,6 +213,7 @@ export class HttpCallResponse {
         if (this.state === 'done') return;
         const wasPending = this.state === 'pending';
         this.state = 'done';
+        this.stopHeartbeat?.();
         try {
             this.controller?.close();
         } catch {
@@ -244,6 +248,12 @@ export class HttpCallResponse {
         headers.set('cache-control', 'no-cache');
         // stops nginx from buffering the stream
         headers.set('x-accel-buffering', 'no');
+        if (this.heartbeatIntervalMs > 0) {
+            headers.set('heartbeat-interval', String(this.heartbeatIntervalMs));
+            this.stopHeartbeat = startHeartbeat(this.heartbeatIntervalMs, () =>
+                this.enqueue(sseEvent('HEARTBEAT', undefined)),
+            );
+        }
         const stream = new ReadableStream<Uint8Array>({
             start: (controller) => {
                 this.controller = controller;
@@ -265,6 +275,7 @@ export class HttpCallResponse {
     private closeStream(abandonReason?: AbandonReason) {
         if (this.state === 'done') return;
         this.state = 'done';
+        this.stopHeartbeat?.();
         try {
             this.controller?.close();
         } catch {

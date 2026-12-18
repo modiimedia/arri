@@ -19,8 +19,7 @@ const UnionInternalGetRequest = a.union(
 );
 
 export default defineRpc({
-    description:
-        'Echoes an internally tagged union with an empty variant',
+    description: 'Echoes an internally tagged union with an empty variant',
     input: UnionInternalGetRequest,
     output: UnionInternalGetRequest,
     handler(input) {

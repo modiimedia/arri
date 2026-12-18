@@ -1,13 +1,13 @@
-import { a } from "@arrirpc/schema";
-import { defineOutStreamRpc } from "@arrirpc/server";
+import { a } from '@arrirpc/schema';
+import { defineOutStreamRpc } from '@arrirpc/server';
 
 export const TestUserSettingsSchema = a.object(
     {
         notificationsEnabled: a.boolean(),
-        preferredTheme: a.stringEnum(["dark-mode", "light-mode", "system"]),
+        preferredTheme: a.stringEnum(['dark-mode', 'light-mode', 'system']),
     },
     {
-        id: "UserSettings",
+        id: 'UserSettings',
     },
 );
 
@@ -18,21 +18,21 @@ export const TestUserPhotoSchema = a.object(
         height: a.number(),
         bytes: a.int64(),
         nanoseconds: a.uint64({
-            description: "When the photo was last updated in nanoseconds",
+            description: 'When the photo was last updated in nanoseconds',
         }),
     },
-    { id: "UserPhoto", description: "A profile picture" },
+    { id: 'UserPhoto', description: 'A profile picture' },
 );
 
 const TestUser = a.object({
     id: a.string(),
-    role: a.stringEnum(["standard", "admin"]),
+    role: a.stringEnum(['standard', 'admin']),
     photo: a.nullable(TestUserPhotoSchema),
     createdAt: a.timestamp(),
     numFollowers: a.int32(),
     settings: TestUserSettingsSchema,
     recentNotifications: a.array(
-        a.discriminator("notificationType", {
+        a.discriminator('notificationType', {
             POST_LIKE: a.object({
                 postId: a.string(),
                 userId: a.string(),
@@ -61,17 +61,17 @@ export default defineOutStreamRpc({
     async *handler(input) {
         const user: TestUser = {
             id: input.userId,
-            role: "standard",
+            role: 'standard',
             photo: null,
             createdAt: new Date(),
             numFollowers: 0,
             settings: {
                 notificationsEnabled: false,
-                preferredTheme: "dark-mode",
+                preferredTheme: 'dark-mode',
             },
             recentNotifications: [],
             bookmarks: {},
-            bio: "Hello world",
+            bio: 'Hello world',
             metadata: {},
             randomList: [],
         };

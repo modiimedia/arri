@@ -855,6 +855,132 @@ describe.each(['http', 'ws'] as const)('[%s]', (transport) => {
         });
     });
 
+    describe('output stream resilience', () => {
+        test('reconnects when the server cannot continue the stream', async () => {
+            let opens = 0;
+            const counts: number[] = [];
+            await new Promise<void>((resolve, reject) => {
+                const stream = client.tests.streamAutoReconnect(
+                    { messageCount: 10 },
+                    {
+                        onOpen: () => opens++,
+                        onMessage(msg) {
+                            counts.push(msg.count);
+                            if (counts.length === 30) stream.cancel();
+                        },
+                        onError: reject,
+                        onClose: resolve,
+                    },
+                );
+            });
+            expect(opens).toBe(3);
+            // each connection starts the count over
+            expect(counts.slice(0, 11)).toStrictEqual([
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 1,
+            ]);
+        });
+
+        test('reconnects with new credentials', async () => {
+            const dynamicClient = new TestClient({
+                baseUrl,
+                transport,
+                headers: () => ({ 'x-test-header': randomUUID() }),
+            });
+            let opens = 0;
+            let messageCount = 0;
+            await new Promise<void>((resolve, reject) => {
+                const stream =
+                    dynamicClient.tests.streamRetryWithNewCredentials({
+                        onOpen: () => opens++,
+                        onMessage() {
+                            messageCount++;
+                            if (messageCount === 40) stream.cancel();
+                        },
+                        onError: reject,
+                        onClose: resolve,
+                    });
+            });
+            await dynamicClient.close();
+            expect(messageCount).toBe(40);
+            expect(opens).toBe(4);
+        });
+
+        test('reusing expired credentials fails the reconnect', async () => {
+            const staticClient = new TestClient({
+                baseUrl,
+                transport,
+                headers: { 'x-test-header': randomUUID() },
+            });
+            let messageCount = 0;
+            await expectClientError(
+                (async () => {
+                    for await (const _ of staticClient.tests.streamRetryWithNewCredentials()) {
+                        messageCount++;
+                    }
+                })(),
+                'PERMISSION_DENIED',
+            );
+            await staticClient.close();
+            expect(messageCount).toBe(10);
+        });
+
+        test('resumes after the last item it received', async () => {
+            let opens = 0;
+            const indexes: number[] = [];
+            const stream = client.tests.streamResumable(
+                { total: 20, perConnection: 5 },
+                { onOpen: () => opens++ },
+            );
+            for await (const { index } of stream) indexes.push(index);
+            expect(indexes).toStrictEqual(
+                Array.from({ length: 20 }, (_, i) => i),
+            );
+            expect(opens).toBe(4);
+            expect(stream.lastMsgId).toBe('19');
+        });
+
+        test('a stream can resume from a known id', async () => {
+            const indexes: number[] = [];
+            for await (const { index } of client.tests.streamResumable(
+                { total: 5, perConnection: 5 },
+                { lastMsgId: '2' },
+            )) {
+                indexes.push(index);
+            }
+            expect(indexes).toStrictEqual([3, 4]);
+        });
+
+        test('autoReconnect: false surfaces the error', async () => {
+            const counts: number[] = [];
+            await expectClientError(
+                (async () => {
+                    for await (const msg of client.tests.streamAutoReconnect(
+                        { messageCount: 5 },
+                        { autoReconnect: false },
+                    )) {
+                        counts.push(msg.count);
+                    }
+                })(),
+                'UNAVAILABLE',
+            );
+            expect(counts).toStrictEqual([1, 2, 3, 4, 5]);
+        });
+
+        test('heartbeats keep an idle stream open', async () => {
+            // the server sends heartbeats every 500ms, and clients give up after 1000ms of silence
+            let opens = 0;
+            const indexes: number[] = [];
+            for await (const { index } of client.tests.streamWithPause(
+                { pauseMs: 1600 },
+                { onOpen: () => opens++ },
+            )) {
+                indexes.push(index);
+            }
+            expect(indexes).toStrictEqual([0, 1]);
+            expect(opens).toBe(1);
+        });
+    });
+
     describe('input streams', () => {
         test('send items then end', async () => {
             const call = client.tests.uploadChatMessages();

@@ -10,6 +10,7 @@ import {
     defineRpc,
 } from './rpc';
 import { InputStream } from './stream';
+import { StreamOutput } from './stream_item';
 
 function callFactory(): RpcStreamingCall {
     return {
@@ -18,6 +19,7 @@ function callFactory(): RpcStreamingCall {
         transport: '',
         connectionId: '',
         headers: new ArriHeaders(),
+        lastMsgId: undefined,
         signal: new AbortController().signal,
         meta: {},
         contentType: '',
@@ -102,7 +104,7 @@ describe('input and output type inference', () => {
             callFactory(),
         );
         for await (const item of withArgsGenerator) {
-            assertType<{ id: string; date: Date }>(item);
+            assertType<StreamOutput<{ id: string; date: Date }>>(item);
         }
         const _withoutArgs = defineOutStreamRpc({
             input: undefined,

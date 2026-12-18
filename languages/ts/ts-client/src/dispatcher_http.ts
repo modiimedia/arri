@@ -26,7 +26,13 @@ import {
     toClientError,
 } from './errors';
 import { readSse } from './sse';
-import { AsyncQueue, linkSignal, textEncoder } from './utils';
+import {
+    AsyncQueue,
+    HeartbeatWatchdog,
+    linkSignal,
+    MISSED_HEARTBEATS_BEFORE_DEAD,
+    textEncoder,
+} from './utils';
 
 const CONNECTION_ID_HEADER = 'arri-connection-id';
 const SEQUENCE_HEADER = 'arri-seq';
@@ -190,7 +196,11 @@ export class HttpDispatcher implements RpcDispatcher {
             body: asBody(request.body),
             signal: controller.signal,
         })
-            .then((response) => this.readResponse(request, response, queue))
+            .then((response) =>
+                this.readResponse(request, response, queue, () =>
+                    controller.abort(),
+                ),
+            )
             .catch((err) => queue.fail(toClientError(err)))
             .finally(() => this.activeCalls.delete(call));
         return {
@@ -300,7 +310,9 @@ export class HttpDispatcher implements RpcDispatcher {
                     // request has the reason, and it is already complete.
                     await output
                         .then((response) =>
-                            this.readResponse(request, response, queue),
+                            this.readResponse(request, response, queue, () =>
+                                attempt.abort(),
+                            ),
                         )
                         .catch((outputErr) =>
                             queue.fail(toClientError(outputErr)),
@@ -310,7 +322,11 @@ export class HttpDispatcher implements RpcDispatcher {
                 throw err;
             }
             void output
-                .then((response) => this.readResponse(request, response, queue))
+                .then((response) =>
+                    this.readResponse(request, response, queue, () =>
+                        attempt.abort(),
+                    ),
+                )
                 .catch((err) => queue.fail(toClientError(err)))
                 .finally(() => this.activeCalls.delete(call));
         };
@@ -380,6 +396,8 @@ export class HttpDispatcher implements RpcDispatcher {
         request: CallRequest,
         response: Response,
         queue: AsyncQueue<CallResponse>,
+        /** Abort the request, e.g. because it has gone silent */
+        abort: () => void,
     ): Promise<void> {
         if (!response.ok) return queue.fail(await readError(response));
         const contentType = response.headers.get('content-type') ?? '';
@@ -415,8 +433,30 @@ export class HttpDispatcher implements RpcDispatcher {
             reqId: '',
             headers: toArriHeaders(response.headers),
         });
-        for await (const event of readSse(response.body)) {
+        const watchdog = new HeartbeatWatchdog((silentForMs) => {
+            queue.fail(
+                new ArriClientError('CONNECTION_ERROR', {
+                    message: `nothing received for ${silentForMs}ms, more than ${MISSED_HEARTBEATS_BEFORE_DEAD} heartbeat intervals`,
+                }),
+            );
+            abort();
+        });
+        watchdog.start(Number(response.headers.get('heartbeat-interval')));
+        try {
+            await this.readEvents(response.body, queue, watchdog);
+        } finally {
+            watchdog.stop();
+        }
+    }
+
+    private async readEvents(
+        body: ReadableStream<Uint8Array>,
+        queue: AsyncQueue<CallResponse>,
+        watchdog: HeartbeatWatchdog,
+    ): Promise<void> {
+        for await (const event of readSse(body)) {
             if (!queue.isOpen) return;
+            watchdog.touch();
             switch (event.event) {
                 case undefined:
                 case '':

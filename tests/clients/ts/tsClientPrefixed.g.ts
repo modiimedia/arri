@@ -381,6 +381,27 @@ export class TestClientPrefixed {
         );
     }
     /**
+     * Sends messageCount messages, then fails with UNAVAILABLE, as a server that is restarting would. Clients should reconnect, which starts the count over.
+     */
+    streamAutoReconnect(
+        input: FooAutoReconnectParams,
+        options?: ArriOutStreamOptions<FooAutoReconnectResponse>,
+    ): ArriOutputStream<FooAutoReconnectResponse> {
+        return this._ctx.outStream(
+            jsonProcedureCodec<
+                FooAutoReconnectParams,
+                FooAutoReconnectResponse
+            >({
+                rpcName: 'tests.streamAutoReconnect',
+                httpPath: '/rpcs/tests/stream-auto-reconnect',
+                inputToJsonString: FooAutoReconnectParamsToJsonString,
+                outputFromJsonString: FooAutoReconnectResponseFromJsonString,
+            }),
+            input,
+            options,
+        );
+    }
+    /**
      * Test to ensure that the client can handle receiving streams of large objects. When objects are large messages will sometimes get sent in chunks. Meaning you have to handle receiving a partial message
      */
     streamLargeObjects(
@@ -416,6 +437,47 @@ export class TestClientPrefixed {
         );
     }
     /**
+     * Sends items 0 to total - 1, each with its index as its msgId, failing with UNAVAILABLE after every perConnection items. A client that reconnects with the last msgId it received gets every item exactly once.
+     */
+    streamResumable(
+        input: FooStreamResumableParams,
+        options?: ArriOutStreamOptions<FooStreamResumableResponse>,
+    ): ArriOutputStream<FooStreamResumableResponse> {
+        return this._ctx.outStream(
+            jsonProcedureCodec<
+                FooStreamResumableParams,
+                FooStreamResumableResponse
+            >({
+                rpcName: 'tests.streamResumable',
+                httpPath: '/rpcs/tests/stream-resumable',
+                inputToJsonString: FooStreamResumableParamsToJsonString,
+                outputFromJsonString: FooStreamResumableResponseFromJsonString,
+            }),
+            input,
+            options,
+        );
+    }
+    /**
+     * Each x-test-header value works once. Sends 10 messages, then fails with UNAVAILABLE. A client that reconnects has to send a new value, so it must resolve its headers again.
+     */
+    streamRetryWithNewCredentials(
+        options?: ArriOutStreamOptions<FooStreamRetryWithNewCredentialsResponse>,
+    ): ArriOutputStream<FooStreamRetryWithNewCredentialsResponse> {
+        return this._ctx.outStream(
+            jsonProcedureCodec<
+                undefined,
+                FooStreamRetryWithNewCredentialsResponse
+            >({
+                rpcName: 'tests.streamRetryWithNewCredentials',
+                httpPath: '/rpcs/tests/stream-retry-with-new-credentials',
+                outputFromJsonString:
+                    FooStreamRetryWithNewCredentialsResponseFromJsonString,
+            }),
+            undefined,
+            options,
+        );
+    }
+    /**
      * Sends ten messages, then ends the stream
      */
     streamTenEventsThenEnd(
@@ -428,6 +490,27 @@ export class TestClientPrefixed {
                 outputFromJsonString: FooChatMessageFromJsonString,
             }),
             undefined,
+            options,
+        );
+    }
+    /**
+     * Sends one message, waits pauseMs, then sends another and ends. With a pause several heartbeat intervals long, it checks that heartbeats keep an idle stream open.
+     */
+    streamWithPause(
+        input: FooStreamWithPauseParams,
+        options?: ArriOutStreamOptions<FooStreamWithPauseResponse>,
+    ): ArriOutputStream<FooStreamWithPauseResponse> {
+        return this._ctx.outStream(
+            jsonProcedureCodec<
+                FooStreamWithPauseParams,
+                FooStreamWithPauseResponse
+            >({
+                rpcName: 'tests.streamWithPause',
+                httpPath: '/rpcs/tests/stream-with-pause',
+                inputToJsonString: FooStreamWithPauseParamsToJsonString,
+                outputFromJsonString: FooStreamWithPauseResponseFromJsonString,
+            }),
+            input,
             options,
         );
     }
@@ -11606,6 +11689,102 @@ export function FooUnionVariantTypesInternalDefaultExternalUnionToUrlSearchParam
     ).toString();
 }
 
+export interface FooAutoReconnectParams {
+    messageCount: number;
+}
+export function FooAutoReconnectParamsNew(): FooAutoReconnectParams {
+    return {
+        messageCount: 0,
+    };
+}
+export function FooAutoReconnectParamsFromJson(
+    input: Record<string, unknown>,
+): FooAutoReconnectParams {
+    let _messageCount: number;
+    _messageCount = parseNumberInt(input.messageCount, 0, UINT8_MAX);
+    return {
+        messageCount: _messageCount,
+    };
+}
+export function FooAutoReconnectParamsFromJsonString(
+    input: string,
+): FooAutoReconnectParams {
+    return FooAutoReconnectParamsFromJson(JSON.parse(input));
+}
+export function FooAutoReconnectParamsToJsonString(
+    input: FooAutoReconnectParams,
+): string {
+    let json = '{';
+    json += '"messageCount":';
+    json += `${input.messageCount}`;
+    json += '}';
+    return json;
+}
+export function FooAutoReconnectParamsToUrlSearchParams(
+    input: FooAutoReconnectParams,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('messageCount', `${input.messageCount}`);
+    return params;
+}
+export function FooAutoReconnectParamsToUrlSearchParamsString(
+    input: FooAutoReconnectParams,
+): string {
+    return FooAutoReconnectParamsToUrlSearchParams(input).toString();
+}
+
+export interface FooAutoReconnectResponse {
+    count: number;
+    message: string;
+}
+export function FooAutoReconnectResponseNew(): FooAutoReconnectResponse {
+    return {
+        count: 0,
+        message: '',
+    };
+}
+export function FooAutoReconnectResponseFromJson(
+    input: Record<string, unknown>,
+): FooAutoReconnectResponse {
+    let _count: number;
+    _count = parseNumberInt(input.count, 0, UINT8_MAX);
+    let _message: string;
+    _message = parseString(input.message);
+    return {
+        count: _count,
+        message: _message,
+    };
+}
+export function FooAutoReconnectResponseFromJsonString(
+    input: string,
+): FooAutoReconnectResponse {
+    return FooAutoReconnectResponseFromJson(JSON.parse(input));
+}
+export function FooAutoReconnectResponseToJsonString(
+    input: FooAutoReconnectResponse,
+): string {
+    let json = '{';
+    json += '"count":';
+    json += `${input.count}`;
+    json += ',"message":';
+    json += serializeString(input.message);
+    json += '}';
+    return json;
+}
+export function FooAutoReconnectResponseToUrlSearchParams(
+    input: FooAutoReconnectResponse,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('count', `${input.count}`);
+    params.set('message', input.message);
+    return params;
+}
+export function FooAutoReconnectResponseToUrlSearchParamsString(
+    input: FooAutoReconnectResponse,
+): string {
+    return FooAutoReconnectResponseToUrlSearchParams(input).toString();
+}
+
 export interface FooStreamLargeObjectsResponse {
     numbers: number[];
     objects: FooStreamLargeObjectsResponseObjectsElement[];
@@ -12131,6 +12310,236 @@ export function FooChatMessageUrlToUrlSearchParamsString(
     input: FooChatMessageUrl,
 ): string {
     return FooChatMessageUrlToUrlSearchParams(input).toString();
+}
+
+export interface FooStreamResumableParams {
+    total: number;
+    perConnection: number;
+}
+export function FooStreamResumableParamsNew(): FooStreamResumableParams {
+    return {
+        total: 0,
+        perConnection: 0,
+    };
+}
+export function FooStreamResumableParamsFromJson(
+    input: Record<string, unknown>,
+): FooStreamResumableParams {
+    let _total: number;
+    _total = parseNumberInt(input.total, 0, UINT16_MAX);
+    let _perConnection: number;
+    _perConnection = parseNumberInt(input.perConnection, 0, UINT16_MAX);
+    return {
+        total: _total,
+        perConnection: _perConnection,
+    };
+}
+export function FooStreamResumableParamsFromJsonString(
+    input: string,
+): FooStreamResumableParams {
+    return FooStreamResumableParamsFromJson(JSON.parse(input));
+}
+export function FooStreamResumableParamsToJsonString(
+    input: FooStreamResumableParams,
+): string {
+    let json = '{';
+    json += '"total":';
+    json += `${input.total}`;
+    json += ',"perConnection":';
+    json += `${input.perConnection}`;
+    json += '}';
+    return json;
+}
+export function FooStreamResumableParamsToUrlSearchParams(
+    input: FooStreamResumableParams,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('total', `${input.total}`);
+    params.set('perConnection', `${input.perConnection}`);
+    return params;
+}
+export function FooStreamResumableParamsToUrlSearchParamsString(
+    input: FooStreamResumableParams,
+): string {
+    return FooStreamResumableParamsToUrlSearchParams(input).toString();
+}
+
+export interface FooStreamResumableResponse {
+    index: number;
+}
+export function FooStreamResumableResponseNew(): FooStreamResumableResponse {
+    return {
+        index: 0,
+    };
+}
+export function FooStreamResumableResponseFromJson(
+    input: Record<string, unknown>,
+): FooStreamResumableResponse {
+    let _index: number;
+    _index = parseNumberInt(input.index, 0, UINT16_MAX);
+    return {
+        index: _index,
+    };
+}
+export function FooStreamResumableResponseFromJsonString(
+    input: string,
+): FooStreamResumableResponse {
+    return FooStreamResumableResponseFromJson(JSON.parse(input));
+}
+export function FooStreamResumableResponseToJsonString(
+    input: FooStreamResumableResponse,
+): string {
+    let json = '{';
+    json += '"index":';
+    json += `${input.index}`;
+    json += '}';
+    return json;
+}
+export function FooStreamResumableResponseToUrlSearchParams(
+    input: FooStreamResumableResponse,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('index', `${input.index}`);
+    return params;
+}
+export function FooStreamResumableResponseToUrlSearchParamsString(
+    input: FooStreamResumableResponse,
+): string {
+    return FooStreamResumableResponseToUrlSearchParams(input).toString();
+}
+
+export interface FooStreamRetryWithNewCredentialsResponse {
+    message: string;
+}
+export function FooStreamRetryWithNewCredentialsResponseNew(): FooStreamRetryWithNewCredentialsResponse {
+    return {
+        message: '',
+    };
+}
+export function FooStreamRetryWithNewCredentialsResponseFromJson(
+    input: Record<string, unknown>,
+): FooStreamRetryWithNewCredentialsResponse {
+    let _message: string;
+    _message = parseString(input.message);
+    return {
+        message: _message,
+    };
+}
+export function FooStreamRetryWithNewCredentialsResponseFromJsonString(
+    input: string,
+): FooStreamRetryWithNewCredentialsResponse {
+    return FooStreamRetryWithNewCredentialsResponseFromJson(JSON.parse(input));
+}
+export function FooStreamRetryWithNewCredentialsResponseToJsonString(
+    input: FooStreamRetryWithNewCredentialsResponse,
+): string {
+    let json = '{';
+    json += '"message":';
+    json += serializeString(input.message);
+    json += '}';
+    return json;
+}
+export function FooStreamRetryWithNewCredentialsResponseToUrlSearchParams(
+    input: FooStreamRetryWithNewCredentialsResponse,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('message', input.message);
+    return params;
+}
+export function FooStreamRetryWithNewCredentialsResponseToUrlSearchParamsString(
+    input: FooStreamRetryWithNewCredentialsResponse,
+): string {
+    return FooStreamRetryWithNewCredentialsResponseToUrlSearchParams(
+        input,
+    ).toString();
+}
+
+export interface FooStreamWithPauseParams {
+    pauseMs: number;
+}
+export function FooStreamWithPauseParamsNew(): FooStreamWithPauseParams {
+    return {
+        pauseMs: 0,
+    };
+}
+export function FooStreamWithPauseParamsFromJson(
+    input: Record<string, unknown>,
+): FooStreamWithPauseParams {
+    let _pauseMs: number;
+    _pauseMs = parseNumberInt(input.pauseMs, 0, UINT32_MAX);
+    return {
+        pauseMs: _pauseMs,
+    };
+}
+export function FooStreamWithPauseParamsFromJsonString(
+    input: string,
+): FooStreamWithPauseParams {
+    return FooStreamWithPauseParamsFromJson(JSON.parse(input));
+}
+export function FooStreamWithPauseParamsToJsonString(
+    input: FooStreamWithPauseParams,
+): string {
+    let json = '{';
+    json += '"pauseMs":';
+    json += `${input.pauseMs}`;
+    json += '}';
+    return json;
+}
+export function FooStreamWithPauseParamsToUrlSearchParams(
+    input: FooStreamWithPauseParams,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('pauseMs', `${input.pauseMs}`);
+    return params;
+}
+export function FooStreamWithPauseParamsToUrlSearchParamsString(
+    input: FooStreamWithPauseParams,
+): string {
+    return FooStreamWithPauseParamsToUrlSearchParams(input).toString();
+}
+
+export interface FooStreamWithPauseResponse {
+    index: number;
+}
+export function FooStreamWithPauseResponseNew(): FooStreamWithPauseResponse {
+    return {
+        index: 0,
+    };
+}
+export function FooStreamWithPauseResponseFromJson(
+    input: Record<string, unknown>,
+): FooStreamWithPauseResponse {
+    let _index: number;
+    _index = parseNumberInt(input.index, 0, UINT8_MAX);
+    return {
+        index: _index,
+    };
+}
+export function FooStreamWithPauseResponseFromJsonString(
+    input: string,
+): FooStreamWithPauseResponse {
+    return FooStreamWithPauseResponseFromJson(JSON.parse(input));
+}
+export function FooStreamWithPauseResponseToJsonString(
+    input: FooStreamWithPauseResponse,
+): string {
+    let json = '{';
+    json += '"index":';
+    json += `${input.index}`;
+    json += '}';
+    return json;
+}
+export function FooStreamWithPauseResponseToUrlSearchParams(
+    input: FooStreamWithPauseResponse,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('index', `${input.index}`);
+    return params;
+}
+export function FooStreamWithPauseResponseToUrlSearchParamsString(
+    input: FooStreamWithPauseResponse,
+): string {
+    return FooStreamWithPauseResponseToUrlSearchParams(input).toString();
 }
 
 export interface FooUploadChatMessagesResult {

@@ -1,3 +1,7 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+import { encodeMessage } from '@arrirpc/core';
 import { a } from '@arrirpc/schema';
 import {
     ArriApp,
@@ -7,14 +11,17 @@ import {
     defineInStreamRpc,
     defineOutStreamRpc,
     defineRpc,
+    defineStreamItem,
     HttpAdapter,
     HttpAdapterOptions,
     WebSocketAdapter,
     WebSocketAdapterOptions,
 } from '@arrirpc/server';
 import { serve as serveApp } from '@arrirpc/server/serve';
+import nodeAdapter from 'crossws/adapters/node';
 
 import { ArriClientConfig, ArriClientContext, ProcedureCodec } from './client';
+import { WEBSOCKET_SUBPROTOCOL } from './dispatcher_ws';
 import { ArriClientError } from './errors';
 import { textDecoder, textEncoder } from './utils';
 
@@ -73,7 +80,16 @@ async function serve(
     const ws = new WebSocketAdapter(wsOptions);
     app.transport(http);
     app.transport(ws);
-    const state = { streamsFinished: 0, inputsSeen: [] as number[] };
+    const state = {
+        streamsFinished: 0,
+        inputsSeen: [] as number[],
+        resumeAttempts: [] as {
+            lastMsgId: string | undefined;
+            attempt: string | undefined;
+        }[],
+        forbiddenAttempts: 0,
+        slowPairAttempts: 0,
+    };
 
     app.rpc(
         'echo',
@@ -198,6 +214,56 @@ async function serve(
             output: NumSchema,
             async *handler(input) {
                 for await (const item of input) yield { n: item.n * 10 };
+            },
+        }),
+    );
+    app.rpc(
+        'resumable',
+        defineOutStreamRpc({
+            input: a.object({ total: a.int32(), perConnection: a.int32() }),
+            output: NumSchema,
+            async *handler(input, call) {
+                state.resumeAttempts.push({
+                    lastMsgId: call.lastMsgId,
+                    attempt: call.headers.get('x-attempt') ?? undefined,
+                });
+                let n =
+                    call.lastMsgId === undefined
+                        ? 0
+                        : Number(call.lastMsgId) + 1;
+                for (let sent = 0; n < input.total; n++, sent++) {
+                    if (sent === input.perConnection) {
+                        throw defineError('UNAVAILABLE', {
+                            message: 'try another server',
+                        });
+                    }
+                    yield defineStreamItem({ n }, { msgId: String(n) });
+                }
+            },
+        }),
+    );
+    app.rpc(
+        'forbiddenStream',
+        defineOutStreamRpc({
+            input: undefined,
+            output: NumSchema,
+            async *handler() {
+                state.forbiddenAttempts++;
+                yield { n: 1 };
+                throw defineError('PERMISSION_DENIED', { message: 'no' });
+            },
+        }),
+    );
+    app.rpc(
+        'slowPair',
+        defineOutStreamRpc({
+            input: a.object({ pauseMs: a.int32() }),
+            output: NumSchema,
+            async *handler(input) {
+                state.slowPairAttempts++;
+                yield { n: 1 };
+                await sleep(input.pauseMs);
+                yield { n: 2 };
             },
         }),
     );
@@ -602,6 +668,233 @@ describe.each(['http', 'ws'] as const)('%s dispatcher', (transport) => {
         await expectError(ctx.unary(json<Num, Num>('echo'), { n: 1 }), {
             code: 'CONNECTION_ERROR',
         });
+    });
+});
+
+interface ResumableInput {
+    total: number;
+    perConnection: number;
+}
+
+describe.each(['http', 'ws'] as const)(
+    '%s output stream reconnects',
+    (transport) => {
+        test('after UNAVAILABLE, resuming after the last item with fresh headers', async () => {
+            let attempt = 0;
+            const { ctx, state } = await setup(transport, undefined, {
+                headers: () => ({ 'x-attempt': String(++attempt) }),
+            });
+            let opens = 0;
+            const items: number[] = [];
+            const stream = ctx.outStream(
+                json<ResumableInput, Num>('resumable'),
+                { total: 7, perConnection: 3 },
+                { onOpen: () => opens++ },
+            );
+            for await (const { n } of stream) items.push(n);
+            expect(items).toEqual([0, 1, 2, 3, 4, 5, 6]);
+            expect(opens).toBe(3);
+            expect(stream.lastMsgId).toBe('6');
+            expect(state.resumeAttempts).toEqual([
+                { lastMsgId: undefined, attempt: '1' },
+                { lastMsgId: '2', attempt: '2' },
+                { lastMsgId: '5', attempt: '3' },
+            ]);
+        });
+
+        test('push mode reconnects too, and onClose fires once', async () => {
+            const { ctx } = await setup(transport);
+            const events: string[] = [];
+            await new Promise<void>((resolve, reject) => {
+                ctx.outStream(
+                    json<ResumableInput, Num>('resumable'),
+                    { total: 4, perConnection: 2 },
+                    {
+                        onOpen: () => events.push('open'),
+                        onMessage: ({ n }) => events.push(String(n)),
+                        onError: reject,
+                        onClose: () => {
+                            events.push('close');
+                            resolve();
+                        },
+                    },
+                );
+            });
+            expect(events).toEqual([
+                'open',
+                '0',
+                '1',
+                'open',
+                '2',
+                '3',
+                'close',
+            ]);
+        });
+
+        test('autoReconnect: false fails with the error', async () => {
+            const { ctx, state } = await setup(transport, undefined, {
+                autoReconnect: false,
+            });
+            const items: number[] = [];
+            await expectError(
+                (async () => {
+                    for await (const { n } of ctx.outStream(
+                        json<ResumableInput, Num>('resumable'),
+                        { total: 7, perConnection: 3 },
+                    )) {
+                        items.push(n);
+                    }
+                })(),
+                { code: 'UNAVAILABLE' },
+            );
+            expect(items).toEqual([0, 1, 2]);
+            expect(state.resumeAttempts.length).toBe(1);
+        });
+
+        test('other errors end the stream without reconnecting', async () => {
+            const errors: string[] = [];
+            const { ctx, state } = await setup(transport, undefined, {
+                onError: (err) => errors.push(err.code),
+            });
+            await expectError(
+                (async () => {
+                    for await (const _ of ctx.outStream(
+                        json<undefined, Num>('forbiddenStream'),
+                        undefined,
+                    )) {
+                        // nothing
+                    }
+                })(),
+                { code: 'PERMISSION_DENIED' },
+            );
+            expect(state.forbiddenAttempts).toBe(1);
+            // reconnects aren't reported, the final error is
+            expect(errors).toEqual(['PERMISSION_DENIED']);
+        });
+
+        test('heartbeats keep an idle stream open', async () => {
+            const server = await serve(
+                { heartbeatIntervalMs: 20 },
+                { heartbeatIntervalMs: 20 },
+            );
+            cleanup.push(server.close);
+            const ctx = new ArriClientContext({
+                baseUrl: `http://127.0.0.1:${server.port}`,
+                transport,
+            });
+            cleanup.push(() => ctx.close());
+            const items: number[] = [];
+            // the pause is several times longer than a client waits for a heartbeat
+            for await (const { n } of ctx.outStream(
+                json<{ pauseMs: number }, Num>('slowPair'),
+                { pauseMs: 150 },
+            )) {
+                items.push(n);
+            }
+            expect(items).toEqual([1, 2]);
+            expect(server.state.slowPairAttempts).toBe(1);
+        });
+    },
+);
+
+describe('missed heartbeats', () => {
+    test('[http] a stream silent for two intervals is lost, and reconnects', async () => {
+        let requests = 0;
+        const ctx = new ArriClientContext({
+            baseUrl: 'http://example.test',
+            fetch: () => {
+                requests++;
+                const body = new ReadableStream<Uint8Array>({
+                    start(controller) {
+                        // one item, then silence
+                        controller.enqueue(
+                            textEncoder.encode(`data: {"n":${requests}}\n\n`),
+                        );
+                    },
+                });
+                return Promise.resolve(
+                    new Response(body, {
+                        headers: {
+                            'content-type': 'text/event-stream',
+                            'heartbeat-interval': '20',
+                        },
+                    }),
+                );
+            },
+        });
+        const items: number[] = [];
+        for await (const { n } of ctx.outStream(
+            json<undefined, Num>('silent'),
+            undefined,
+        )) {
+            items.push(n);
+            if (items.length === 2) break;
+        }
+        expect(items).toEqual([1, 2]);
+        expect(requests).toBe(2);
+
+        const noReconnect = ctx.outStream(
+            json<undefined, Num>('silent'),
+            undefined,
+            {
+                autoReconnect: false,
+            },
+        );
+        const err = await expectError(
+            (async () => {
+                for await (const _ of noReconnect) {
+                    // nothing
+                }
+            })(),
+            { code: 'CONNECTION_ERROR' },
+        );
+        expect(err.message).toContain('heartbeat');
+    });
+
+    test('[ws] a socket silent for two intervals is closed and its calls fail', async () => {
+        const opened: string[] = [];
+        const ws = nodeAdapter({
+            hooks: {
+                upgrade: () => ({ protocol: WEBSOCKET_SUBPROTOCOL }) as never,
+                open(peer) {
+                    opened.push(peer.id);
+                    // announce heartbeats, then never send anything
+                    peer.send(
+                        encodeMessage({
+                            type: 'CONNECTION_START',
+                            heartbeatInterval: 20,
+                        }),
+                    );
+                },
+            },
+        });
+        const httpServer = createServer();
+        httpServer.on('upgrade', (req, socket, head) => {
+            void ws.handleUpgrade(req, socket, head);
+        });
+        await new Promise<void>((res) =>
+            httpServer.listen(0, '127.0.0.1', res),
+        );
+        cleanup.push(async () => {
+            await ws.closeAll?.();
+            httpServer.closeAllConnections();
+            await new Promise((res) => httpServer.close(res));
+        });
+        const { port } = httpServer.address() as AddressInfo;
+        const ctx = new ArriClientContext({
+            wsUrl: `ws://127.0.0.1:${port}/arri/ws`,
+        });
+        cleanup.push(() => ctx.close());
+        const err = await expectError(
+            ctx.unary(json<Num, Num>('echo'), { n: 1 }),
+            { code: 'CONNECTION_ERROR' },
+        );
+        expect(err.message).toContain('heartbeat');
+        // the next call gets a new socket
+        await expectError(ctx.unary(json<Num, Num>('echo'), { n: 1 }), {
+            code: 'CONNECTION_ERROR',
+        });
+        expect(opened.length).toBe(2);
     });
 });
 

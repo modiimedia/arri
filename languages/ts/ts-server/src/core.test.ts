@@ -12,6 +12,7 @@ import {
     defineRpc,
 } from './rpc';
 import { ValidatorMode } from './schemas';
+import { defineStreamItem } from './stream_item';
 import { json, TestAdapter } from './test_adapter';
 import { ConnectionSink, TransportAdapter, TransportHost } from './transport';
 import { HttpAdapter } from './transport_http';
@@ -1164,6 +1165,78 @@ describe('rpc registration', () => {
             'arriving.flights',
             'users.arri.get',
         ]);
+    });
+});
+
+describe('resuming output streams', () => {
+    function setupResumable() {
+        const app = new ArriApp();
+        const adapter = new TestAdapter();
+        app.transport(adapter);
+        const seen: (string | undefined)[] = [];
+        app.rpc(
+            'events',
+            defineOutStreamRpc({
+                input: undefined,
+                output: Num,
+                async *handler(_, call) {
+                    seen.push(call.lastMsgId);
+                    const start =
+                        call.lastMsgId === undefined
+                            ? 0
+                            : Number(call.lastMsgId) + 1;
+                    for (let n = start; n < 4; n++) {
+                        yield defineStreamItem({ n }, { msgId: String(n) });
+                    }
+                    // items without options have no id
+                    yield { n: 100 };
+                },
+            }),
+        );
+        app.rpc(
+            'badId',
+            defineOutStreamRpc({
+                input: undefined,
+                output: Num,
+                async *handler() {
+                    yield defineStreamItem({ n: 1 }, { msgId: 'a\nb' });
+                },
+            }),
+        );
+        return { client: adapter.connect(), seen };
+    }
+
+    test('items carry their msgId and handlers see the client lastMsgId', async () => {
+        const { client, seen } = setupResumable();
+        await client.invoke('1', 'events');
+        await client.waitForEnd('1');
+        await client.invoke('2', 'events', undefined, { lastMsgId: '1' });
+        await client.waitForEnd('2');
+        expect(seen).toStrictEqual([undefined, '1']);
+        const items = (reqId: string) =>
+            client
+                .messagesFor(reqId)
+                .filter((m) => m.type === 'STREAM_DATA')
+                .map((m) => ({ msgId: m.msgId, ...decode(m) }));
+        expect(items('1')).toStrictEqual([
+            { msgId: '0', n: 0 },
+            { msgId: '1', n: 1 },
+            { msgId: '2', n: 2 },
+            { msgId: '3', n: 3 },
+            { msgId: undefined, n: 100 },
+        ]);
+        expect(items('2')).toStrictEqual([
+            { msgId: '2', n: 2 },
+            { msgId: '3', n: 3 },
+            { msgId: undefined, n: 100 },
+        ]);
+    });
+
+    test('a msgId that is not a valid header value fails the stream', async () => {
+        const { client } = setupResumable();
+        await client.invoke('1', 'badId');
+        const end = await client.waitForEnd('1');
+        expect(decode(end).code).toBe('OUTPUT_ENCODING_ERROR');
     });
 });
 

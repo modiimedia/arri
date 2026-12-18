@@ -1,9 +1,9 @@
-import { a } from "@arrirpc/schema";
-import { defineOutStreamRpc } from "@arrirpc/server";
-import { faker } from "@faker-js/faker";
-import { randomUUID } from "crypto";
+import { a } from '@arrirpc/schema';
+import { defineOutStreamRpc } from '@arrirpc/server';
+import { faker } from '@faker-js/faker';
+import { randomUUID } from 'crypto';
 
-export const ChatMessageParams = a.object("ChatMessageParams", {
+export const ChatMessageParams = a.object('ChatMessageParams', {
     channelId: a.string(),
 });
 
@@ -14,7 +14,7 @@ const ChatMessageBase = a.object({
     date: a.timestamp(),
 });
 
-export const ChatMessage = a.discriminator("ChatMessage", "messageType", {
+export const ChatMessage = a.discriminator('ChatMessage', 'messageType', {
     TEXT: a.extend(
         ChatMessageBase,
         a.object({

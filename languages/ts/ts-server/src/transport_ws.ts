@@ -7,7 +7,12 @@ import type { WsTransportDefinition } from '@arrirpc/type-defs';
 import type { Hooks, Message, Peer } from 'crossws';
 
 import { Connection, TransportAdapter, TransportHost } from './transport';
-import { MaybePromise, textEncoder } from './utils';
+import {
+    DEFAULT_HEARTBEAT_INTERVAL_MS,
+    MaybePromise,
+    startHeartbeat,
+    textEncoder,
+} from './utils';
 
 /**
  * The WebSocket subprotocol for this protocol version. See the WebSocket binding spec.
@@ -52,6 +57,14 @@ export interface WebSocketAdapterOptions {
      * Messages larger than this are rejected with `MESSAGE_TOO_LARGE`. Defaults to 16 MiB.
      */
     maxMessageBytes?: number;
+    /**
+     * How often each socket gets a HEARTBEAT message, in milliseconds. The interval is announced in
+     * the CONNECTION_START message sent when the socket opens, and clients treat a socket that has
+     * been silent for two intervals as dead. These are Arri messages rather than WebSocket pings
+     * because browsers answer pings without telling the page. Defaults to 20 seconds. 0 turns
+     * heartbeats off.
+     */
+    heartbeatIntervalMs?: number;
 }
 
 export interface WebSocketConnectionOpenEvent {
@@ -61,6 +74,7 @@ export interface WebSocketConnectionOpenEvent {
 
 interface OpenSocket {
     connection: Connection;
+    stopHeartbeat: () => void;
     /** Resolves once `onConnectionOpen` has finished */
     ready: Promise<void>;
 }
@@ -95,6 +109,7 @@ export class WebSocketAdapter implements TransportAdapter {
     private host: TransportHost | undefined;
     private readonly sockets = new Map<string, OpenSocket>();
     private readonly maxMessageBytes: number;
+    private readonly heartbeatIntervalMs: number;
     /**
      * The path that accepts upgrades
      */
@@ -105,6 +120,8 @@ export class WebSocketAdapter implements TransportAdapter {
         this.path = normalizePath(options.path ?? DEFAULT_WEBSOCKET_PATH);
         this.maxMessageBytes =
             options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES;
+        this.heartbeatIntervalMs =
+            options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
         this.hooks = {
             upgrade: (request) => this.handleUpgrade(request),
             open: (peer) => this.handleOpen(peer),
@@ -175,7 +192,7 @@ export class WebSocketAdapter implements TransportAdapter {
                 peer.send(encodeMessage(msg));
             },
             close: (reason) => {
-                this.sockets.delete(peer.id);
+                this.removeSocket(peer.id);
                 peer.close(
                     CLOSE_CODE_GOING_AWAY,
                     truncateCloseReason(
@@ -192,14 +209,31 @@ export class WebSocketAdapter implements TransportAdapter {
                 }),
             )
             .catch(() => {
-                this.sockets.delete(peer.id);
+                this.removeSocket(peer.id);
                 connection.close('connection setup failed');
                 peer.close(
                     CLOSE_CODE_INTERNAL_ERROR,
                     'connection setup failed',
                 );
             });
-        this.sockets.set(peer.id, { connection, ready });
+        peer.send(
+            encodeMessage({
+                type: 'CONNECTION_START',
+                heartbeatInterval:
+                    this.heartbeatIntervalMs > 0
+                        ? this.heartbeatIntervalMs
+                        : undefined,
+            }),
+        );
+        const stopHeartbeat = startHeartbeat(this.heartbeatIntervalMs, () =>
+            peer.send(encodeMessage({ type: 'HEARTBEAT' })),
+        );
+        this.sockets.set(peer.id, { connection, ready, stopHeartbeat });
+    }
+
+    private removeSocket(peerId: string) {
+        this.sockets.get(peerId)?.stopHeartbeat();
+        this.sockets.delete(peerId);
     }
 
     private async handleMessage(peer: Peer, message: Message) {
@@ -239,7 +273,7 @@ export class WebSocketAdapter implements TransportAdapter {
     ) {
         const socket = this.sockets.get(peer.id);
         if (!socket) return;
-        this.sockets.delete(peer.id);
+        this.removeSocket(peer.id);
         const reason = details.reason ? `: ${details.reason}` : '';
         socket.connection.close(
             `websocket closed (code ${details.code ?? 'unknown'})${reason}`,

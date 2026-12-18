@@ -628,6 +628,26 @@ describe('unary calls', () => {
 });
 
 describe('output streams', () => {
+    test('open streams get HEARTBEAT events at the announced interval', async () => {
+        const { post } = setup({ heartbeatIntervalMs: 10 });
+        const controller = new AbortController();
+        const res = await post('/tick', { signal: controller.signal });
+        expect(res.headers.get('heartbeat-interval')).toBe('10');
+        const sse = new SseReader(res);
+        let heartbeats = 0;
+        while (heartbeats < 2) {
+            const event = await sse.next();
+            if (event?.event === 'HEARTBEAT') heartbeats++;
+        }
+        controller.abort();
+    });
+
+    test('heartbeats can be turned off', async () => {
+        const { post } = setup({ heartbeatIntervalMs: 0 });
+        const res = await post('/count-to', { body: { max: 1 } });
+        expect(res.headers.get('heartbeat-interval')).toBe(null);
+    });
+
     test('are sent as SSE', async () => {
         const { post } = setup();
         const res = await post('/count-to', {

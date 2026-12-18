@@ -3,6 +3,7 @@ import {
     CancelMessage,
     ClientMessage,
     InvocationMessage,
+    isValidHeaderValue,
     isValidReqId,
     Ok,
     Result,
@@ -24,6 +25,7 @@ import { runMiddlewareChain } from './middleware';
 import { Rpc } from './rpc';
 import { PreparedRpc, PreparedSchema } from './schemas';
 import { InputStream } from './stream';
+import { isStreamItem } from './stream_item';
 import { Connection, ConnectionSink, InvalidMessageDetails } from './transport';
 
 /**
@@ -286,6 +288,7 @@ export class ArriConnection implements Connection {
                 contentType: requestCodec.contentType,
                 responseContentType: outputCodec.contentType,
                 headers: msg.headers,
+                lastMsgId: msg.lastMsgId,
                 signal: abortController.signal,
                 meta: { ...rpc.meta },
             },
@@ -475,14 +478,26 @@ export class ArriConnection implements Connection {
             call.abortController.signal,
             async (item) => {
                 if (call.isTerminated) return false;
+                let msgId: string | undefined;
+                if (isStreamItem(item)) {
+                    msgId = item.msgId;
+                    item = item.value;
+                    if (msgId !== undefined && !isValidHeaderValue(msgId)) {
+                        throw new ArriError('OUTPUT_ENCODING_ERROR', {
+                            message: `invalid msgId ${JSON.stringify(msgId)}. It must be a valid header value.`,
+                        });
+                    }
+                }
                 const body = this.encodeOutput(call, item);
                 await this.sendStreamStart(call);
                 if (call.isTerminated) return false;
-                await this.send({
+                const msg: StreamDataMessage = {
                     type: 'STREAM_DATA',
                     reqId: call.reqId,
                     body,
-                });
+                };
+                if (msgId !== undefined) msg.msgId = msgId;
+                await this.send(msg);
                 return !call.isTerminated;
             },
         );

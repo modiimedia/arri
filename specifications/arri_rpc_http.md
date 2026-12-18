@@ -37,7 +37,11 @@ Arri connections do not correspond to HTTP connections. Proxies and clients pool
 
 ## Routing
 
-Each procedure is invoked at an HTTP path and method described by the [app definition](/specifications/arri_app_definition.md). The server determines the rpc name of an `INVOCATION` from the path and method of the request. If not otherwise specified the method is `POST`.
+Every call is a `POST` to the procedure's `httpPath` from the [app definition](/specifications/arri_app_definition.md), relative to the server's base URL (its origin, plus any path a proxy in front of it adds). The server determines the rpc name of an `INVOCATION` from the path of the request.
+
+- `httpPath` includes the server's prefix, if it has one. By default a procedure's path is derived from its name: each dot separated part is kebab-cased and characters outside `[A-Za-z0-9-_~]` are removed (`users.getUser` → `/users/get-user`).
+- The binding's own endpoints (`/arri/connect`, `/arri/messages`, `/arri/disconnect`) and reserved procedures such as `arri.describe` are under the prefix. The app definition carries it as `transports.http.prefix`.
+- A server may not support split calls (e.g. behind a load balancer without sticky sessions). It then lists `in_stream` and `duplex_stream` in `transports.http.unsupportedKinds`, and calls of those kinds fail with `UNIMPLEMENTED`.
 
 ## Header Mapping
 
@@ -123,6 +127,8 @@ data: no more events
 | `ERROR`        | an event with `event: ERROR` and the error body as its `data` field. The response then ends.           |
 | `HEARTBEAT`    | an event with `event: HEARTBEAT`                                                                       |
 
+Servers that send heartbeats announce the interval with a `heartbeat-interval` response header on the event stream, and send a `HEARTBEAT` event at that interval while the stream is open (see [Connection Liveness](/specifications/arri_rpc.md#connection-liveness)). Heartbeats are events rather than SSE comment lines so that clients can observe them. Responses that aren't event streams have no heartbeats.
+
 - Every event has a `data` line, even when it is empty, because `EventSource` does not dispatch events without one.
 - `STREAM_DATA` events have no `event` field so that they are dispatched as standard `message` events. This allows third parties to consume Arri streams with any SSE client, including the browser `EventSource` API.
 - An `ERROR` that occurs before `STREAM_START` becomes a regular [error response](#errors) instead of an SSE event.
@@ -179,7 +185,7 @@ A split call spreads a single call across multiple HTTP requests on a [logical c
 6. S → C   OK, or SSE ending in STREAM_END, on request 2
 ```
 
-Paths are relative to the server's base path. Request 2 is a normal call request (see [Unary Calls](#unary-calls) and [Output Streams](#output-streams)) with the two headers that put it on the logical connection.
+Paths are relative to the server's base URL and include the server's prefix. Request 2 is a normal call request (see [Unary Calls](#unary-calls) and [Output Streams](#output-streams)) with the two headers that put it on the logical connection.
 
 The response to request 2 may not arrive until the call ends: an input stream's response is its `OK`, and an output stream's headers are sent with its first item. Clients must not wait for it before sending input.
 
@@ -328,4 +334,3 @@ The following header names have special meaning in HTTP or in this binding. Clie
 - **Stream item content type**: SSE responses are `text/event-stream`, so the content type of their items is not on the wire. JSON is assumed.
 - **Arri framing over HTTP**: Whether output streams can also be sent using the standard Arri framing (e.g. via a dedicated `Accept` value) to support binary content types.
 - **GET requests**: How procedures invoked with `GET` receive their input (e.g. as URL query parameters) and how that is represented in an `INVOCATION`.
-- **Heartbeats**: Whether SSE comment lines should be used for heartbeats instead of `HEARTBEAT` events.

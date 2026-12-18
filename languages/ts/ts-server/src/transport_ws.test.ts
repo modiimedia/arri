@@ -362,10 +362,11 @@ describe('connections', () => {
         client.invoke('slow', 'delayedEcho', { delayMs: 30, n: 1 });
         client.invoke('fast', 'delayedEcho', { delayMs: 1, n: 2 });
         await client.waitForEnd('slow');
-        expect(client.messages.map((m) => unwrapReqId(m))).toStrictEqual([
-            'fast',
-            'slow',
-        ]);
+        expect(
+            client.messages
+                .filter((m) => m.type !== 'CONNECTION_START')
+                .map((m) => unwrapReqId(m)),
+        ).toStrictEqual(['fast', 'slow']);
         expect(decode(client.messagesFor('slow')[0])).toStrictEqual({ n: 1 });
         expect(decode(client.messagesFor('fast')[0])).toStrictEqual({ n: 2 });
     });
@@ -449,9 +450,41 @@ describe('connections', () => {
         const client = await server.connect();
         await server.app.stop();
         const closed = await client.closed;
-        expect(client.messages.map((m) => m.type)).toStrictEqual(['GOAWAY']);
+        expect(client.messages.map((m) => m.type)).toStrictEqual([
+            'CONNECTION_START',
+            'GOAWAY',
+        ]);
         expect(closed.code).toBe(1001);
         expect(closed.reason).toBe('server stopped');
+    });
+});
+
+describe('heartbeats', () => {
+    test('each socket gets CONNECTION_START with the interval, then HEARTBEAT', async () => {
+        const server = await setup({ heartbeatIntervalMs: 20 });
+        const client = await server.connect();
+        await vi.waitFor(() =>
+            expect(
+                client.messages.filter((m) => m.type === 'HEARTBEAT').length,
+            ).toBeGreaterThanOrEqual(2),
+        );
+        expect(client.messages[0]).toStrictEqual({
+            type: 'CONNECTION_START',
+            heartbeatInterval: 20,
+        });
+    });
+
+    test('an interval of 0 turns them off', async () => {
+        const server = await setup({ heartbeatIntervalMs: 0 });
+        const client = await server.connect();
+        await sleep(50);
+        expect(client.messages.map((m) => m.type)).toStrictEqual([
+            'CONNECTION_START',
+        ]);
+        expect(client.messages[0]).toStrictEqual({
+            type: 'CONNECTION_START',
+            heartbeatInterval: undefined,
+        });
     });
 });
 

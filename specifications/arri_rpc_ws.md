@@ -8,11 +8,13 @@ This document defines how [Arri RPC](/specifications/arri_rpc.md) messages are c
 
 - [Overview](#overview)
 - [Connections](#connections)
+- [Endpoint](#endpoint)
 - [Handshake](#handshake)
 - [Message Framing](#message-framing)
 - [Request IDs](#request-ids)
 - [Invalid Messages](#invalid-messages)
 - [Closing](#closing)
+- [Heartbeats](#heartbeats)
 - [Protected Headers](#protected-headers)
 - [Binding Headers](#binding-headers)
 - [Open Questions](#open-questions)
@@ -26,6 +28,10 @@ The WebSocket binding carries Arri messages directly, using the [message format]
 - Each WebSocket is one connection.
 - Every call on the socket belongs to that connection, and request IDs are scoped to it.
 - When the socket closes, every call on it is terminated.
+
+## Endpoint
+
+Servers accept upgrades at one path, published in the [app definition](/specifications/arri_app_definition.md) as `transports.ws.path` (`/arri/ws` by default), and reject upgrades to any other path with `404`. Clients connect to the server's base URL with a `ws://` or `wss://` scheme, plus that path.
 
 ## Handshake
 
@@ -72,6 +78,12 @@ Either side may close the socket at any time.
 
 Close reasons are informational only and limited to 123 bytes by RFC 6455.
 
+## Heartbeats
+
+When the socket opens, the server sends `CONNECTION_START`. If it sends heartbeats, `CONNECTION_START` carries the interval as `heartbeat-interval`, and the server sends a `HEARTBEAT` message at that interval for as long as the socket is open. See [Connection Liveness](/specifications/arri_rpc.md#connection-liveness) for how clients use them.
+
+These are Arri messages rather than WebSocket ping frames because browsers answer pings without telling the page, so a browser client could not otherwise notice a socket that has silently died. Servers may also use ping frames to detect dead clients.
+
 ## Protected Headers
 
 None. Arri headers are carried inside Arri messages, never as WebSocket or HTTP headers, so they cannot collide with names the transport treats specially.
@@ -82,5 +94,4 @@ None.
 
 ## Open Questions
 
-- **Heartbeats**: Whether servers send `HEARTBEAT` messages over WebSockets or rely on WebSocket ping/pong frames, which most runtimes already use to detect dead connections.
 - **Upgrade-time rejections**: Whether rejections during the handshake should carry an Arri error body, so clients can report a proper error code rather than a generic connection failure.

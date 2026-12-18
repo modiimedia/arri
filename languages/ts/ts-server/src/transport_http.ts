@@ -24,7 +24,7 @@ import {
     HttpCallResponse,
     PROTECTED_HTTP_HEADERS,
 } from './transport_http_response';
-import { MaybePromise } from './utils';
+import { DEFAULT_HEARTBEAT_INTERVAL_MS, MaybePromise } from './utils';
 
 export {
     ERROR_CODE_TO_HTTP_STATUS,
@@ -73,6 +73,13 @@ export interface HttpAdapterOptions {
      * another transport.
      */
     splitCalls?: boolean;
+    /**
+     * How often an open output stream gets a HEARTBEAT event, in milliseconds. The interval is sent in
+     * the stream's `heartbeat-interval` response header, and clients treat a stream that has been
+     * silent for two intervals as dead. Keeps proxies from closing idle streams. Defaults to 20
+     * seconds. 0 turns heartbeats off.
+     */
+    heartbeatIntervalMs?: number;
     /**
      * Runs whenever a connection opens, with the request that opened it: once per request for
      * ordinary calls, and once per logical connection for split calls (on the connect request).
@@ -166,6 +173,7 @@ export class HttpAdapter implements TransportAdapter {
     private readonly prefix: string;
     private readonly getRpcPath: (rpcName: string) => string;
     private readonly splitCalls: boolean;
+    private readonly heartbeatIntervalMs: number;
     private readonly maxBodyBytes: number;
     private routes: Map<string, string> | undefined;
     private readonly logicalConnections = new Map<string, LogicalConnection>();
@@ -175,6 +183,8 @@ export class HttpAdapter implements TransportAdapter {
         this.prefix = normalizePrefix(options.prefix ?? '');
         this.getRpcPath = options.getRpcPath ?? defaultRpcPath;
         this.splitCalls = options.splitCalls ?? true;
+        this.heartbeatIntervalMs =
+            options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
         this.maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
         this.paths = {
             connect: `${this.prefix}/arri/connect`,
@@ -334,7 +344,7 @@ export class HttpAdapter implements TransportAdapter {
         // only runs once the call ends, which is after `connection` is assigned
         const output = new HttpCallResponse((abandonReason) => {
             connection.close(abandonReason ?? 'request complete');
-        });
+        }, this.heartbeatIntervalMs);
         const connection = host.openConnection({
             send: (msg) => output.write(msg),
         });
@@ -370,6 +380,7 @@ export class HttpAdapter implements TransportAdapter {
             maxBufferedInputMessages:
                 this.options.maxBufferedInputMessages ??
                 DEFAULT_MAX_BUFFERED_INPUT_MESSAGES,
+            heartbeatIntervalMs: this.heartbeatIntervalMs,
         });
         const { connection } = logical;
         // core sends GOAWAY on a new connection when the app isn't accepting calls
@@ -545,6 +556,7 @@ export class HttpAdapter implements TransportAdapter {
 }
 
 interface LogicalConnectionOptions {
+    heartbeatIntervalMs: number;
     idleTimeoutMs: number;
     pendingInputTimeoutMs: number;
     maxBufferedInputMessages: number;
@@ -627,7 +639,7 @@ class LogicalConnection {
                 });
             }
             this.scheduleIdleTimeout();
-        });
+        }, this.options.heartbeatIntervalMs);
         this.outputs.set(reqId, output);
         this.clearIdleTimer();
         onAbort(request.signal, () => output.abandon('client disconnected'));

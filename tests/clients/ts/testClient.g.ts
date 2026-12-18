@@ -403,6 +403,24 @@ export class TestClientTestsService {
         );
     }
     /**
+     * Sends messageCount messages, then fails with UNAVAILABLE, as a server that is restarting would. Clients should reconnect, which starts the count over.
+     */
+    streamAutoReconnect(
+        input: AutoReconnectParams,
+        options?: ArriOutStreamOptions<AutoReconnectResponse>,
+    ): ArriOutputStream<AutoReconnectResponse> {
+        return this._ctx.outStream(
+            jsonProcedureCodec<AutoReconnectParams, AutoReconnectResponse>({
+                rpcName: 'tests.streamAutoReconnect',
+                httpPath: '/rpcs/tests/stream-auto-reconnect',
+                inputToJsonString: AutoReconnectParamsToJsonString,
+                outputFromJsonString: AutoReconnectResponseFromJsonString,
+            }),
+            input,
+            options,
+        );
+    }
+    /**
      * Test to ensure that the client can handle receiving streams of large objects. When objects are large messages will sometimes get sent in chunks. Meaning you have to handle receiving a partial message
      */
     streamLargeObjects(
@@ -437,6 +455,44 @@ export class TestClientTestsService {
         );
     }
     /**
+     * Sends items 0 to total - 1, each with its index as its msgId, failing with UNAVAILABLE after every perConnection items. A client that reconnects with the last msgId it received gets every item exactly once.
+     */
+    streamResumable(
+        input: StreamResumableParams,
+        options?: ArriOutStreamOptions<StreamResumableResponse>,
+    ): ArriOutputStream<StreamResumableResponse> {
+        return this._ctx.outStream(
+            jsonProcedureCodec<StreamResumableParams, StreamResumableResponse>({
+                rpcName: 'tests.streamResumable',
+                httpPath: '/rpcs/tests/stream-resumable',
+                inputToJsonString: StreamResumableParamsToJsonString,
+                outputFromJsonString: StreamResumableResponseFromJsonString,
+            }),
+            input,
+            options,
+        );
+    }
+    /**
+     * Each x-test-header value works once. Sends 10 messages, then fails with UNAVAILABLE. A client that reconnects has to send a new value, so it must resolve its headers again.
+     */
+    streamRetryWithNewCredentials(
+        options?: ArriOutStreamOptions<StreamRetryWithNewCredentialsResponse>,
+    ): ArriOutputStream<StreamRetryWithNewCredentialsResponse> {
+        return this._ctx.outStream(
+            jsonProcedureCodec<
+                undefined,
+                StreamRetryWithNewCredentialsResponse
+            >({
+                rpcName: 'tests.streamRetryWithNewCredentials',
+                httpPath: '/rpcs/tests/stream-retry-with-new-credentials',
+                outputFromJsonString:
+                    StreamRetryWithNewCredentialsResponseFromJsonString,
+            }),
+            undefined,
+            options,
+        );
+    }
+    /**
      * Sends ten messages, then ends the stream
      */
     streamTenEventsThenEnd(
@@ -449,6 +505,24 @@ export class TestClientTestsService {
                 outputFromJsonString: ChatMessageFromJsonString,
             }),
             undefined,
+            options,
+        );
+    }
+    /**
+     * Sends one message, waits pauseMs, then sends another and ends. With a pause several heartbeat intervals long, it checks that heartbeats keep an idle stream open.
+     */
+    streamWithPause(
+        input: StreamWithPauseParams,
+        options?: ArriOutStreamOptions<StreamWithPauseResponse>,
+    ): ArriOutputStream<StreamWithPauseResponse> {
+        return this._ctx.outStream(
+            jsonProcedureCodec<StreamWithPauseParams, StreamWithPauseResponse>({
+                rpcName: 'tests.streamWithPause',
+                httpPath: '/rpcs/tests/stream-with-pause',
+                inputToJsonString: StreamWithPauseParamsToJsonString,
+                outputFromJsonString: StreamWithPauseResponseFromJsonString,
+            }),
+            input,
             options,
         );
     }
@@ -17726,6 +17800,167 @@ export const $$UnionVariantTypesInternalDefaultExternalUnion: TestClientValidato
             UnionVariantTypesInternalDefaultExternalUnionToUrlSearchParamsString,
     };
 
+export interface AutoReconnectParams {
+    messageCount: number;
+}
+export function AutoReconnectParamsNew(): AutoReconnectParams {
+    return {
+        messageCount: 0,
+    };
+}
+export function AutoReconnectParamsValidate(
+    input: unknown,
+): input is AutoReconnectParams {
+    return (
+        isObject(input) &&
+        typeof input.messageCount === 'number' &&
+        Number.isInteger(input.messageCount) &&
+        input.messageCount >= 0 &&
+        input.messageCount <= UINT8_MAX
+    );
+}
+export function AutoReconnectParamsClone(
+    input: AutoReconnectParams,
+): AutoReconnectParams {
+    let _messageCount: number;
+    _messageCount = input.messageCount;
+    return {
+        messageCount: _messageCount,
+    };
+}
+export function AutoReconnectParamsFromJson(
+    input: Record<string, unknown>,
+): AutoReconnectParams {
+    let _messageCount: number;
+    _messageCount = parseNumberInt(input.messageCount, 0, UINT8_MAX);
+    return {
+        messageCount: _messageCount,
+    };
+}
+export function AutoReconnectParamsFromJsonString(
+    input: string,
+): AutoReconnectParams {
+    return AutoReconnectParamsFromJson(JSON.parse(input));
+}
+export function AutoReconnectParamsToJsonString(
+    input: AutoReconnectParams,
+): string {
+    let json = '{';
+    json += '"messageCount":';
+    json += `${input.messageCount}`;
+    json += '}';
+    return json;
+}
+export function AutoReconnectParamsToUrlSearchParams(
+    input: AutoReconnectParams,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('messageCount', `${input.messageCount}`);
+    return params;
+}
+export function AutoReconnectParamsToUrlSearchParamsString(
+    input: AutoReconnectParams,
+): string {
+    return AutoReconnectParamsToUrlSearchParams(input).toString();
+}
+export const $$AutoReconnectParams: TestClientValidator<AutoReconnectParams> = {
+    new: AutoReconnectParamsNew,
+    validate: AutoReconnectParamsValidate,
+    clone: AutoReconnectParamsClone,
+    fromJson: AutoReconnectParamsFromJson,
+    fromJsonString: AutoReconnectParamsFromJsonString,
+    toJsonString: AutoReconnectParamsToJsonString,
+    toUrlSearchParams: AutoReconnectParamsToUrlSearchParams,
+    toUrlSearchParamsString: AutoReconnectParamsToUrlSearchParamsString,
+};
+
+export interface AutoReconnectResponse {
+    count: number;
+    message: string;
+}
+export function AutoReconnectResponseNew(): AutoReconnectResponse {
+    return {
+        count: 0,
+        message: '',
+    };
+}
+export function AutoReconnectResponseValidate(
+    input: unknown,
+): input is AutoReconnectResponse {
+    return (
+        isObject(input) &&
+        typeof input.count === 'number' &&
+        Number.isInteger(input.count) &&
+        input.count >= 0 &&
+        input.count <= UINT8_MAX &&
+        typeof input.message === 'string'
+    );
+}
+export function AutoReconnectResponseClone(
+    input: AutoReconnectResponse,
+): AutoReconnectResponse {
+    let _count: number;
+    _count = input.count;
+    let _message: string;
+    _message = input.message;
+    return {
+        count: _count,
+        message: _message,
+    };
+}
+export function AutoReconnectResponseFromJson(
+    input: Record<string, unknown>,
+): AutoReconnectResponse {
+    let _count: number;
+    _count = parseNumberInt(input.count, 0, UINT8_MAX);
+    let _message: string;
+    _message = parseString(input.message);
+    return {
+        count: _count,
+        message: _message,
+    };
+}
+export function AutoReconnectResponseFromJsonString(
+    input: string,
+): AutoReconnectResponse {
+    return AutoReconnectResponseFromJson(JSON.parse(input));
+}
+export function AutoReconnectResponseToJsonString(
+    input: AutoReconnectResponse,
+): string {
+    let json = '{';
+    json += '"count":';
+    json += `${input.count}`;
+    json += ',"message":';
+    json += serializeString(input.message);
+    json += '}';
+    return json;
+}
+export function AutoReconnectResponseToUrlSearchParams(
+    input: AutoReconnectResponse,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('count', `${input.count}`);
+    params.set('message', input.message);
+    return params;
+}
+export function AutoReconnectResponseToUrlSearchParamsString(
+    input: AutoReconnectResponse,
+): string {
+    return AutoReconnectResponseToUrlSearchParams(input).toString();
+}
+export const $$AutoReconnectResponse: TestClientValidator<AutoReconnectResponse> =
+    {
+        new: AutoReconnectResponseNew,
+        validate: AutoReconnectResponseValidate,
+        clone: AutoReconnectResponseClone,
+        fromJson: AutoReconnectResponseFromJson,
+        fromJsonString: AutoReconnectResponseFromJsonString,
+        toJsonString: AutoReconnectResponseToJsonString,
+        toUrlSearchParams: AutoReconnectResponseToUrlSearchParams,
+        toUrlSearchParamsString: AutoReconnectResponseToUrlSearchParamsString,
+    };
+
 export interface StreamLargeObjectsResponse {
     numbers: number[];
     objects: StreamLargeObjectsResponseObjectsElement[];
@@ -18494,6 +18729,394 @@ export function ChatMessageUrlToUrlSearchParamsString(
 ): string {
     return ChatMessageUrlToUrlSearchParams(input).toString();
 }
+
+export interface StreamResumableParams {
+    total: number;
+    perConnection: number;
+}
+export function StreamResumableParamsNew(): StreamResumableParams {
+    return {
+        total: 0,
+        perConnection: 0,
+    };
+}
+export function StreamResumableParamsValidate(
+    input: unknown,
+): input is StreamResumableParams {
+    return (
+        isObject(input) &&
+        typeof input.total === 'number' &&
+        Number.isInteger(input.total) &&
+        input.total >= 0 &&
+        input.total <= UINT16_MAX &&
+        typeof input.perConnection === 'number' &&
+        Number.isInteger(input.perConnection) &&
+        input.perConnection >= 0 &&
+        input.perConnection <= UINT16_MAX
+    );
+}
+export function StreamResumableParamsClone(
+    input: StreamResumableParams,
+): StreamResumableParams {
+    let _total: number;
+    _total = input.total;
+    let _perConnection: number;
+    _perConnection = input.perConnection;
+    return {
+        total: _total,
+        perConnection: _perConnection,
+    };
+}
+export function StreamResumableParamsFromJson(
+    input: Record<string, unknown>,
+): StreamResumableParams {
+    let _total: number;
+    _total = parseNumberInt(input.total, 0, UINT16_MAX);
+    let _perConnection: number;
+    _perConnection = parseNumberInt(input.perConnection, 0, UINT16_MAX);
+    return {
+        total: _total,
+        perConnection: _perConnection,
+    };
+}
+export function StreamResumableParamsFromJsonString(
+    input: string,
+): StreamResumableParams {
+    return StreamResumableParamsFromJson(JSON.parse(input));
+}
+export function StreamResumableParamsToJsonString(
+    input: StreamResumableParams,
+): string {
+    let json = '{';
+    json += '"total":';
+    json += `${input.total}`;
+    json += ',"perConnection":';
+    json += `${input.perConnection}`;
+    json += '}';
+    return json;
+}
+export function StreamResumableParamsToUrlSearchParams(
+    input: StreamResumableParams,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('total', `${input.total}`);
+    params.set('perConnection', `${input.perConnection}`);
+    return params;
+}
+export function StreamResumableParamsToUrlSearchParamsString(
+    input: StreamResumableParams,
+): string {
+    return StreamResumableParamsToUrlSearchParams(input).toString();
+}
+export const $$StreamResumableParams: TestClientValidator<StreamResumableParams> =
+    {
+        new: StreamResumableParamsNew,
+        validate: StreamResumableParamsValidate,
+        clone: StreamResumableParamsClone,
+        fromJson: StreamResumableParamsFromJson,
+        fromJsonString: StreamResumableParamsFromJsonString,
+        toJsonString: StreamResumableParamsToJsonString,
+        toUrlSearchParams: StreamResumableParamsToUrlSearchParams,
+        toUrlSearchParamsString: StreamResumableParamsToUrlSearchParamsString,
+    };
+
+export interface StreamResumableResponse {
+    index: number;
+}
+export function StreamResumableResponseNew(): StreamResumableResponse {
+    return {
+        index: 0,
+    };
+}
+export function StreamResumableResponseValidate(
+    input: unknown,
+): input is StreamResumableResponse {
+    return (
+        isObject(input) &&
+        typeof input.index === 'number' &&
+        Number.isInteger(input.index) &&
+        input.index >= 0 &&
+        input.index <= UINT16_MAX
+    );
+}
+export function StreamResumableResponseClone(
+    input: StreamResumableResponse,
+): StreamResumableResponse {
+    let _index: number;
+    _index = input.index;
+    return {
+        index: _index,
+    };
+}
+export function StreamResumableResponseFromJson(
+    input: Record<string, unknown>,
+): StreamResumableResponse {
+    let _index: number;
+    _index = parseNumberInt(input.index, 0, UINT16_MAX);
+    return {
+        index: _index,
+    };
+}
+export function StreamResumableResponseFromJsonString(
+    input: string,
+): StreamResumableResponse {
+    return StreamResumableResponseFromJson(JSON.parse(input));
+}
+export function StreamResumableResponseToJsonString(
+    input: StreamResumableResponse,
+): string {
+    let json = '{';
+    json += '"index":';
+    json += `${input.index}`;
+    json += '}';
+    return json;
+}
+export function StreamResumableResponseToUrlSearchParams(
+    input: StreamResumableResponse,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('index', `${input.index}`);
+    return params;
+}
+export function StreamResumableResponseToUrlSearchParamsString(
+    input: StreamResumableResponse,
+): string {
+    return StreamResumableResponseToUrlSearchParams(input).toString();
+}
+export const $$StreamResumableResponse: TestClientValidator<StreamResumableResponse> =
+    {
+        new: StreamResumableResponseNew,
+        validate: StreamResumableResponseValidate,
+        clone: StreamResumableResponseClone,
+        fromJson: StreamResumableResponseFromJson,
+        fromJsonString: StreamResumableResponseFromJsonString,
+        toJsonString: StreamResumableResponseToJsonString,
+        toUrlSearchParams: StreamResumableResponseToUrlSearchParams,
+        toUrlSearchParamsString: StreamResumableResponseToUrlSearchParamsString,
+    };
+
+export interface StreamRetryWithNewCredentialsResponse {
+    message: string;
+}
+export function StreamRetryWithNewCredentialsResponseNew(): StreamRetryWithNewCredentialsResponse {
+    return {
+        message: '',
+    };
+}
+export function StreamRetryWithNewCredentialsResponseValidate(
+    input: unknown,
+): input is StreamRetryWithNewCredentialsResponse {
+    return isObject(input) && typeof input.message === 'string';
+}
+export function StreamRetryWithNewCredentialsResponseClone(
+    input: StreamRetryWithNewCredentialsResponse,
+): StreamRetryWithNewCredentialsResponse {
+    let _message: string;
+    _message = input.message;
+    return {
+        message: _message,
+    };
+}
+export function StreamRetryWithNewCredentialsResponseFromJson(
+    input: Record<string, unknown>,
+): StreamRetryWithNewCredentialsResponse {
+    let _message: string;
+    _message = parseString(input.message);
+    return {
+        message: _message,
+    };
+}
+export function StreamRetryWithNewCredentialsResponseFromJsonString(
+    input: string,
+): StreamRetryWithNewCredentialsResponse {
+    return StreamRetryWithNewCredentialsResponseFromJson(JSON.parse(input));
+}
+export function StreamRetryWithNewCredentialsResponseToJsonString(
+    input: StreamRetryWithNewCredentialsResponse,
+): string {
+    let json = '{';
+    json += '"message":';
+    json += serializeString(input.message);
+    json += '}';
+    return json;
+}
+export function StreamRetryWithNewCredentialsResponseToUrlSearchParams(
+    input: StreamRetryWithNewCredentialsResponse,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('message', input.message);
+    return params;
+}
+export function StreamRetryWithNewCredentialsResponseToUrlSearchParamsString(
+    input: StreamRetryWithNewCredentialsResponse,
+): string {
+    return StreamRetryWithNewCredentialsResponseToUrlSearchParams(
+        input,
+    ).toString();
+}
+export const $$StreamRetryWithNewCredentialsResponse: TestClientValidator<StreamRetryWithNewCredentialsResponse> =
+    {
+        new: StreamRetryWithNewCredentialsResponseNew,
+        validate: StreamRetryWithNewCredentialsResponseValidate,
+        clone: StreamRetryWithNewCredentialsResponseClone,
+        fromJson: StreamRetryWithNewCredentialsResponseFromJson,
+        fromJsonString: StreamRetryWithNewCredentialsResponseFromJsonString,
+        toJsonString: StreamRetryWithNewCredentialsResponseToJsonString,
+        toUrlSearchParams:
+            StreamRetryWithNewCredentialsResponseToUrlSearchParams,
+        toUrlSearchParamsString:
+            StreamRetryWithNewCredentialsResponseToUrlSearchParamsString,
+    };
+
+export interface StreamWithPauseParams {
+    pauseMs: number;
+}
+export function StreamWithPauseParamsNew(): StreamWithPauseParams {
+    return {
+        pauseMs: 0,
+    };
+}
+export function StreamWithPauseParamsValidate(
+    input: unknown,
+): input is StreamWithPauseParams {
+    return (
+        isObject(input) &&
+        typeof input.pauseMs === 'number' &&
+        Number.isInteger(input.pauseMs) &&
+        input.pauseMs >= 0 &&
+        input.pauseMs <= UINT32_MAX
+    );
+}
+export function StreamWithPauseParamsClone(
+    input: StreamWithPauseParams,
+): StreamWithPauseParams {
+    let _pauseMs: number;
+    _pauseMs = input.pauseMs;
+    return {
+        pauseMs: _pauseMs,
+    };
+}
+export function StreamWithPauseParamsFromJson(
+    input: Record<string, unknown>,
+): StreamWithPauseParams {
+    let _pauseMs: number;
+    _pauseMs = parseNumberInt(input.pauseMs, 0, UINT32_MAX);
+    return {
+        pauseMs: _pauseMs,
+    };
+}
+export function StreamWithPauseParamsFromJsonString(
+    input: string,
+): StreamWithPauseParams {
+    return StreamWithPauseParamsFromJson(JSON.parse(input));
+}
+export function StreamWithPauseParamsToJsonString(
+    input: StreamWithPauseParams,
+): string {
+    let json = '{';
+    json += '"pauseMs":';
+    json += `${input.pauseMs}`;
+    json += '}';
+    return json;
+}
+export function StreamWithPauseParamsToUrlSearchParams(
+    input: StreamWithPauseParams,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('pauseMs', `${input.pauseMs}`);
+    return params;
+}
+export function StreamWithPauseParamsToUrlSearchParamsString(
+    input: StreamWithPauseParams,
+): string {
+    return StreamWithPauseParamsToUrlSearchParams(input).toString();
+}
+export const $$StreamWithPauseParams: TestClientValidator<StreamWithPauseParams> =
+    {
+        new: StreamWithPauseParamsNew,
+        validate: StreamWithPauseParamsValidate,
+        clone: StreamWithPauseParamsClone,
+        fromJson: StreamWithPauseParamsFromJson,
+        fromJsonString: StreamWithPauseParamsFromJsonString,
+        toJsonString: StreamWithPauseParamsToJsonString,
+        toUrlSearchParams: StreamWithPauseParamsToUrlSearchParams,
+        toUrlSearchParamsString: StreamWithPauseParamsToUrlSearchParamsString,
+    };
+
+export interface StreamWithPauseResponse {
+    index: number;
+}
+export function StreamWithPauseResponseNew(): StreamWithPauseResponse {
+    return {
+        index: 0,
+    };
+}
+export function StreamWithPauseResponseValidate(
+    input: unknown,
+): input is StreamWithPauseResponse {
+    return (
+        isObject(input) &&
+        typeof input.index === 'number' &&
+        Number.isInteger(input.index) &&
+        input.index >= 0 &&
+        input.index <= UINT8_MAX
+    );
+}
+export function StreamWithPauseResponseClone(
+    input: StreamWithPauseResponse,
+): StreamWithPauseResponse {
+    let _index: number;
+    _index = input.index;
+    return {
+        index: _index,
+    };
+}
+export function StreamWithPauseResponseFromJson(
+    input: Record<string, unknown>,
+): StreamWithPauseResponse {
+    let _index: number;
+    _index = parseNumberInt(input.index, 0, UINT8_MAX);
+    return {
+        index: _index,
+    };
+}
+export function StreamWithPauseResponseFromJsonString(
+    input: string,
+): StreamWithPauseResponse {
+    return StreamWithPauseResponseFromJson(JSON.parse(input));
+}
+export function StreamWithPauseResponseToJsonString(
+    input: StreamWithPauseResponse,
+): string {
+    let json = '{';
+    json += '"index":';
+    json += `${input.index}`;
+    json += '}';
+    return json;
+}
+export function StreamWithPauseResponseToUrlSearchParams(
+    input: StreamWithPauseResponse,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('index', `${input.index}`);
+    return params;
+}
+export function StreamWithPauseResponseToUrlSearchParamsString(
+    input: StreamWithPauseResponse,
+): string {
+    return StreamWithPauseResponseToUrlSearchParams(input).toString();
+}
+export const $$StreamWithPauseResponse: TestClientValidator<StreamWithPauseResponse> =
+    {
+        new: StreamWithPauseResponseNew,
+        validate: StreamWithPauseResponseValidate,
+        clone: StreamWithPauseResponseClone,
+        fromJson: StreamWithPauseResponseFromJson,
+        fromJsonString: StreamWithPauseResponseFromJsonString,
+        toJsonString: StreamWithPauseResponseToJsonString,
+        toUrlSearchParams: StreamWithPauseResponseToUrlSearchParams,
+        toUrlSearchParamsString: StreamWithPauseResponseToUrlSearchParamsString,
+    };
 
 export interface UploadChatMessagesResult {
     count: number;

@@ -19,6 +19,11 @@ export interface RpcCall {
     responseContentType: string;
     headers: ArriHeaders;
     /**
+     * Output streams: the id of the last item the client received, sent when it reconnects to resume
+     * the stream. `undefined` on a fresh call. Items get ids from `defineStreamItem`.
+     */
+    lastMsgId: string | undefined;
+    /**
      * Aborted when the call is terminated before the handler is done: the client cancelled, the
      * connection closed, the client sent invalid stream input, or the app was stopped.
      */

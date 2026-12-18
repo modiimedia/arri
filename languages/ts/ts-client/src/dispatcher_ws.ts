@@ -16,7 +16,12 @@ import {
     RpcDispatcher,
 } from './dispatcher';
 import { ArriClientError, cancelledError, errorFromBody } from './errors';
-import { AsyncQueue, linkSignal } from './utils';
+import {
+    AsyncQueue,
+    HeartbeatWatchdog,
+    linkSignal,
+    MISSED_HEARTBEATS_BEFORE_DEAD,
+} from './utils';
 
 /**
  * The WebSocket subprotocol for this protocol version. See the WebSocket binding spec.
@@ -59,6 +64,12 @@ class Socket {
     isClosed = false;
     private nextReqId = 1;
     private readonly ws: WebSocket;
+    private readonly watchdog = new HeartbeatWatchdog((silentForMs) =>
+        this.close(
+            1000,
+            `nothing received for ${silentForMs}ms, more than ${MISSED_HEARTBEATS_BEFORE_DEAD} heartbeat intervals`,
+        ),
+    );
 
     constructor(
         url: string,
@@ -134,12 +145,14 @@ class Socket {
     private handleClosed(error: ArriClientError) {
         if (this.isClosed) return;
         this.isClosed = true;
+        this.watchdog.stop();
         for (const call of this.calls.values()) call.queue.fail(error);
         this.calls.clear();
         this.onClosed(this);
     }
 
     private handleMessage(data: unknown) {
+        this.watchdog.touch();
         const bytes =
             typeof data === 'string'
                 ? new TextEncoder().encode(data)
@@ -168,6 +181,10 @@ class Socket {
                 if (this.calls.size === 0) this.close();
                 return;
             case 'CONNECTION_START':
+                if (msg.heartbeatInterval !== undefined) {
+                    this.watchdog.start(msg.heartbeatInterval);
+                }
+                return;
             case 'HEARTBEAT':
                 return;
             case 'ERROR': {

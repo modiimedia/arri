@@ -52,9 +52,17 @@ export interface ArriClientConfig {
     dispatchers?: RpcDispatcher[];
     /**
      * Called with every error a call fails with, before the call reports it. Not called when you
-     * cancel a call yourself.
+     * cancel a call yourself, or for a lost connection an output stream reconnects after.
      */
     onError?: (error: ArriClientError) => void;
+    /**
+     * Reconnect output streams that lose their connection (`CONNECTION_ERROR`) or that the server
+     * can't continue for now (`UNAVAILABLE`, e.g. while restarting). The stream is called again with
+     * the id of the last item received, and headers are resolved again, so a `headers` function can
+     * supply fresh credentials. Input and bidirectional streams never reconnect, since the input
+     * already sent can't be replayed. Defaults to true.
+     */
+    autoReconnect?: boolean;
 }
 
 export interface CallOptions {
@@ -82,7 +90,7 @@ export interface StreamHooks<TOut> {
      */
     onError?: (error: ArriClientError) => void;
     /**
-     * The server started the stream
+     * The server started the stream. Output streams call it again each time they reconnect.
      */
     onOpen?: () => void;
     /**
@@ -96,6 +104,10 @@ export interface OutStreamOptions<TOut> extends CallOptions, StreamHooks<TOut> {
      * Resume a stream after this item
      */
     lastMsgId?: string;
+    /**
+     * Overrides the client's `autoReconnect` for this stream
+     */
+    autoReconnect?: boolean;
 }
 
 export type DuplexStreamOptions<TOut> = CallOptions & StreamHooks<TOut>;
@@ -320,15 +332,26 @@ export class ArriClientContext {
         input: TIn,
         options: OutStreamOptions<TOut> = {},
     ): OutputStream<TOut> {
-        const call = deferredCall(
-            this.dispatch(
-                'out_stream',
-                codec,
-                options,
-                codec.encodeInput(input),
-            ),
-        );
-        return new StreamReader(call, codec, options, this.config.onError);
+        const body = codec.encodeInput(input);
+        return new StreamReader({
+            start: (lastMsgId) =>
+                deferredCall(
+                    this.dispatch(
+                        'out_stream',
+                        codec,
+                        {
+                            ...options,
+                            lastMsgId: lastMsgId ?? options.lastMsgId,
+                        },
+                        body,
+                    ),
+                ),
+            codec,
+            hooks: options,
+            onClientError: this.config.onError,
+            autoReconnect:
+                options.autoReconnect ?? this.config.autoReconnect ?? true,
+        });
     }
 
     inStream<TIn, TOut>(
@@ -370,12 +393,13 @@ export class ArriClientContext {
         const call = deferredCall(
             this.dispatch('duplex_stream', codec, options),
         );
-        const reader = new StreamReader(
-            call,
+        const reader = new StreamReader({
+            start: () => call,
             codec,
-            options,
-            this.config.onError,
-        );
+            hooks: options,
+            onClientError: this.config.onError,
+            autoReconnect: false,
+        });
         return {
             get lastMsgId() {
                 return reader.lastMsgId;
@@ -424,39 +448,69 @@ export class ArriClientContext {
     }
 }
 
+interface StreamReaderOptions<TOut> {
+    /** Dispatches the call. Called again for each reconnect. */
+    start: (lastMsgId: string | undefined) => DispatchedCall;
+    codec: ProcedureCodec<any, TOut>;
+    hooks: StreamHooks<TOut> & { signal?: AbortSignal };
+    onClientError: ((error: ArriClientError) => void) | undefined;
+    autoReconnect: boolean;
+}
+
+/** Errors an output stream reconnects after */
+const RECONNECT_ERROR_CODES: ReadonlySet<string> = new Set([
+    'CONNECTION_ERROR',
+    'UNAVAILABLE',
+]);
+const RECONNECT_INITIAL_DELAY_MS = 100;
+const RECONNECT_MAX_DELAY_MS = 5_000;
+
 /**
- * Reads a stream's outputs, in pull or push mode
+ * How long to wait before reconnect attempt `attempt` (1 for the first). Doubles each time, with
+ * jitter so clients that lost the same server don't all come back at once.
+ */
+function reconnectDelayMs(attempt: number): number {
+    const delay = Math.min(
+        RECONNECT_INITIAL_DELAY_MS * 2 ** (attempt - 1),
+        RECONNECT_MAX_DELAY_MS,
+    );
+    return delay / 2 + (Math.random() * delay) / 2;
+}
+
+/**
+ * Reads a stream's outputs, in pull or push mode, reconnecting when allowed
  */
 class StreamReader<TOut> implements OutputStream<TOut> {
     lastMsgId: string | undefined;
+    private call: DispatchedCall;
     private isConsumed = false;
     private isCancelledLocally = false;
+    /** Ends the wait between reconnect attempts early */
+    private wakeUp: (() => void) | undefined;
 
-    constructor(
-        private readonly call: DispatchedCall,
-        private readonly codec: ProcedureCodec<any, TOut>,
-        private readonly hooks: StreamHooks<TOut> & { signal?: AbortSignal },
-        private readonly onClientError:
-            | ((error: ArriClientError) => void)
-            | undefined,
-    ) {
-        hooks.signal?.addEventListener(
+    constructor(private readonly options: StreamReaderOptions<TOut>) {
+        this.call = options.start(undefined);
+        options.hooks.signal?.addEventListener(
             'abort',
-            () => (this.isCancelledLocally = true),
+            () => {
+                this.isCancelledLocally = true;
+                this.wakeUp?.();
+            },
             { once: true },
         );
-        if (hooks.onMessage) void this.push(hooks.onMessage);
+        if (options.hooks.onMessage) void this.push(options.hooks.onMessage);
     }
 
     cancel(reason?: string): void {
         this.isCancelledLocally = true;
         this.call.cancel(reason);
+        this.wakeUp?.();
     }
 
     [Symbol.asyncIterator](): AsyncIterator<TOut> {
         if (this.isConsumed) {
             throw new Error(
-                this.hooks.onMessage
+                this.options.hooks.onMessage
                     ? 'This stream is consumed by onMessage, so it cannot be iterated'
                     : 'This stream can only be iterated once',
             );
@@ -471,10 +525,10 @@ class StreamReader<TOut> implements OutputStream<TOut> {
             for await (const item of this.read()) onMessage(item);
         } catch (err) {
             // read() has already reported it, unless nobody was listening
-            if (!this.hooks.onError && !this.onClientError) {
+            if (!this.options.hooks.onError && !this.options.onClientError) {
                 // eslint-disable-next-line no-console
                 console.error(
-                    `[arri] Unhandled error in stream "${this.codec.rpcName}". Pass onError to handle it.`,
+                    `[arri] Unhandled error in stream "${this.options.codec.rpcName}". Pass onError to handle it.`,
                     err,
                 );
             }
@@ -482,27 +536,60 @@ class StreamReader<TOut> implements OutputStream<TOut> {
     }
 
     private async *read(): AsyncGenerator<TOut> {
+        const { hooks, codec } = this.options;
+        let failedAttempts = 0;
         try {
-            for await (const msg of this.call.responses) {
-                if (msg.type === 'STREAM_START') {
-                    this.hooks.onOpen?.();
-                    continue;
+            while (true) {
+                try {
+                    for await (const msg of this.call.responses) {
+                        if (msg.type === 'STREAM_START') {
+                            failedAttempts = 0;
+                            hooks.onOpen?.();
+                            continue;
+                        }
+                        if (msg.type !== 'STREAM_DATA') continue;
+                        if (msg.msgId !== undefined) this.lastMsgId = msg.msgId;
+                        yield decode(codec, msg.body);
+                    }
+                    return;
+                } catch (err) {
+                    const error = toClientError(err);
+                    if (this.isCancelledLocally) return;
+                    if (
+                        !this.options.autoReconnect ||
+                        !RECONNECT_ERROR_CODES.has(error.code)
+                    ) {
+                        throw error;
+                    }
+                    failedAttempts++;
+                    await this.wait(reconnectDelayMs(failedAttempts));
+                    if (this.isCancelledLocally) return;
+                    this.call = this.options.start(this.lastMsgId);
                 }
-                if (msg.type !== 'STREAM_DATA') continue;
-                if (msg.msgId !== undefined) this.lastMsgId = msg.msgId;
-                yield decode(this.codec, msg.body);
             }
         } catch (err) {
             const error = toClientError(err);
-            if (this.isCancelledLocally && error.code === 'CANCELLED') return;
             // a decode failure ends the stream
             this.call.cancel(error.message);
-            this.onClientError?.(error);
-            this.hooks.onError?.(error);
+            this.options.onClientError?.(error);
+            hooks.onError?.(error);
             throw error;
         } finally {
-            this.hooks.onClose?.();
+            hooks.onClose?.();
         }
+    }
+
+    private wait(ms: number): Promise<void> {
+        return new Promise<void>((resolve) => {
+            const timer = setTimeout(done, ms);
+            function done() {
+                clearTimeout(timer);
+                resolve();
+            }
+            this.wakeUp = done;
+        }).finally(() => {
+            this.wakeUp = undefined;
+        });
     }
 }
 

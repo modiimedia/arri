@@ -1,6 +1,7 @@
 import { ASchema, InferSubType } from '@arrirpc/schema';
 
 import { RpcCall, RpcMeta, RpcStreamingCall } from './context';
+import { StreamOutput } from './stream_item';
 import { MaybePromise } from './utils';
 
 export type Rpc<TIn, TOut> =
@@ -53,12 +54,16 @@ export type RpcHandlerInStream<TIn, TOut> = (
 export type RpcHandlerOutStream<TIn, TOut> = (
     input: TIn,
     call: RpcStreamingCall,
-) => MaybePromise<AsyncIterable<TOut> | Iterable<TOut>>;
+) => MaybePromise<
+    AsyncIterable<StreamOutput<TOut>> | Iterable<StreamOutput<TOut>>
+>;
 
 export type RpcHandlerDuplexStream<TIn, TOut> = (
     input: AsyncIterable<TIn>,
     call: RpcStreamingCall,
-) => MaybePromise<AsyncIterable<TOut> | Iterable<TOut>>;
+) => MaybePromise<
+    AsyncIterable<StreamOutput<TOut>> | Iterable<StreamOutput<TOut>>
+>;
 
 type RpcBuilder<TIn, TOut, TType extends Rpc<TIn, TOut>['type']> = Omit<
     InferSubType<Rpc<TIn, TOut>, 'type', TType>,

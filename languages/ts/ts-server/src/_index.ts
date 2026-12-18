@@ -42,6 +42,12 @@ export {
 } from './serve_handlers';
 export { ArriService, defineService } from './service';
 export type { InputStream } from './stream';
+export {
+    defineStreamItem,
+    type StreamItem,
+    type StreamItemOptions,
+    type StreamOutput,
+} from './stream_item';
 export type {
     Connection,
     ConnectionSink,
