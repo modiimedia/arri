@@ -682,13 +682,16 @@ describe.each(['http', 'ws'] as const)('[%s]', (transport) => {
             expect(err.data).toStrictEqual({ bookId: '1' });
             if (transport === 'http') expect(err.httpStatus).toBe(404);
         });
-        test('unknown error codes reach the client', async () => {
-            await expectClientError(
+        test('codes that are not error codes are rejected as INVALID_INPUT', async () => {
+            const err = await expectClientError(
                 client.tests.sendError({
                     code: 'MY_CUSTOM_ERROR',
                     message: 'custom',
                 }),
-                'MY_CUSTOM_ERROR',
+                'INVALID_INPUT',
+            );
+            expect(err.message).toBe(
+                'MY_CUSTOM_ERROR is not a valid error code',
             );
         });
         test('missing auth header fails in middleware and fires onError', async () => {

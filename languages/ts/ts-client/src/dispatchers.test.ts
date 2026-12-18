@@ -747,4 +747,29 @@ describe('http dispatcher', () => {
         );
         expect(err.responseBody).toBe('<h1>Bad Gateway</h1>');
     });
+
+    test('error codes the client does not know are kept', async () => {
+        // servers may be newer than their clients
+        const ctx = new ArriClientContext({
+            baseUrl: 'http://example.test',
+            fetch: () =>
+                Promise.resolve(
+                    new Response(
+                        JSON.stringify({
+                            code: 'SOME_FUTURE_CODE',
+                            message: 'from a newer server',
+                        }),
+                        {
+                            status: 400,
+                            headers: { 'content-type': 'application/json' },
+                        },
+                    ),
+                ),
+        });
+        const err = await expectError(
+            ctx.unary(json<Num, Num>('echo'), { n: 1 }),
+            { code: 'SOME_FUTURE_CODE', httpStatus: 400 },
+        );
+        expect(err.message).toBe('from a newer server');
+    });
 });
