@@ -7,3 +7,6 @@ allowBuilds:
   '@parcel/watcher': true
   esbuild: true
   nx: true
+shamefullyHoist: true
+saveWorkspaceProtocol: rolling
+linkWorkspacePackages: false
