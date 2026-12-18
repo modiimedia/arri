@@ -11,7 +11,6 @@ const prettierConfig = JSON.parse(
 export default defineConfig({
     server: servers.tsServer({
         serverEntry: 'server.ts',
-        http2: true,
         port: 2020,
     }),
     generators: [
@@ -43,71 +42,7 @@ export default defineConfig({
                 validatorObj: false,
             },
         }),
-        generators.dartClient({
-            clientName: 'TestClient',
-            outputFile: path.resolve(
-                __dirname,
-                '../../clients/dart/lib/test_client.g.dart',
-            ),
-            formatLanguageVersion: '3.7',
-        }),
-        generators.dartClient({
-            clientName: 'TestClientPrefixed',
-            outputFile: path.resolve(
-                __dirname,
-                '../../clients/dart/lib/test_client_prefixed.g.dart',
-            ),
-            formatLanguageVersion: '3.7',
-            typePrefix: 'Foo',
-            rootService: 'tests',
-        }),
-        generators.kotlinClient({
-            clientName: 'TestClient',
-            outputFile: path.resolve(
-                __dirname,
-                '../../clients/kotlin/src/main/kotlin/TestClient.g.kt',
-            ),
-        }),
-        generators.kotlinClient({
-            clientName: 'TestClientPrefixed',
-            outputFile: path.resolve(
-                __dirname,
-                '../../clients/kotlin/src/main/kotlin/TestClientPrefixed.g.kt',
-            ),
-            typePrefix: 'Foo',
-            rootService: 'tests',
-        }),
-        generators.rustClient({
-            clientName: 'TestClient',
-            outputFile: path.resolve(
-                __dirname,
-                '../../clients/rust/src/test_client.g.rs',
-            ),
-        }),
-        generators.rustClient({
-            clientName: 'TestClientPrefixed',
-            outputFile: path.resolve(
-                __dirname,
-                '../../clients/rust/src/test_client_prefixed.g.rs',
-            ),
-            typePrefix: 'Foo',
-            rootService: 'tests',
-        }),
-        generators.swiftClient({
-            clientName: 'TestClient',
-            outputFile: path.resolve(
-                __dirname,
-                '../../clients/swift/Sources/TestClient.g.swift',
-            ),
-        }),
-        generators.swiftClient({
-            clientName: 'TestClientPrefixed',
-            outputFile: path.resolve(
-                __dirname,
-                '../../clients/swift/Sources/TestClientPrefixed.g.swift',
-            ),
-            typePrefix: 'Foo',
-            rootService: 'tests',
-        }),
+        // The Dart, Kotlin, Rust and Swift generators still read the v1 app definition format. They're
+        // re-enabled as each one is ported to v2.
     ],
 });

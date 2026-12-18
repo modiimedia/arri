@@ -8,19 +8,15 @@ import {
     kebabCase,
     removeDisallowedChars,
 } from '@arrirpc/codegen-utils';
-import { listen, Listener } from '@joshmossas/listhen';
 import { FSWatcher } from 'chokidar';
+import type { Hooks } from 'crossws';
+import { serve } from 'crossws/server';
 import esbuild from 'esbuild';
 import { replace } from 'esbuild-plugin-replace';
 import { type globby } from 'globby';
-import {
-    App,
-    dynamicEventHandler,
-    fromNodeMiddleware,
-    toNodeListener,
-} from 'h3';
 import path from 'pathe';
 import prettier from 'prettier';
+import type { Server, ServerOptions } from 'srvx';
 
 import { isInsideDir, logger } from '../common';
 import { createWindowsCompatibleImportPath, isOnWindows } from './_common';
@@ -113,13 +109,19 @@ export interface TsServerConfig {
         | 'entryPoints'
         | 'packages'
     >;
+    /**
+     * Serve HTTPS. `cert` and `key` are file paths or PEM strings.
+     */
     https?:
         | {
               cert: string;
               key: string;
               passphrase?: string;
           }
-        | boolean;
+        | false;
+    /**
+     * Serve HTTP/2 (Node only)
+     */
     http2?: boolean;
     devServer?: {
         /**
@@ -199,10 +201,10 @@ export async function startBuild(
         if (isOnWindows()) {
             appImportPath = createWindowsCompatibleImportPath(appImportPath);
         }
-        const app = (await import(appImportPath)).default as ArriApp;
+        const app = ((await import(appImportPath)) as AppModule).default;
         const appDef = app.getAppDefinition();
         if (isAppDefinition(appDef) && clientCount > 0) {
-            fs.writeFile(
+            await fs.writeFile(
                 path.resolve(
                     serverConfig.rootDir,
                     '.output',
@@ -303,45 +305,35 @@ const require = topLevelCreateRequire(import.meta.url);`,
 export function createServerEntryTemplate(
     config: Required<TsServerConfig>,
 ): string {
-    let httpsString = ``;
-    if (config.https === true) {
-        httpsString = `https: true,`;
-    } else if (typeof config.https === 'object') {
-        httpsString = `https: { cert: '${config.https.cert}', key: '${
-            config.https.key
-        }', passphrase: ${
-            config.https.passphrase
-                ? `'${config.https.passphrase}'`
-                : 'undefined'
-        }},`;
-    }
-    return `import { toNodeListener } from '@arrirpc/server';
-import { listen } from '@joshmossas/listhen';
+    const tls =
+        typeof config.https === 'object'
+            ? `tls: ${JSON.stringify({
+                  cert: config.https.cert,
+                  key: config.https.key,
+                  passphrase: config.https.passphrase,
+              })},`
+            : '';
+    return `import { serve } from '@arrirpc/server/serve';
 import app from './${OUT_APP_FILE}';
 
 async function startServer() {
-    const listener = await listen(toNodeListener(app.h3App), {
+    const server = serve(app, {
         port: process.env.PORT ?? ${config.port},
-        public: true,
-        ws: {
-            resolve(info) {
-                if (app.h3App.websocket?.resolve) {
-                    return app.h3App.websocket.resolve(info);
-                }
-                return app.h3App.websocket?.hooks ?? app.h3App.handler?.__websocket__ ?? {};
-            }
-        },
-        http2: ${config.http2 ?? false},
-        ${httpsString}
+        hostname: process.env.HOST,
+        ${tls}
+        node: { http2: ${config.http2 ?? false} },
+        // the app is stopped below, before the server closes
+        gracefulShutdown: false,
     });
-    await app.start?.();
+    await server.ready();
+    await app.start();
 
     let isShuttingDown = false;
     const handleShutdown = async () => {
         if (isShuttingDown) return;
         isShuttingDown = true;
-        await app.stop?.();
-        await listener.close();
+        await app.stop();
+        await server.close();
         process.exit(0);
     };
     process.on('SIGTERM', handleShutdown);
@@ -394,60 +386,81 @@ async function bundleFilesContext(config: Required<TsServerConfig>) {
     });
 }
 
+/**
+ * The parts of `@arrirpc/server`'s `ArriApp` the CLI uses. The app is loaded from the user's
+ * project, which has its own copy of `@arrirpc/server`, so the CLI doesn't import it.
+ */
 type ArriApp = {
-    h3App: App;
     getAppDefinition(): AppDefinition;
-    start?(): Promise<void> | void;
-    stop?(): Promise<void> | void;
+    start(): Promise<void>;
+    stop(options?: { graceful?: boolean }): Promise<void>;
+};
+
+/**
+ * What `createServeHandlers` from `@arrirpc/server` returns
+ */
+type ServeHandlers = {
+    fetch(request: Request): Promise<Response>;
+    websocketHooks: Partial<Hooks> | undefined;
+};
+
+/**
+ * The module the CLI bundles from the app entry and its procedures
+ */
+type AppModule = {
+    default: ArriApp;
+    createArriServeHandlers(): ServeHandlers;
 };
 
 ///// DEV SERVER ////////
 
 async function createDevServer(config: Required<TsServerConfig>) {
-    const h3 = await import('h3');
-    const app = h3.createApp();
-    const dynamicHandler = dynamicEventHandler(
-        () => '<div>initializing server...</div>',
-    );
-    app.use(dynamicHandler);
-    let ws: App['websocket'] | undefined;
-    const listener = await listen(toNodeListener(app), {
+    let current: { app: ArriApp; handlers: ServeHandlers } | undefined;
+    // requests and upgrades go to whichever build of the app is current, so reloads keep the port
+    const serverOptions: Omit<ServerOptions, 'fetch'> = {
+        silent: true,
+        gracefulShutdown: false,
+        node: { http2: config.http2 },
+    };
+    const fetch = (request: Request) =>
+        current
+            ? current.handlers.fetch(request)
+            : Promise.resolve(
+                  new Response('initializing server...', { status: 503 }),
+              );
+    const websocket = {
+        resolve: (): Partial<Hooks> =>
+            current?.handlers.websocketHooks ?? {
+                upgrade: () => new Response(null, { status: 404 }),
+            },
+    };
+    const server = serve({
+        ...serverOptions,
         port: config.port,
-        https: config.https,
-        http2: config.http2,
-        public: true,
-        ws: {
-            resolve(info) {
-                if (ws?.resolve) {
-                    return ws.resolve(info);
-                }
-                return {};
-            },
-        },
+        tls:
+            typeof config.https === 'object'
+                ? {
+                      cert: config.https.cert,
+                      key: config.https.key,
+                      passphrase: config.https.passphrase,
+                  }
+                : undefined,
+        fetch,
+        websocket,
     });
-    let secondaryListener: Listener | undefined;
+    await server.ready();
+    logger.info(`Listening on ${server.url}`);
+    let secondaryServer: Server | undefined;
     if (config.devServer.httpWithHttps) {
-        secondaryListener = await listen(toNodeListener(app), {
+        secondaryServer = serve({
+            ...serverOptions,
             port: config.devServer.httpWithHttpsPort ?? config.port + 1,
-            https: false,
-            http2: config.http2,
-            public: true,
-            ws: {
-                resolve(info) {
-                    if (ws?.resolve) {
-                        return ws.resolve(info);
-                    }
-                    return {};
-                },
-            },
-            qr: false,
-            showURL: false,
+            fetch,
+            websocket,
         });
-        logger.info(
-            `Serving unencrypted traffic from port ${secondaryListener.address.port}`,
-        );
+        await secondaryServer.ready();
+        logger.info(`Serving unencrypted traffic from ${secondaryServer.url}`);
     }
-    let currentApp: ArriApp | undefined;
     async function reload(): Promise<AppDefinition> {
         let importPath = path.resolve(
             config.rootDir,
@@ -458,27 +471,26 @@ async function createDevServer(config: Required<TsServerConfig>) {
         if (isOnWindows()) {
             importPath = createWindowsCompatibleImportPath(importPath);
         }
-        if (currentApp) {
-            await currentApp.stop?.();
+        const mod = (await import(importPath)) as AppModule;
+        if (current) {
+            await current.app.stop({ graceful: false });
         }
-        const appEntry = (await import(importPath)).default as ArriApp;
-        currentApp = appEntry;
-        dynamicHandler.set(fromNodeMiddleware(appEntry.h3App.handler as any));
-        ws = appEntry.h3App.websocket;
-        await appEntry.start?.();
-        return appEntry.getAppDefinition();
+        const handlers = mod.createArriServeHandlers();
+        await mod.default.start();
+        current = { app: mod.default, handlers };
+        return mod.default.getAppDefinition();
     }
     const initialAppDef = await reload();
     return {
-        h3App: app,
-        listener,
-        secondaryListener,
+        server,
+        secondaryServer,
         reload,
-        ws,
         close: async () => {
-            if (currentApp) {
-                await currentApp.stop?.();
-            }
+            await current?.app.stop({ graceful: false });
+            await Promise.all([
+                server.close(true),
+                secondaryServer?.close(true),
+            ]);
         },
         currentAppDef: initialAppDef,
     };
@@ -671,8 +683,7 @@ export async function createAppWithRoutesModule(
     );
     routes.sort((a, b) => (a.name < b.name ? -1 : 1));
     const module = await prettier.format(
-        `import sourceMapSupport from 'source-map-support';
-        sourceMapSupport.install();
+        `import { createServeHandlers } from '@arrirpc/server';
         import app from '${appImportParts.join('.')}';
         ${routes
             .map(
@@ -682,6 +693,15 @@ export async function createAppWithRoutesModule(
             .join('\n')}
 
         ${routes.map((route) => `app.rpc('${route.name}', ${route.importName});`).join('\n')}
+
+        process.setSourceMapsEnabled?.(true);
+
+        /**
+         * The app's HTTP and WebSocket handlers. Adds both transports if the app has none.
+         */
+        export function createArriServeHandlers() {
+            return createServeHandlers(app);
+        }
 
         export default app;`,
         { parser: 'typescript', tabWidth: 4 },

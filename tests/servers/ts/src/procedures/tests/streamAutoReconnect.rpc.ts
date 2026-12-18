@@ -1,33 +1,22 @@
 import { a } from '@arrirpc/schema';
-import { defineEventStreamRpc } from '@arrirpc/server';
+import { defineError, defineOutStreamRpc } from '@arrirpc/server';
 
-export default defineEventStreamRpc({
-    params: a.object('AutoReconnectParams', {
+export default defineOutStreamRpc({
+    description:
+        'Sends messageCount messages, then fails with UNAVAILABLE, as a server that is restarting would. Clients should reconnect, which starts the count over.',
+    input: a.object('AutoReconnectParams', {
         messageCount: a.uint8(),
     }),
-    response: a.object('AutoReconnectResponse', {
+    output: a.object('AutoReconnectResponse', {
         count: a.uint8(),
         message: a.string(),
     }),
-    handler({ params, stream }, event) {
-        let messageCount = 0;
-        const interval = setInterval(async () => {
-            messageCount++;
-            await stream.push({
-                count: messageCount,
-                message: `Hello World ${messageCount}`,
-            });
-            if (messageCount === params.messageCount) {
-                // manually close the connection without sending a "done" message
-                event.node.res.end();
-                return;
-            }
-            if (messageCount > params.messageCount) {
-                throw new Error('Interval was not properly cleaned up');
-            }
-        }, 1);
-        stream.onClosed(() => {
-            clearInterval(interval);
+    async *handler(input) {
+        for (let count = 1; count <= input.messageCount; count++) {
+            yield { count, message: `Hello World ${count}` };
+        }
+        throw defineError('UNAVAILABLE', {
+            message: 'the server is restarting',
         });
     },
 });

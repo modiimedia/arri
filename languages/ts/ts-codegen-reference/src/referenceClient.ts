@@ -4,12 +4,14 @@
 /* eslint-disable */
 // @ts-nocheck
 import {
+    ArriClientContext,
+    type ArriClientConfig,
+    type CallOptions as ArriCallOptions,
+    type DuplexStreamCall as ArriDuplexStreamCall,
+    type DuplexStreamOptions as ArriDuplexStreamOptions,
     ArriEnumValidator,
     ArriModelValidator,
-    type ArriRequestOptions,
-    arriRequest,
-    arriSseRequest,
-    type EventSourceController,
+    type InputStreamCall as ArriInputStreamCall,
     INT8_MAX,
     INT8_MIN,
     INT16_MAX,
@@ -19,6 +21,10 @@ import {
     INT64_MAX,
     INT64_MIN,
     isObject,
+    jsonProcedureCodec,
+    type OutputStream as ArriOutputStream,
+    type OutStreamOptions as ArriOutStreamOptions,
+    type TransportDefinitions as ArriTransportDefinitions,
     parseString,
     parseBoolean,
     parseTimestamp,
@@ -34,19 +40,12 @@ import {
     parseNullableNumberBigInt,
     parseNullableNumberUnsignedBigInt,
     serializeString,
-    type SseOptions,
     UINT8_MAX,
     UINT16_MAX,
     UINT32_MAX,
     UINT64_MAX,
-    type Fetch,
-    type $Fetch,
-    createFetch,
-    type WsController,
-    type WsOptions,
 } from '@arrirpc/client';
 
-type HeaderMap = Record<string, string | undefined>;
 export type ExampleClientValidator<T> = ArriModelValidator<
     T,
     | 'new'
@@ -62,149 +61,143 @@ export type ExampleClientEnumValidator<T> = ArriEnumValidator<
     T,
     'new' | 'validate' | 'values' | 'fromSerialValue'
 >;
+const $$transports: ArriTransportDefinitions = {
+    http: { prefix: '/rpcs' },
+    ws: { path: '/rpcs/arri/ws' },
+};
+
 export class ExampleClient {
-    private readonly _baseUrl: string;
-    private readonly _fetch?: $Fetch;
-    private readonly _headers:
-        | HeaderMap
-        | (() => HeaderMap | Promise<HeaderMap>);
-    private readonly _onError?: (err: unknown) => void;
-    private readonly _options?: ArriRequestOptions;
-    books: ExampleClientBooksService;
-    constructor(
-        config: {
-            baseUrl?: string;
-            fetch?: Fetch;
-            headers?: HeaderMap | (() => HeaderMap | Promise<HeaderMap>);
-            onError?: (err: unknown) => void;
-            options?: ArriRequestOptions;
-        } = {},
-    ) {
-        this._baseUrl = config.baseUrl ?? '';
-        if (config.fetch) {
-            this._fetch = createFetch({ fetch: config.fetch });
-        }
-        this._headers = config.headers ?? {};
-        this._onError = config.onError;
-        this._options = config.options;
-        this.books = new ExampleClientBooksService(config);
+    /**
+     * The app definition's settings for each transport. Pass an entry to a custom dispatcher.
+     */
+    static get transports(): ArriTransportDefinitions {
+        // a getter rather than a static field, which would stop bundlers from removing the class
+        return $$transports;
     }
-    async sendObject(
-        params: NestedObject,
-        options?: ArriRequestOptions,
+    private readonly _ctx: ArriClientContext;
+    readonly books: ExampleClientBooksService;
+    constructor(config: ArriClientConfig | ArriClientContext = {}) {
+        this._ctx =
+            config instanceof ArriClientContext
+                ? config
+                : new ArriClientContext(config, {
+                      clientVersion: '20',
+                      transports: $$transports,
+                  });
+        this.books = new ExampleClientBooksService(this._ctx);
+    }
+    /**
+     * Cancel every call in progress and close connections. The client can still be used afterwards.
+     */
+    close(): Promise<void> {
+        return this._ctx.close();
+    }
+    sendObject(
+        input: NestedObject,
+        options?: ArriCallOptions,
     ): Promise<NestedObject> {
-        return arriRequest<NestedObject, NestedObject>({
-            url: `${this._baseUrl}/send-object`,
-            method: 'post',
-            ofetch: this._fetch,
-            headers: this._headers,
-            onError: this._onError,
-            params: params,
-            responseFromJson: NestedObjectFromJson,
-            responseFromString: NestedObjectFromJsonString,
-            serializer: NestedObjectToJsonString,
-            clientVersion: '20',
-            options: options ?? this._options,
-        });
+        return this._ctx.unary(
+            jsonProcedureCodec<NestedObject, NestedObject>({
+                rpcName: 'sendObject',
+                httpPath: '/rpcs/send-object',
+                inputToJsonString: NestedObjectToJsonString,
+                outputFromJsonString: NestedObjectFromJsonString,
+            }),
+            input,
+            options,
+        );
     }
 }
 
 export class ExampleClientBooksService {
-    private readonly _baseUrl: string;
-    private readonly _fetch?: $Fetch;
-    private readonly _headers:
-        | HeaderMap
-        | (() => HeaderMap | Promise<HeaderMap>);
-    private readonly _onError?: (err: unknown) => void;
-    private readonly _options?: ArriRequestOptions;
+    private readonly _ctx: ArriClientContext;
 
-    constructor(
-        config: {
-            baseUrl?: string;
-            fetch?: Fetch;
-            headers?: HeaderMap | (() => HeaderMap | Promise<HeaderMap>);
-            onError?: (err: unknown) => void;
-            options?: ArriRequestOptions;
-        } = {},
-    ) {
-        this._baseUrl = config.baseUrl ?? '';
-        if (config.fetch) {
-            this._fetch = createFetch({ fetch: config.fetch });
-        }
-        this._headers = config.headers ?? {};
-        this._onError = config.onError;
-        this._options = config.options;
+    constructor(config: ArriClientConfig | ArriClientContext = {}) {
+        this._ctx =
+            config instanceof ArriClientContext
+                ? config
+                : new ArriClientContext(config, {
+                      clientVersion: '20',
+                      transports: $$transports,
+                  });
     }
+
     /**
      * Get a book
      */
-    async getBook(
-        params: BookParams,
-        options?: ArriRequestOptions,
-    ): Promise<Book> {
-        return arriRequest<Book, BookParams>({
-            url: `${this._baseUrl}/books/get-book`,
-            method: 'get',
-            ofetch: this._fetch,
-            headers: this._headers,
-            onError: this._onError,
-            params: params,
-            responseFromJson: BookFromJson,
-            responseFromString: BookFromJsonString,
-            serializer: BookParamsToUrlSearchParamsString,
-            clientVersion: '20',
-            options: options ?? this._options,
-        });
+    getBook(input: BookParams, options?: ArriCallOptions): Promise<Book> {
+        return this._ctx.unary(
+            jsonProcedureCodec<BookParams, Book>({
+                rpcName: 'books.getBook',
+                httpPath: '/rpcs/books/get-book',
+                inputToJsonString: BookParamsToJsonString,
+                outputFromJsonString: BookFromJsonString,
+            }),
+            input,
+            options,
+        );
     }
     /**
      * Create a book
      * @deprecated
      */
-    async createBook(
-        params: Book,
-        options?: ArriRequestOptions,
-    ): Promise<Book> {
-        return arriRequest<Book, Book>({
-            url: `${this._baseUrl}/books/create-book`,
-            method: 'post',
-            ofetch: this._fetch,
-            headers: this._headers,
-            onError: this._onError,
-            params: params,
-            responseFromJson: BookFromJson,
-            responseFromString: BookFromJsonString,
-            serializer: BookToJsonString,
-            clientVersion: '20',
-            options: options ?? this._options,
-        });
+    createBook(input: Book, options?: ArriCallOptions): Promise<Book> {
+        return this._ctx.unary(
+            jsonProcedureCodec<Book, Book>({
+                rpcName: 'books.createBook',
+                httpPath: '/rpcs/books/create-book',
+                inputToJsonString: BookToJsonString,
+                outputFromJsonString: BookFromJsonString,
+            }),
+            input,
+            options,
+        );
     }
     /**
      * @deprecated
      */
     watchBook(
-        params: BookParams,
-        options: SseOptions<Book> = {},
-    ): EventSourceController {
-        return arriSseRequest<Book, BookParams>(
-            {
-                url: `${this._baseUrl}/books/watch-book`,
-                method: 'get',
-                ofetch: this._fetch,
-                headers: this._headers,
-                onError: this._onError,
-                params: params,
-                responseFromJson: BookFromJson,
-                responseFromString: BookFromJsonString,
-                serializer: BookParamsToUrlSearchParamsString,
-                clientVersion: '20',
-            },
+        input: BookParams,
+        options?: ArriOutStreamOptions<Book>,
+    ): ArriOutputStream<Book> {
+        return this._ctx.outStream(
+            jsonProcedureCodec<BookParams, Book>({
+                rpcName: 'books.watchBook',
+                httpPath: '/rpcs/books/watch-book',
+                inputToJsonString: BookParamsToJsonString,
+                outputFromJsonString: BookFromJsonString,
+            }),
+            input,
             options,
         );
     }
-    async createConnection(
-        options: WsOptions<Book> = {},
-    ): Promise<WsController<BookParams, Book>> {
-        throw new Error('not implemented');
+    /**
+     * Upload books one at a time
+     */
+    uploadBooks(
+        options?: ArriCallOptions,
+    ): ArriInputStreamCall<Book, undefined> {
+        return this._ctx.inStream(
+            jsonProcedureCodec<Book, undefined>({
+                rpcName: 'books.uploadBooks',
+                httpPath: '/rpcs/books/upload-books',
+                inputToJsonString: BookToJsonString,
+            }),
+            options,
+        );
+    }
+    createConnection(
+        options?: ArriDuplexStreamOptions<Book>,
+    ): ArriDuplexStreamCall<BookParams, Book> {
+        return this._ctx.duplexStream(
+            jsonProcedureCodec<BookParams, Book>({
+                rpcName: 'books.createConnection',
+                httpPath: '/rpcs/books/create-connection',
+                inputToJsonString: BookParamsToJsonString,
+                outputFromJsonString: BookFromJsonString,
+            }),
+            options,
+        );
     }
 }
 

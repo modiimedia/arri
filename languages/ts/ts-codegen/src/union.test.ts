@@ -49,7 +49,7 @@ const ObjectKebabCase: Schema = {
 };
 
 const appDef: AppDefinition = {
-    schemaVersion: '0.0.9',
+    schemaVersion: '0.1.0',
     procedures: {},
     definitions: {
         InternalSnakeCase,

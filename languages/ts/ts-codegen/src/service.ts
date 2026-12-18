@@ -14,6 +14,7 @@ export function tsServiceFromDefinition(
 ): { key: string; name: string; content: string } {
     const key = getServiceKey(context);
     const serviceName = getServiceName(context);
+    const isRoot = context.instancePath.length === 0;
     const rpcParts: string[] = [];
     const subServices: { key: string; name: string; content: string }[] = [];
     for (const key of Object.keys(def)) {
@@ -32,6 +33,7 @@ export function tsServiceFromDefinition(
                 useRpcTypes: context.useRpcTypes,
                 rpcGenerators: context.rpcGenerators,
                 features: context.features,
+                rpcNamePrefix: context.rpcNamePrefix,
             });
             if (subService.content) {
                 subServices.push(subService);
@@ -52,6 +54,7 @@ export function tsServiceFromDefinition(
                 useRpcTypes: context.useRpcTypes,
                 rpcGenerators: context.rpcGenerators,
                 features: context.features,
+                rpcNamePrefix: context.rpcNamePrefix,
             });
             if (rpc) {
                 rpcParts.push(rpc);
@@ -73,30 +76,30 @@ export function tsServiceFromDefinition(
         key,
         name: serviceName,
         content: `export class ${serviceName} {
-    private readonly _baseUrl: string;
-    private readonly _fetch?: $Fetch;
-    private readonly _headers: HeaderMap | (() => HeaderMap | Promise<HeaderMap>);
-    private readonly _onError?: (err: unknown) => void;
-    private readonly _options?: ArriRequestOptions;
-${subServices.map((service) => `    ${service.key}: ${service.name};`).join('\n')}
-    constructor(
-        config: {
-            baseUrl?: string;
-            fetch?: Fetch;
-            headers?: HeaderMap | (() => HeaderMap | Promise<HeaderMap>);
-            onError?: (err: unknown) => void;
-            options?: ArriRequestOptions;
-        } = {},
-    ) {
-        this._baseUrl = config.baseUrl ?? "";
-        if (config.fetch) {
-            this._fetch = createFetch({ fetch: config.fetch });
-        }
-        this._headers = config.headers ?? {};
-        this._onError = config.onError;
-        this._options = config.options;
-${subServices.map((service) => `        this.${service.key} = new ${service.name}(config);`).join('\n')}
+${
+    isRoot
+        ? `    /**
+     * The app definition's settings for each transport. Pass an entry to a custom dispatcher.
+     */
+    static get transports(): ArriTransportDefinitions {
+        // a getter rather than a static field, which would stop bundlers from removing the class
+        return $$transports;
     }
+`
+        : ''
+}    private readonly _ctx: ArriClientContext;
+${subServices.map((service) => `    readonly ${service.key}: ${service.name};`).join('\n')}
+    constructor(config: ArriClientConfig | ArriClientContext = {}) {
+        this._ctx =
+            config instanceof ArriClientContext
+                ? config
+                : new ArriClientContext(config, {
+                      clientVersion: "${context.versionNumber}",
+                      transports: $$transports,
+                  });
+${subServices.map((service) => `        this.${service.key} = new ${service.name}(this._ctx);`).join('\n')}
+    }
+${isRoot && !Object.keys(def).includes('close') ? closeMethod : ''}
 ${rpcParts.map((rpc) => `    ${rpc}`).join('\n')}
 }
 
@@ -118,3 +121,10 @@ export function getServiceName(context: CodegenContext): string {
     });
     return `${context.clientName}${serviceName}Service`;
 }
+
+const closeMethod = `    /**
+     * Cancel every call in progress and close connections. The client can still be used afterwards.
+     */
+    close(): Promise<void> {
+        return this._ctx.close();
+    }`;

@@ -1,0 +1,413 @@
+import {
+    isReservedRpcName,
+    isValidRpcName,
+    RESERVED_RPC_NAME_PREFIX,
+} from '@arrirpc/core';
+import { ASchema } from '@arrirpc/schema';
+import {
+    type AppDefinition,
+    type Schema,
+    SCHEMA_VERSION,
+    type TransportDefinitions,
+} from '@arrirpc/type-defs';
+import { pascalCase } from 'scule';
+import { randomUUID } from 'uncrypto';
+
+import { createBuiltInRpcs } from './builtins';
+import { Codec, CodecRegistry, jsonCodec } from './codecs';
+import {
+    ArriConnection,
+    ConnectionContext,
+    notifyConnectionCloseListener,
+} from './connection';
+import { ConnectionCloseListener } from './context';
+import { Middleware, MiddlewareChain } from './middleware';
+import { Rpc } from './rpc';
+import { PreparedRpc, ValidatorMode } from './schemas';
+import { ArriService } from './service';
+import { Connection, ConnectionSink, TransportAdapter } from './transport';
+import { HttpAdapter } from './transport_http';
+
+export interface ArriAppOptions {
+    /**
+     * Included in the app definition. `info.version` becomes the generated clients' version.
+     */
+    info?: AppDefinition['info'];
+    /**
+     * Additional codecs. JSON is always supported.
+     */
+    codecs?: Codec[];
+    /**
+     * How input and output schemas are validated. Defaults to `auto`: compiled validators
+     * (`a.compile()`) where the runtime allows `new Function()`, interpreted validators where it doesn't.
+     */
+    validatorMode?: ValidatorMode;
+}
+
+export interface StopOptions {
+    /**
+     * When true (the default) every connection is sent GOAWAY and in-flight calls get `timeoutMs` to
+     * finish before they are aborted. When false in-flight calls are aborted immediately, which is
+     * what a dev server reloading on save wants.
+     */
+    graceful?: boolean;
+    /**
+     * How long a graceful stop waits for in-flight calls. Defaults to 10 seconds. Long-lived output
+     * streams never finish on their own, so an unbounded wait is a footgun.
+     */
+    timeoutMs?: number;
+}
+
+/**
+ * - `idle`: never started. Calls are still served, because on some platforms (serverless) nothing ever calls `start()`.
+ * - `running`: started.
+ * - `stopping`: draining. New calls are rejected with `UNAVAILABLE`.
+ * - `stopped`: new calls are rejected with `UNAVAILABLE` until `start()` is called again.
+ */
+export type ArriAppState = 'idle' | 'running' | 'stopping' | 'stopped';
+
+export class ArriApp {
+    private readonly procedures = new Map<string, PreparedRpc>();
+    /** Spec-defined `arri.*` procedures. Served like any other, but not listed by {@link getRpcs}. */
+    private readonly builtInProcedures = new Map<string, PreparedRpc>();
+    private readonly validatorMode: ValidatorMode;
+    private readonly info: AppDefinition['info'];
+    private readonly extraDefinitions = new Map<string, ASchema>();
+    private readonly middlewares: Middleware[] = [];
+    private readonly transports: TransportAdapter[] = [];
+    private readonly connections = new Set<ArriConnection>();
+    private readonly connectionCloseListeners =
+        new Set<ConnectionCloseListener>();
+    private readonly connectionContext: ConnectionContext;
+    private _state: ArriAppState = 'idle';
+    private stopping: Promise<void> | undefined;
+
+    constructor(options: ArriAppOptions = {}) {
+        this.validatorMode = options.validatorMode ?? 'auto';
+        this.info = options.info;
+        for (const [name, rpc] of createBuiltInRpcs({
+            getAppDefinition: () => this.getAppDefinition(),
+        })) {
+            // app middleware applies to built-ins too, so e.g. auth can restrict arri.describe
+            this.builtInProcedures.set(
+                name,
+                new PreparedRpc(rpc, this.validatorMode, [this.middlewares]),
+            );
+        }
+        const codecs = new CodecRegistry([
+            jsonCodec,
+            ...(options.codecs ?? []),
+        ]);
+        this.connectionContext = {
+            codecs,
+            getRpc: (name) => this.getPreparedRpc(name),
+            isAccepting: () =>
+                this._state === 'idle' || this._state === 'running',
+            onClose: (connection, event) => {
+                this.connections.delete(connection);
+                for (const listener of this.connectionCloseListeners) {
+                    notifyConnectionCloseListener(listener, event);
+                }
+            },
+        };
+    }
+
+    get state(): ArriAppState {
+        return this._state;
+    }
+
+    /**
+     * The number of open connections across every transport
+     */
+    get connectionCount(): number {
+        return this.connections.size;
+    }
+
+    rpc<TIn, TOut>(name: string, rpc: Rpc<TIn, TOut>): void {
+        this.registerRpc(name, rpc, [this.middlewares]);
+    }
+
+    /**
+     * Add a service: its procedures (and those of its child services) are registered under its name.
+     * Procedures added to the service later are registered too.
+     */
+    service(service: ArriService): void {
+        service.claimParent('the app');
+        service.attach({
+            registry: this,
+            prefix: '',
+            middleware: [this.middlewares],
+        });
+    }
+
+    /**
+     * @internal Used by {@link ArriService}
+     */
+    registerRpc(
+        name: string,
+        rpc: Rpc<any, any>,
+        middleware: MiddlewareChain,
+    ): void {
+        if (!isValidRpcName(name)) {
+            throw new Error(`"${name}" is not a valid rpc name`);
+        }
+        if (isReservedRpcName(name)) {
+            throw new Error(
+                `"${name}" is a reserved rpc name. Names starting with "${RESERVED_RPC_NAME_PREFIX}" are reserved for built-in procedures.`,
+            );
+        }
+        if (this.procedures.has(name)) {
+            throw new Error(`An rpc named "${name}" is already registered`);
+        }
+        this.procedures.set(
+            name,
+            new PreparedRpc(rpc, this.validatorMode, middleware),
+        );
+    }
+
+    getRpc(name: string): Rpc<any, any> | undefined {
+        return this.procedures.get(name)?.rpc;
+    }
+
+    private getPreparedRpc(name: string): PreparedRpc | undefined {
+        return this.procedures.get(name) ?? this.builtInProcedures.get(name);
+    }
+
+    /**
+     * Every registered procedure. This is what app definition generation reads, and it is available
+     * without starting the app. Built-in `arri.*` procedures are not included.
+     */
+    getRpcs(): ReadonlyMap<string, Rpc<any, any>> {
+        const result = new Map<string, Rpc<any, any>>();
+        for (const [name, procedure] of this.procedures) {
+            result.set(name, procedure.rpc);
+        }
+        return result;
+    }
+
+    /**
+     * Add types to the app definition that no procedure references, so generated clients include
+     * them too
+     */
+    registerDefinitions(definitions: Record<string, ASchema>): void {
+        for (const [name, schema] of Object.entries(definitions)) {
+            this.extraDefinitions.set(name, schema);
+        }
+    }
+
+    /**
+     * Describes every registered procedure and the types they use. This is what client generators
+     * read and what `arri.describe` returns. Built-in `arri.*` procedures are not included.
+     *
+     * Each procedure's `httpPath` comes from the app's first {@link HttpAdapter}. It's relative to the
+     * adapter's prefix, so clients use a base URL that includes the prefix. Without an HTTP adapter
+     * it's left out.
+     */
+    getAppDefinition(): AppDefinition {
+        const definitions: Record<string, Schema> = {};
+        const procedures: AppDefinition['procedures'] = {};
+        const http = this.transports.find(
+            (t): t is HttpAdapter => t instanceof HttpAdapter,
+        );
+        for (const [name, { rpc }] of this.procedures) {
+            const input = rpc.input
+                ? definitionName(name, 'input', rpc.input)
+                : undefined;
+            const output = rpc.output
+                ? definitionName(name, 'output', rpc.output)
+                : undefined;
+            if (input) definitions[input] = rpc.input as Schema;
+            if (output) definitions[output] = rpc.output as Schema;
+            procedures[name] = {
+                kind: rpc.type,
+                input,
+                output,
+                description: rpc.description,
+                isDeprecated: rpc.isDeprecated,
+                deprecatedNote: rpc.deprecatedNote,
+                deprecatedSince: rpc.deprecatedSince,
+                httpPath: http?.getHttpPath(name),
+            };
+        }
+        for (const [name, schema] of this.extraDefinitions) {
+            definitions[name] = schema as Schema;
+        }
+        const transports: TransportDefinitions = {};
+        for (const transport of this.transports) {
+            // like httpPath, the first adapter with a name wins
+            if (transport.name in transports) continue;
+            transports[transport.name] = transport.describe?.() ?? {};
+        }
+        return {
+            schemaVersion: SCHEMA_VERSION,
+            info: this.info,
+            transports,
+            procedures,
+            definitions,
+        };
+    }
+
+    /**
+     * The registered transport adapters, in registration order
+     */
+    getTransports(): readonly TransportAdapter[] {
+        return [...this.transports];
+    }
+
+    /**
+     * Run `listener` whenever any connection closes, on any transport. Runs after the connection's own
+     * listeners. Returns a function that removes the listener.
+     */
+    onConnectionClose(listener: ConnectionCloseListener): () => void {
+        this.connectionCloseListeners.add(listener);
+        return () => {
+            this.connectionCloseListeners.delete(listener);
+        };
+    }
+
+    /**
+     * Runs for every call to every procedure, including those in services and built-in `arri.*`
+     * procedures. Middleware runs in the order it was added, before any service's middleware.
+     */
+    use(middleware: Middleware): void {
+        this.middlewares.push(middleware);
+    }
+
+    /**
+     * Register a transport. The adapter is attached immediately and may begin serving connections
+     * whether or not `start()` is ever called.
+     */
+    transport(adapter: TransportAdapter): void {
+        if (this.transports.includes(adapter)) {
+            throw new Error(
+                `Transport "${adapter.name}" is already registered with this app`,
+            );
+        }
+        if (this._state === 'running' || this._state === 'stopping') {
+            throw new Error(
+                `Transports must be registered before the app is started`,
+            );
+        }
+        this.transports.push(adapter);
+        adapter.attach({
+            openConnection: (sink) => this.openConnection(adapter.name, sink),
+            getRpc: (name) => this.getPreparedRpc(name)?.rpc,
+            // adapters route built-in procedures too
+            getRpcs: () => {
+                const rpcs = new Map(this.getRpcs());
+                for (const [name, procedure] of this.builtInProcedures) {
+                    rpcs.set(name, procedure.rpc);
+                }
+                return rpcs;
+            },
+        });
+    }
+
+    async start(): Promise<void> {
+        if (this._state === 'running') return;
+        if (this._state === 'stopping') {
+            throw new Error(`Cannot start the app while it is stopping`);
+        }
+        this._state = 'running';
+        const started: TransportAdapter[] = [];
+        try {
+            for (const adapter of this.transports) {
+                await adapter.start?.();
+                started.push(adapter);
+            }
+        } catch (err) {
+            for (const adapter of started.reverse()) {
+                await adapter.stop?.();
+            }
+            this._state = 'stopped';
+            throw err;
+        }
+    }
+
+    /**
+     * Stop serving calls and release every transport's resources. The app can be started again afterwards.
+     *
+     * Order:
+     * 1. stop accepting new calls and send GOAWAY on every connection
+     * 2. (graceful) wait for in-flight calls, up to `timeoutMs`
+     * 3. abort whatever is left and close every connection
+     * 4. stop each transport, in reverse registration order
+     */
+    stop(options: StopOptions = {}): Promise<void> {
+        if (this.stopping) return this.stopping;
+        this.stopping = this.performStop(options).finally(() => {
+            this.stopping = undefined;
+        });
+        return this.stopping;
+    }
+
+    private async performStop(options: StopOptions) {
+        const graceful = options.graceful ?? true;
+        const timeoutMs = options.timeoutMs ?? 10_000;
+        this._state = 'stopping';
+        const connections = [...this.connections];
+        await Promise.all(
+            connections.map((c) => c.goAway('server is shutting down')),
+        );
+        if (graceful) {
+            await withTimeout(
+                Promise.all(connections.map((c) => c.idle())),
+                timeoutMs,
+            );
+        }
+        // includes connections opened while draining
+        await Promise.all(
+            [...this.connections].map((c) => c.shutdown('server stopped')),
+        );
+        for (const adapter of [...this.transports].reverse()) {
+            await adapter.stop?.();
+        }
+        this._state = 'stopped';
+    }
+
+    private openConnection(
+        transport: string,
+        sink: ConnectionSink,
+    ): Connection {
+        const connection = new ArriConnection(
+            randomUUID(),
+            transport,
+            sink,
+            this.connectionContext,
+        );
+        this.connections.add(connection);
+        if (!this.connectionContext.isAccepting()) {
+            void connection.goAway('server is shutting down');
+        }
+        return connection;
+    }
+}
+
+async function withTimeout(promise: Promise<unknown>, timeoutMs: number) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+    });
+    try {
+        await Promise.race([promise, timeout]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/**
+ * A schema's name in the app definition: its `id`, or one derived from the procedure name
+ * (`users.getUser` → `UsersGetUserInput`)
+ */
+function definitionName(
+    rpcName: string,
+    kind: 'input' | 'output',
+    schema: ASchema,
+): string {
+    return (
+        schema.metadata?.id ??
+        pascalCase(`${rpcName.split('.').join('_')}_${kind}`, {
+            normalize: true,
+        })
+    );
+}
