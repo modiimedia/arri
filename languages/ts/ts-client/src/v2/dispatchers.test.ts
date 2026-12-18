@@ -3,23 +3,20 @@ import { AddressInfo } from 'node:net';
 import { Readable } from 'node:stream';
 
 import { a } from '@arrirpc/schema';
-import nodeAdapter from 'crossws/adapters/node';
-
-// TODO: import from @arrirpc/server once v2 is its default export
-import { ArriApp } from '../../../ts-server/src/v2/core';
-import { defineError } from '../../../ts-server/src/v2/errors';
 import {
+    ArriApp,
+    ArriService,
     defineDuplexStreamRpc,
+    defineError,
     defineInStreamRpc,
     defineOutStreamRpc,
     defineRpc,
-} from '../../../ts-server/src/v2/rpc';
-import { ArriService } from '../../../ts-server/src/v2/service';
-import {
     HttpAdapter,
     HttpAdapterOptions,
-} from '../../../ts-server/src/v2/transport_http';
-import { WebSocketAdapter } from '../../../ts-server/src/v2/transport_ws';
+    WebSocketAdapter,
+} from '@arrirpc/server';
+import nodeAdapter from 'crossws/adapters/node';
+
 import {
     callDuplexStream,
     callInStream,
