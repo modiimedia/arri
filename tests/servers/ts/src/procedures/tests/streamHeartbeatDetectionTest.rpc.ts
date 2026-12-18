@@ -22,7 +22,7 @@ When heartbeat is disabled the client should open a new connection sometime afte
             a.uint32(),
             `${stream.lastEventId ?? '0'}`,
         );
-        if (!lastEventId.success) {
+        if (!lastEventId.ok) {
             throw defineError(400, { message: 'Invalid event id' });
         }
         stream.send();

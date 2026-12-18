@@ -5,20 +5,20 @@ import { type Static, Type } from '@sinclair/typebox';
 import { typeboxAdapter } from './index';
 
 it('infers types correctly', () => {
-    const Schema = typeboxAdapter(
+    const _Schema = typeboxAdapter(
         Type.Object({
             id: Type.String(),
             email: Type.String(),
             createdAt: Type.Integer(),
         }),
     );
-    type Schema = a.infer<typeof Schema>;
+    type Schema = a.infer<typeof _Schema>;
     assertType<Schema>({
         id: 'string',
         email: 'string',
         createdAt: 0,
     });
-    const SchemaWithOptionals = typeboxAdapter(
+    const _SchemaWithOptionals = typeboxAdapter(
         Type.Object({
             id: Type.String(),
             email: Type.Optional(Type.String()),
@@ -36,7 +36,7 @@ it('infers types correctly', () => {
             ),
         }),
     );
-    type SchemaWithOptionals = a.infer<typeof SchemaWithOptionals>;
+    type SchemaWithOptionals = a.infer<typeof _SchemaWithOptionals>;
     assertType<SchemaWithOptionals>({
         id: '12345',
         email: undefined,
@@ -55,10 +55,10 @@ it('infers types correctly', () => {
         ],
     });
 
-    const RecordSchema = typeboxAdapter(
+    const _RecordSchema = typeboxAdapter(
         Type.Record(Type.String(), Type.Boolean()),
     );
-    type RecordSchema = a.infer<typeof RecordSchema>;
+    type RecordSchema = a.infer<typeof _RecordSchema>;
     assertType<RecordSchema>({
         A: true,
         B: false,
@@ -123,20 +123,24 @@ it('parses objects in the expected way', () => {
             },
         ],
     };
-    expect(a.parse(TargetUserSchema, goodInput).success);
-    expect(a.parse(TargetUserSchema, JSON.stringify(goodInput)).success);
-    expect(a.parse(ConvertedUserSchema, goodInput).success);
-    expect(a.parse(ConvertedUserSchema, JSON.stringify(goodInput)).success);
+    expect(a.parse(TargetUserSchema, goodInput).ok).toBe(true);
+    expect(a.parse(TargetUserSchema, JSON.stringify(goodInput)).ok).toBe(true);
+    expect(a.parse(ConvertedUserSchema, goodInput).ok).toBe(true);
+    expect(a.parse(ConvertedUserSchema, JSON.stringify(goodInput)).ok).toBe(
+        true,
+    );
     const badInput = {
         id: '12345',
         name: 12345131,
         isAdmin: true,
         posts: [],
     };
-    expect(!a.parse(TargetUserSchema, badInput).success);
-    expect(!a.parse(TargetUserSchema, JSON.stringify(badInput)).success);
-    expect(!a.parse(ConvertedUserSchema, badInput).success);
-    expect(!a.parse(ConvertedUserSchema, JSON.stringify(badInput)).success);
+    expect(a.parse(TargetUserSchema, badInput).ok).toBe(false);
+    expect(a.parse(TargetUserSchema, JSON.stringify(badInput)).ok).toBe(false);
+    expect(a.parse(ConvertedUserSchema, badInput).ok).toBe(false);
+    expect(a.parse(ConvertedUserSchema, JSON.stringify(badInput)).ok).toBe(
+        false,
+    );
 });
 
 describe('arri inference', () => {
