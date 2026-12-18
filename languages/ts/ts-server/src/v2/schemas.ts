@@ -1,6 +1,7 @@
 import { Result } from '@arrirpc/core';
 import { a, ASchema, ValueError } from '@arrirpc/schema';
 
+import { MiddlewareChain } from './middleware';
 import { Rpc } from './rpc';
 
 /**
@@ -103,6 +104,8 @@ export class PreparedRpc {
     constructor(
         readonly rpc: Rpc<any, any>,
         private readonly mode: ValidatorMode,
+        /** The middleware that wraps every call to this procedure, outermost first */
+        readonly middleware: MiddlewareChain,
     ) {}
 
     get input(): PreparedSchema | undefined {

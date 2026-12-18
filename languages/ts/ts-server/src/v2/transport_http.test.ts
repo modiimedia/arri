@@ -662,6 +662,26 @@ describe('output streams', () => {
         });
     });
 
+    test('middleware rejecting a stream is a plain HTTP error', async () => {
+        const { app, post } = setup();
+        app.use((call, next) => {
+            if (call.headers.get('authorization') !== 'Bearer ok') {
+                throw defineError('UNAUTHENTICATED');
+            }
+            return next();
+        });
+        const rejected = await post('/count-to', { body: { max: 1 } });
+        expect(rejected.status).toBe(401);
+        expect(rejected.headers.get('content-type')).toBe('application/json');
+        const allowed = await post('/count-to', {
+            body: { max: 1 },
+            headers: { authorization: 'Bearer ok' },
+        });
+        expect((await new SseReader(allowed).all())[0]).toEqual({
+            data: '{"n":1}',
+        });
+    });
+
     test('an error after the stream starts is an ERROR event', async () => {
         const { post } = setup();
         const res = await post('/fail-mid-stream');

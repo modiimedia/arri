@@ -13,9 +13,10 @@ import {
     notifyConnectionCloseListener,
 } from './connection';
 import { ConnectionCloseListener } from './context';
-import { Middleware } from './middleware';
+import { Middleware, MiddlewareChain } from './middleware';
 import { Rpc } from './rpc';
 import { PreparedRpc, ValidatorMode } from './schemas';
+import { ArriService } from './service';
 import { Connection, ConnectionSink, TransportAdapter } from './transport';
 
 export interface ArriAppOptions {
@@ -69,9 +70,10 @@ export class ArriApp {
     constructor(options: ArriAppOptions = {}) {
         this.validatorMode = options.validatorMode ?? 'auto';
         for (const [name, rpc] of createBuiltInRpcs()) {
+            // app middleware applies to built-ins too, so e.g. auth can restrict arri.describe
             this.builtInProcedures.set(
                 name,
-                new PreparedRpc(rpc, this.validatorMode),
+                new PreparedRpc(rpc, this.validatorMode, [this.middlewares]),
             );
         }
         const codecs = new CodecRegistry([
@@ -104,6 +106,30 @@ export class ArriApp {
     }
 
     rpc<TIn, TOut>(name: string, rpc: Rpc<TIn, TOut>): void {
+        this.registerRpc(name, rpc, [this.middlewares]);
+    }
+
+    /**
+     * Add a service: its procedures (and those of its child services) are registered under its name.
+     * Procedures added to the service later are registered too.
+     */
+    service(service: ArriService): void {
+        service.claimParent('the app');
+        service.attach({
+            registry: this,
+            prefix: '',
+            middleware: [this.middlewares],
+        });
+    }
+
+    /**
+     * @internal Used by {@link ArriService}
+     */
+    registerRpc(
+        name: string,
+        rpc: Rpc<any, any>,
+        middleware: MiddlewareChain,
+    ): void {
         if (!isValidRpcName(name)) {
             throw new Error(`"${name}" is not a valid rpc name`);
         }
@@ -115,7 +141,10 @@ export class ArriApp {
         if (this.procedures.has(name)) {
             throw new Error(`An rpc named "${name}" is already registered`);
         }
-        this.procedures.set(name, new PreparedRpc(rpc, this.validatorMode));
+        this.procedures.set(
+            name,
+            new PreparedRpc(rpc, this.validatorMode, middleware),
+        );
     }
 
     getRpc(name: string): Rpc<any, any> | undefined {
@@ -150,7 +179,8 @@ export class ArriApp {
     }
 
     /**
-     * Not invoked yet. Kept so the shape of the app's API is visible while middleware semantics are worked out.
+     * Runs for every call to every procedure, including those in services and built-in `arri.*`
+     * procedures. Middleware runs in the order it was added, before any service's middleware.
      */
     use(middleware: Middleware): void {
         this.middlewares.push(middleware);

@@ -20,6 +20,7 @@ import {
     RpcStreamingCall,
 } from './context';
 import { ArriError } from './errors';
+import { runMiddlewareChain } from './middleware';
 import { Rpc } from './rpc';
 import { PreparedRpc, PreparedSchema } from './schemas';
 import { InputStream } from './stream';
@@ -51,6 +52,9 @@ interface ActiveCall {
     /** Every call gets the streaming variant; non-streaming handlers are typed without `sendStreamStart` */
     readonly ctx: RpcStreamingCall;
     readonly abortController: AbortController;
+    readonly requestCodec: Codec;
+    /** The INVOCATION body. Decoded inside the middleware chain, for procedures without a stream input */
+    readonly body: Uint8Array | undefined;
     readonly outputCodec: Codec;
     readonly input: InputStream<unknown> | undefined;
     inputState: InputState;
@@ -265,14 +269,6 @@ export class ArriConnection implements Connection {
 
         const isInputStream =
             rpc.type === 'in_stream' || rpc.type === 'duplex_stream';
-        let input: unknown = undefined;
-        if (!isInputStream) {
-            const decoded = decode(procedure.input, requestCodec, msg.body);
-            if (!decoded.ok) {
-                return reject(invalidInputError(decoded.error));
-            }
-            input = decoded.value;
-        }
 
         const abortController = new AbortController();
         let resolveTerminated!: () => void;
@@ -298,6 +294,8 @@ export class ArriConnection implements Connection {
                 meta: { ...rpc.meta },
             },
             abortController,
+            requestCodec,
+            body: isInputStream ? undefined : msg.body,
             outputCodec,
             input: isInputStream ? new InputStream() : undefined,
             inputState: isInputStream ? 'awaiting_start' : 'none',
@@ -308,7 +306,7 @@ export class ArriConnection implements Connection {
             resolveTerminated,
         };
         this.calls.set(call.reqId, call);
-        void this.run(call, input);
+        void this.run(call);
     }
 
     private async handleStreamStart(msg: StreamStartMessage) {
@@ -389,61 +387,89 @@ export class ArriConnection implements Connection {
     }
 
     /**
-     * Runs the handler and sends its output. Never rejects.
+     * Runs the call inside its middleware chain and sends its final message. Never rejects.
+     *
+     * Everything that can fail once the call is accepted (decoding the input, the handler, encoding
+     * the output, sending stream items) happens inside the chain, so middleware sees the error. The
+     * terminating message is sent after the chain finishes, so middleware can replace it.
      */
-    private async run(call: ActiveCall, input: unknown) {
+    private async run(call: ActiveCall) {
         const { rpc, ctx } = call;
-        try {
-            switch (rpc.type) {
-                case 'unary':
-                    return await this.respond(
-                        call,
-                        await rpc.handler(input, ctx),
-                    );
-                case 'in_stream':
-                    return await this.respond(
-                        call,
-                        await rpc.handler(call.input!, ctx),
-                    );
-                case 'out_stream':
-                    return await this.streamOutput(
-                        call,
-                        await rpc.handler(input, ctx),
-                    );
-                case 'duplex_stream':
-                    return await this.streamOutput(
-                        call,
-                        await rpc.handler(call.input!, ctx),
-                    );
-                default:
-                    rpc satisfies never;
+        let output: Uint8Array | undefined;
+        let isInnerSettled = false;
+        const inner = async () => {
+            try {
+                const input = call.input ?? this.decodeInput(call);
+                switch (rpc.type) {
+                    case 'unary':
+                    case 'in_stream':
+                        output = this.encodeOutput(
+                            call,
+                            await rpc.handler(input as any, ctx),
+                        );
+                        return;
+                    case 'out_stream':
+                    case 'duplex_stream':
+                        return await this.streamOutput(
+                            call,
+                            await rpc.handler(input as any, ctx),
+                        );
+                    default:
+                        rpc satisfies never;
+                }
+            } finally {
+                isInnerSettled = true;
             }
-        } catch (err) {
-            await this.terminate(
-                call,
-                ArriError.fromUnknown(err).toMessage(call.reqId),
-            );
-        }
-    }
-
-    private async respond(call: ActiveCall, output: unknown) {
+        };
+        const result = await runMiddlewareChain(
+            call.procedure.middleware,
+            ctx,
+            inner,
+        );
         if (call.isTerminated) return;
-        const body = encode(call.procedure.output, call.outputCodec, output);
-        if (!body.ok) {
+        if (!result.ok) {
+            const err = ArriError.fromUnknown(result.error);
+            // a middleware can fail while the handler is still running (it didn't await next())
             return this.terminate(
                 call,
-                outputEncodingError(body.error).toMessage(call.reqId),
+                err.toMessage(call.reqId),
+                isInnerSettled ? undefined : err,
             );
         }
-        await this.terminate(call, {
-            type: 'OK',
-            reqId: call.reqId,
-            contentType: call.outputCodec.contentType,
-            headers: new ArriHeaders(),
-            body: body.value,
-        });
+        if (rpc.type === 'unary' || rpc.type === 'in_stream') {
+            return this.terminate(call, {
+                type: 'OK',
+                reqId: call.reqId,
+                contentType: call.outputCodec.contentType,
+                headers: new ArriHeaders(),
+                body: output,
+            });
+        }
+        // an empty stream still opens before it ends
+        await this.sendStreamStart(call);
+        await this.terminate(call, { type: 'STREAM_END', reqId: call.reqId });
     }
 
+    private decodeInput(call: ActiveCall): unknown {
+        const decoded = decode(
+            call.procedure.input,
+            call.requestCodec,
+            call.body,
+        );
+        if (!decoded.ok) throw invalidInputError(decoded.error);
+        return decoded.value;
+    }
+
+    private encodeOutput(call: ActiveCall, value: unknown): Uint8Array {
+        const body = encode(call.procedure.output, call.outputCodec, value);
+        if (!body.ok) throw outputEncodingError(body.error);
+        return body.value;
+    }
+
+    /**
+     * Sends each item as it is produced. Resolves when the handler's stream is done. Throws if an item
+     * can't be encoded, the handler's stream throws, or the call is terminated first.
+     */
     private async streamOutput(
         call: ActiveCall,
         output: AsyncIterable<unknown> | Iterable<unknown>,
@@ -453,32 +479,22 @@ export class ArriConnection implements Connection {
             call.abortController.signal,
             async (item) => {
                 if (call.isTerminated) return false;
-                const body = encode(
-                    call.procedure.output,
-                    call.outputCodec,
-                    item,
-                );
-                if (!body.ok) {
-                    await this.fail(call, outputEncodingError(body.error));
-                    return false;
-                }
+                const body = this.encodeOutput(call, item);
                 await this.sendStreamStart(call);
                 if (call.isTerminated) return false;
                 await this.send({
                     type: 'STREAM_DATA',
                     reqId: call.reqId,
-                    body: body.value,
+                    body,
                 });
                 return !call.isTerminated;
             },
         );
-        if (result === 'done') {
-            // an empty stream still opens before it ends
-            await this.sendStreamStart(call);
-            await this.terminate(call, {
-                type: 'STREAM_END',
-                reqId: call.reqId,
-            });
+        if (result !== 'done') {
+            throw (
+                call.abortController.signal.reason ??
+                new ArriError('CANCELLED', { message: 'call was terminated' })
+            );
         }
     }
 
