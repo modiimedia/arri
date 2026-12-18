@@ -64,3 +64,6 @@ build
 **/.kotlin
 .cursor/rules/nx-rules.mdc
 .github/instructions/nx.instructions.md
+
+# Claude Code worktrees (full repo checkouts; nx would see every project twice)
+.claude/worktrees/
