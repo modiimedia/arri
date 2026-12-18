@@ -453,7 +453,7 @@ importers:
         specifier: workspace:*
         version: link:../../../tooling/cli
       crossws:
-        specifier: ^0.4.4
+        specifier: ^0.4.17
         version: 0.4.17
       h3:
         specifier: ^1.15.5

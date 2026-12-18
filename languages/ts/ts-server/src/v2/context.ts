@@ -55,9 +55,11 @@ export interface ConnectionCloseEvent {
     reason: string | undefined;
 }
 
-export type ConnectionCloseListener = (
-    event: ConnectionCloseEvent,
-) => void | Promise<void>;
+/**
+ * Typed as returning `void` so any function fits, including ones that return a value
+ * (`() => map.delete(id)`) and async functions. A returned promise that rejects is reported.
+ */
+export type ConnectionCloseListener = (event: ConnectionCloseEvent) => void;
 
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export interface RpcMeta extends Record<string, any> {}

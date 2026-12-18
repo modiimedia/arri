@@ -103,6 +103,16 @@ export interface Connection {
     receive(msg: ClientMessage): Promise<void>;
 
     /**
+     * A message from the client could not be used: it failed to parse, or it exceeded a size limit.
+     *
+     * Pass the request id if it could be recovered (`parseClientMessage` returns it when it can) so
+     * core fails that call rather than leaving it hanging. Without one, core sends a connection-level
+     * ERROR. The connection stays open. If the transport's framing itself is broken, the adapter
+     * should close the connection after reporting.
+     */
+    reportInvalidMessage(details: InvalidMessageDetails): Promise<void>;
+
+    /**
      * The client is gone. Terminates every call on this connection.
      */
     close(reason?: string): void;
@@ -112,4 +122,16 @@ export interface Connection {
      * listener runs on the next microtask. Returns a function that removes the listener.
      */
     onClose(listener: ConnectionCloseListener): () => void;
+}
+
+export interface InvalidMessageDetails {
+    /**
+     * Why the message was rejected. Sent to the client as the error message.
+     */
+    description: string;
+    reqId?: string;
+    /**
+     * Defaults to `PROTOCOL_ERROR`
+     */
+    errorCode?: 'PROTOCOL_ERROR' | 'MESSAGE_TOO_LARGE';
 }

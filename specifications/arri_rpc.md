@@ -363,9 +363,10 @@ The protocol version is the major version only and is sent as part of the first 
 
 ## Transport Bindings
 
-| Binding | Specification                                             |
-| ------- | --------------------------------------------------------- |
-| HTTP    | [Arri RPC HTTP Binding](/specifications/arri_rpc_http.md) |
+| Binding   | Specification                                                |
+| --------- | ------------------------------------------------------------ |
+| HTTP      | [Arri RPC HTTP Binding](/specifications/arri_rpc_http.md)    |
+| WebSocket | [Arri RPC WebSocket Binding](/specifications/arri_rpc_ws.md) |
 
 Every binding must define:
 

@@ -23,7 +23,7 @@ import { ArriError } from './errors';
 import { Rpc } from './rpc';
 import { PreparedRpc, PreparedSchema } from './schemas';
 import { InputStream } from './stream';
-import { Connection, ConnectionSink } from './transport';
+import { Connection, ConnectionSink, InvalidMessageDetails } from './transport';
 
 /**
  * What a connection needs from the app that owns it.
@@ -96,6 +96,22 @@ export class ArriConnection implements Connection {
             // Only reachable through a bug in core. Report it without taking the connection down.
             await this.send(ArriError.fromUnknown(err).toMessage(undefined));
         }
+    }
+
+    async reportInvalidMessage(details: InvalidMessageDetails): Promise<void> {
+        if (this._isClosed) return;
+        const err = new ArriError(details.errorCode ?? 'PROTOCOL_ERROR', {
+            message: details.description,
+        });
+        const reqId =
+            typeof details.reqId === 'string' && isValidReqId(details.reqId)
+                ? details.reqId
+                : undefined;
+        const call = reqId ? this.calls.get(reqId) : undefined;
+        if (call) return this.fail(call, err);
+        // no active call: either a malformed INVOCATION (the client is waiting on this id) or a
+        // connection-level error
+        await this.send(err.toMessage(reqId));
     }
 
     close(reason?: string): void {
@@ -541,7 +557,7 @@ export function notifyConnectionCloseListener(
     event: ConnectionCloseEvent,
 ) {
     try {
-        const result = listener(event);
+        const result: unknown = listener(event);
         if (result instanceof Promise) {
             result.catch(reportListenerError);
         }
