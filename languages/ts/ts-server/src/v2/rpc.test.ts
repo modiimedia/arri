@@ -2,7 +2,7 @@ import { ArriHeaders } from '@arrirpc/core';
 import { a } from '@arrirpc/schema';
 import { assertType, describe, test } from 'vitest';
 
-import { RpcCall } from './context';
+import { RpcStreamingCall } from './context';
 import {
     defineDuplexStreamRpc,
     defineInStreamRpc,
@@ -11,15 +11,19 @@ import {
 } from './rpc';
 import { InputStream } from './stream';
 
-function callFactory(): RpcCall {
+function callFactory(): RpcStreamingCall {
     return {
         rpcName: '',
+        reqId: '',
         transport: '',
+        connectionId: '',
         headers: new ArriHeaders(),
         signal: new AbortController().signal,
         meta: {},
         contentType: '',
-        accept: undefined,
+        responseContentType: '',
+        onConnectionClose: () => () => {},
+        sendStreamStart: () => Promise.resolve(),
     };
 }
 
@@ -93,7 +97,7 @@ describe('input and output type inference', () => {
                 }
             },
         });
-        const withArgsGenerator = _withArgs.handler(
+        const withArgsGenerator = await _withArgs.handler(
             { message: 'foo' },
             callFactory(),
         );
@@ -110,7 +114,7 @@ describe('input and output type inference', () => {
                 }
             },
         });
-        const withoutArgsGenerator = _withoutArgs.handler(
+        const withoutArgsGenerator = await _withoutArgs.handler(
             undefined,
             callFactory(),
         );

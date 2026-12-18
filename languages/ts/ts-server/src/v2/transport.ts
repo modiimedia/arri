@@ -1,64 +1,115 @@
 import { ClientMessage, ServerMessage } from '@arrirpc/core';
 
-import { MessageReceiver, NoopMessageReceiver } from './receiver';
+import { ConnectionCloseListener } from './context';
+import { Rpc } from './rpc';
 import { MaybePromise } from './utils';
 
-export abstract class TransportAdapter {
-    receiver: MessageReceiver = new NoopMessageReceiver();
-
-    init(receiver: MessageReceiver) {
-        this.receiver = receiver;
-    }
-
-    abstract get name(): string;
+/**
+ * Carries Arri messages over a specific transport (HTTP, WebSockets, TCP, etc).
+ *
+ * An adapter's job is limited to:
+ *
+ * 1. Opening a {@link Connection} (via {@link TransportHost.openConnection}) whenever a client connects.
+ * 2. Translating the transport's native frames into {@link ClientMessage}s and passing them to {@link Connection.receive}.
+ * 3. Writing the {@link ServerMessage}s core hands to its {@link ConnectionSink} back to that client.
+ * 4. Calling {@link Connection.close} when the client goes away.
+ *
+ * Everything that depends on protocol state (request ids, call tracking, cancellation, encoding,
+ * validation, GOAWAY) is handled by core.
+ *
+ * Adapters must not have side effects when constructed. Tools import the app module just to read
+ * its definition, so ports should only be bound in {@link start}.
+ */
+export interface TransportAdapter {
+    /**
+     * A label for this transport. Exposed to handlers as `call.transport` and used by `Rpc.transport`
+     * to restrict which transports a procedure is available on. It is not an identity, so two instances
+     * of the same adapter may share a name.
+     */
+    readonly name: string;
 
     /**
-     * route a server output to the client
+     * Called once, when the adapter is registered with an app. The adapter can accept connections from
+     * this point on, even if {@link start} is never called (e.g. serverless platforms where the
+     * platform owns the listener).
      */
-    abstract send(msg: ServerMessage): MaybePromise<void>;
+    attach(host: TransportHost): void;
 
     /**
-     * Enable core to start this transport.
+     * Start any resources this adapter owns, such as a listener on a port.
      */
-    abstract start(): MaybePromise<void>;
+    start?(): MaybePromise<void>;
 
     /**
-     * Enable core to stop this transport
+     * Release everything {@link start} acquired. Called after core has drained and closed every
+     * connection, so it should not need to wait for clients.
+     *
+     * The app may be started again afterwards (dev servers restart on file changes), so this must
+     * leave nothing behind: listeners, sockets, timers.
      */
-    abstract stop(): MaybePromise<void>;
+    stop?(): MaybePromise<void>;
 }
 
 /**
- * Simple test adapter that you can use to simulate receiving inputs from the client and sending outputs back
+ * What core gives an adapter when it is attached.
  */
-export class TestAdapter extends TransportAdapter {
-    constructor(hook?: (msg: ServerMessage) => MaybePromise<void>) {
-        super();
-        this.sendHook = hook;
-    }
+export interface TransportHost {
+    /**
+     * Open a connection. Call this once per client connection: a socket, a single HTTP request, or a
+     * logical connection that spans multiple requests.
+     */
+    openConnection(sink: ConnectionSink): Connection;
 
-    get name(): string {
-        return 'test-transport';
-    }
-    private sendHook?: (msg: ServerMessage) => MaybePromise<void>;
+    /**
+     * Look up a procedure. Adapters may need this to translate native requests, for example to tell
+     * whether an HTTP request body is a single input or a stream of inputs.
+     */
+    getRpc(rpcName: string): Rpc<any, any> | undefined;
+}
 
-    async send(msg: ServerMessage) {
-        if (typeof this.sendHook === 'undefined') {
-            throw new Error(
-                `Please register onSend before attempting to use the test transport`,
-            );
-        }
-        await this.sendHook?.(msg);
-    }
+/**
+ * Where core writes the messages for one connection.
+ */
+export interface ConnectionSink {
+    /**
+     * Write a message to the client. Messages for a single call are sent in order and never
+     * concurrently. If this throws or rejects core treats the connection as lost and closes it.
+     */
+    send(msg: ServerMessage): MaybePromise<void>;
 
-    onSend(hook: (msg: ServerMessage) => MaybePromise<void>) {
-        this.sendHook = hook;
-    }
+    /**
+     * Core is closing the connection (e.g. the app is stopping). Release the native connection.
+     * Not called when the adapter itself closed the connection via {@link Connection.close}.
+     */
+    close?(reason?: string): MaybePromise<void>;
+}
 
-    receive(msg: ClientMessage) {
-        this.receiver.receive(msg);
-    }
+/**
+ * A connection as seen by an adapter. Request ids are scoped to a connection.
+ */
+export interface Connection {
+    /**
+     * A random, unguessable id issued by core. Bindings that need a logical connection id on the wire
+     * (e.g. HTTP's `arri-connection-id`) should use this one.
+     */
+    readonly id: string;
+    readonly transport: string;
+    readonly isClosed: boolean;
 
-    start() {}
-    stop() {}
+    /**
+     * Hand a message from the client to core. Resolves once the message has been dispatched, not
+     * when the call it belongs to finishes. Never rejects.
+     */
+    receive(msg: ClientMessage): Promise<void>;
+
+    /**
+     * The client is gone. Terminates every call on this connection.
+     */
+    close(reason?: string): void;
+
+    /**
+     * Run `listener` when this connection closes, whoever closed it. If it is already closed the
+     * listener runs on the next microtask. Returns a function that removes the listener.
+     */
+    onClose(listener: ConnectionCloseListener): () => void;
 }

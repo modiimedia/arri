@@ -1,363 +1,249 @@
-import {
-    ArriErrorPayload,
-    ArriHeaders,
-    ClientMessage,
-    Err,
-    InvocationMessage,
-    Ok,
-    Result,
-} from '@arrirpc/core';
-import {
-    a,
-    ASchema,
-    errorMessageFromErrors,
-    ValueError,
-} from '@arrirpc/schema';
+import { isValidRpcName } from '@arrirpc/core';
+import { randomUUID } from 'uncrypto';
 
-import { RpcCall } from './context';
-import { ArriError, defineError } from './errors';
+import { Codec, CodecRegistry, jsonCodec } from './codecs';
+import {
+    ArriConnection,
+    ConnectionContext,
+    notifyConnectionCloseListener,
+} from './connection';
+import { ConnectionCloseListener } from './context';
 import { Middleware } from './middleware';
-import { MessageReceiver } from './receiver';
 import { Rpc } from './rpc';
-import { TransportAdapter } from './transport';
-import { textDecoder, textEncoder } from './utils';
+import { PreparedRpc, ValidatorMode } from './schemas';
+import { Connection, ConnectionSink, TransportAdapter } from './transport';
+
+export interface ArriAppOptions {
+    /**
+     * Additional codecs. JSON is always supported.
+     */
+    codecs?: Codec[];
+    /**
+     * How input and output schemas are validated. Defaults to `auto`: compiled validators
+     * (`a.compile()`) where the runtime allows `new Function()`, interpreted validators where it doesn't.
+     */
+    validatorMode?: ValidatorMode;
+}
+
+export interface StopOptions {
+    /**
+     * When true (the default) every connection is sent GOAWAY and in-flight calls get `timeoutMs` to
+     * finish before they are aborted. When false in-flight calls are aborted immediately, which is
+     * what a dev server reloading on save wants.
+     */
+    graceful?: boolean;
+    /**
+     * How long a graceful stop waits for in-flight calls. Defaults to 10 seconds. Long-lived output
+     * streams never finish on their own, so an unbounded wait is a footgun.
+     */
+    timeoutMs?: number;
+}
+
+/**
+ * - `idle`: never started. Calls are still served, because on some platforms (serverless) nothing ever calls `start()`.
+ * - `running`: started.
+ * - `stopping`: draining. New calls are rejected with `UNAVAILABLE`.
+ * - `stopped`: new calls are rejected with `UNAVAILABLE` until `start()` is called again.
+ */
+export type ArriAppState = 'idle' | 'running' | 'stopping' | 'stopped';
 
 export class ArriApp {
-    private procedures: Map<string, Rpc<any, any>> = new Map();
-    private middlewares: Middleware[] = [];
-    private transports: Map<string, TransportAdapter> = new Map();
-    private writeStreams: Map<string, AsyncIterable<any> | Iterable<any>> =
-        new Map();
-    private readStreams: Map<string, AsyncIterable<any> | Iterable<any>> =
-        new Map();
+    private readonly procedures = new Map<string, PreparedRpc>();
+    private readonly validatorMode: ValidatorMode;
+    private readonly middlewares: Middleware[] = [];
+    private readonly transports: TransportAdapter[] = [];
+    private readonly connections = new Set<ArriConnection>();
+    private readonly connectionCloseListeners =
+        new Set<ConnectionCloseListener>();
+    private readonly connectionContext: ConnectionContext;
+    private _state: ArriAppState = 'idle';
+    private stopping: Promise<void> | undefined;
 
-    use(middleware: Middleware): void;
-    use(transport: TransportAdapter): void;
-    use(input: Middleware | TransportAdapter) {
-        if (input instanceof TransportAdapter) {
-            input.init(
-                new AppMessageReceiver(input.name, (transportId, msg) =>
-                    Promise.resolve(this.receive(transportId, msg)),
-                ),
-            );
-            this.transports.set(input.name, input);
-            return;
-        }
-        if (typeof input === 'function') {
-            this.middlewares.push(input as any);
-            return;
-        }
-        // todo
-    }
-
-    private parseBody(
-        schema: ASchema<any> | undefined,
-        contentType: string | undefined,
-        body: Uint8Array | undefined,
-    ): Result<any, ValueError[]> {
-        if (typeof schema !== 'undefined') {
-            switch (contentType) {
-                case 'application/json':
-                case undefined: {
-                    const textBody =
-                        typeof body !== 'undefined'
-                            ? textDecoder.decode(body)
-                            : undefined;
-                    const result = a.parse(schema, textBody);
-                    return result;
+    constructor(options: ArriAppOptions = {}) {
+        this.validatorMode = options.validatorMode ?? 'auto';
+        const codecs = new CodecRegistry([
+            jsonCodec,
+            ...(options.codecs ?? []),
+        ]);
+        this.connectionContext = {
+            codecs,
+            getRpc: (name) => this.procedures.get(name),
+            isAccepting: () =>
+                this._state === 'idle' || this._state === 'running',
+            onClose: (connection, event) => {
+                this.connections.delete(connection);
+                for (const listener of this.connectionCloseListeners) {
+                    notifyConnectionCloseListener(listener, event);
                 }
-                default: {
-                    return Err([
-                        {
-                            instancePath: '',
-                            schemaPath: '',
-                            message: `Unsupported content type: ${contentType}`,
-                        },
-                    ]);
-                }
-            }
-        }
-        return Ok(undefined);
-    }
-
-    private serializeBody(
-        schema: ASchema<any> | undefined,
-        contentType: string | undefined,
-        content: any,
-    ): Result<Uint8Array, ValueError[]> {
-        if (typeof schema !== 'undefined') {
-            switch (contentType) {
-                case 'application/json':
-                case undefined: {
-                    const result = a.serialize(schema, content);
-                    const mappedResult = result.map((val) =>
-                        textEncoder.encode(val),
-                    );
-                    return mappedResult;
-                }
-                default:
-                    return Err([
-                        {
-                            message: `unsupported content type "${contentType}"`,
-                            instancePath: '',
-                        },
-                    ]);
-            }
-        }
-        return Ok(new Uint8Array());
-    }
-
-    private serializeError(
-        contentType: string | undefined,
-        error: ArriErrorPayload,
-    ): Uint8Array {
-        switch (contentType) {
-            case 'application/json':
-            case undefined:
-                return textEncoder.encode(JSON.stringify(error));
-            default: {
-                const err: ArriErrorPayload = {
-                    code: 'UNSUPPORTED_CONTENT_TYPE',
-                    message: `"${contentType}" is not a supported content type`,
-                    trace: new Error().stack?.split('\n'),
-                };
-                return textEncoder.encode(JSON.stringify(err));
-            }
-        }
-    }
-
-    private async handleInvocation(
-        transport: TransportAdapter,
-        msg: InvocationMessage,
-    ) {
-        const abortController = new AbortController();
-        const call: RpcCall = {
-            transport: transport.name,
-            rpcName: msg.rpcName,
-            clientVersion: msg.clientVersion,
-            headers: msg.headers,
-            signal: abortController.signal,
-            contentType: msg.contentType ?? 'application/json',
-            accept: msg.accept,
-            meta: {},
+            },
         };
-        const rpc = this.procedures.get(msg.rpcName);
-        if (!rpc) {
-            const errorPayload: ArriErrorPayload = {
-                code: 'PROCEDURE_NOT_FOUND',
-                message: 'procedure not found',
-                trace: new Error().stack?.split('\n'),
-            };
-            await transport.send({
-                type: 'ERROR',
-                reqId: msg.reqId,
-                headers: new ArriHeaders(),
-                body: textEncoder.encode(JSON.stringify(errorPayload)),
-            });
-            return;
-        }
-        call.meta = rpc.meta ?? {};
-        switch (rpc.type) {
-            case 'unary': {
-                const input = this.parseBody(
-                    rpc.input,
-                    msg.contentType,
-                    msg.body,
-                );
-                if (!input.ok) {
-                    const errorBody: ArriErrorPayload = {
-                        code: 'INVALID_INPUT',
-                        type: 'invalid_input',
-                        data: input.error,
-                        message: errorMessageFromErrors(input.error),
-                    };
-                    await transport.send({
-                        type: 'ERROR',
-                        reqId: msg.reqId,
-                        headers: new ArriHeaders(),
-                        body: textEncoder.encode(JSON.stringify(errorBody)),
-                    });
-                    return;
-                }
-                const output = await rpc.handler(input.value, call);
-                const payload = this.serializeBody(
-                    rpc.output,
-                    call.contentType,
-                    output,
-                );
-
-                switch (payload.ok) {
-                    case true:
-                        await transport.send({
-                            type: 'OK',
-                            reqId: msg.reqId,
-                            contentType: call.contentType,
-                            headers: new ArriHeaders(),
-                            body: payload.value,
-                        });
-                        return;
-                    case false: {
-                        const errorBody = this.serializeError(
-                            call.contentType,
-                            {
-                                code: 'INVALID_RESPONSE',
-                                type: 'invalid_response',
-                                data: payload.error,
-                                message: errorMessageFromErrors(payload.error),
-                            },
-                        );
-                        await transport.send({
-                            type: 'ERROR',
-                            reqId: msg.reqId,
-                            contentType: call.contentType,
-                            headers: new ArriHeaders(),
-                            body: errorBody,
-                        });
-                        return;
-                    }
-                    default:
-                        payload satisfies never;
-                        return;
-                }
-            }
-            case 'in_stream': {
-                break;
-            }
-            case 'out_stream': {
-                const input = this.parseBody(
-                    rpc.input,
-                    msg.contentType,
-                    msg.body,
-                );
-                if (!input.ok) {
-                    const errorBody: ArriErrorPayload = {
-                        code: 'INVALID_INPUT',
-                        type: 'invalid_input',
-                        data: input.error,
-                        message: errorMessageFromErrors(input.error),
-                    };
-                    await transport.send({
-                        type: 'ERROR',
-                        reqId: msg.reqId,
-                        contentType: call.contentType,
-                        headers: new ArriHeaders(),
-                        body: textEncoder.encode(JSON.stringify(errorBody)),
-                    });
-                    return;
-                }
-                const output = await rpc.handler(input.value, call);
-                await transport.send({
-                    type: 'STREAM_START',
-                    contentType: msg.contentType,
-                    headers: new ArriHeaders(),
-                    reqId: msg.reqId,
-                });
-                for await (const item of output) {
-                    const serializeResult = this.serializeBody(
-                        rpc.output,
-                        msg.contentType,
-                        item,
-                    );
-                    if (!serializeResult.ok) {
-                        const error = defineError('OUTPUT_ENCODING_ERROR', {
-                            data: serializeResult.error,
-                            message: errorMessageFromErrors(
-                                serializeResult.error,
-                            ),
-                        });
-                        await transport.send(
-                            error.toMessage({
-                                reqId: msg.reqId,
-                                contentType: msg.contentType,
-                            }),
-                        );
-                        return;
-                    }
-                    await transport.send({
-                        type: 'STREAM_DATA',
-                        reqId: msg.reqId,
-                        body: serializeResult.value,
-                    });
-                }
-                await transport.send({
-                    type: 'STREAM_END',
-                    reqId: msg.reqId,
-                    reason: undefined,
-                });
-                break;
-            }
-            case 'duplex_stream': {
-                break;
-            }
-            default:
-                rpc satisfies never;
-        }
     }
 
-    private async receive(transportId: string, msg: ClientMessage) {
-        const transport = this.transports.get(transportId);
-        if (!transport) return; // handle this somehow
+    get state(): ArriAppState {
+        return this._state;
+    }
+
+    /**
+     * The number of open connections across every transport
+     */
+    get connectionCount(): number {
+        return this.connections.size;
+    }
+
+    rpc<TIn, TOut>(name: string, rpc: Rpc<TIn, TOut>): void {
+        if (!isValidRpcName(name)) {
+            throw new Error(`"${name}" is not a valid rpc name`);
+        }
+        if (this.procedures.has(name)) {
+            throw new Error(`An rpc named "${name}" is already registered`);
+        }
+        this.procedures.set(name, new PreparedRpc(rpc, this.validatorMode));
+    }
+
+    getRpc(name: string): Rpc<any, any> | undefined {
+        return this.procedures.get(name)?.rpc;
+    }
+
+    /**
+     * Every registered procedure. This is what app definition generation reads, and it is available
+     * without starting the app.
+     */
+    getRpcs(): ReadonlyMap<string, Rpc<any, any>> {
+        const result = new Map<string, Rpc<any, any>>();
+        for (const [name, procedure] of this.procedures) {
+            result.set(name, procedure.rpc);
+        }
+        return result;
+    }
+
+    /**
+     * Run `listener` whenever any connection closes, on any transport. Runs after the connection's own
+     * listeners. Returns a function that removes the listener.
+     */
+    onConnectionClose(listener: ConnectionCloseListener): () => void {
+        this.connectionCloseListeners.add(listener);
+        return () => {
+            this.connectionCloseListeners.delete(listener);
+        };
+    }
+
+    /**
+     * Not invoked yet. Kept so the shape of the app's API is visible while middleware semantics are worked out.
+     */
+    use(middleware: Middleware): void {
+        this.middlewares.push(middleware);
+    }
+
+    /**
+     * Register a transport. The adapter is attached immediately and may begin serving connections
+     * whether or not `start()` is ever called.
+     */
+    transport(adapter: TransportAdapter): void {
+        if (this.transports.includes(adapter)) {
+            throw new Error(
+                `Transport "${adapter.name}" is already registered with this app`,
+            );
+        }
+        if (this._state === 'running' || this._state === 'stopping') {
+            throw new Error(
+                `Transports must be registered before the app is started`,
+            );
+        }
+        this.transports.push(adapter);
+        adapter.attach({
+            openConnection: (sink) => this.openConnection(adapter.name, sink),
+            getRpc: (name) => this.procedures.get(name)?.rpc,
+        });
+    }
+
+    async start(): Promise<void> {
+        if (this._state === 'running') return;
+        if (this._state === 'stopping') {
+            throw new Error(`Cannot start the app while it is stopping`);
+        }
+        this._state = 'running';
+        const started: TransportAdapter[] = [];
         try {
-            switch (msg.type) {
-                case 'INVOCATION': {
-                    await this.handleInvocation(transport, msg);
-                    return;
-                }
-                case 'STREAM_START': {
-                    break;
-                }
-                case 'STREAM_DATA': {
-                    break;
-                }
-                case 'STREAM_END': {
-                    break;
-                }
-                case 'CANCEL': {
-                    break;
-                }
-                default: {
-                    msg satisfies never;
-                }
+            for (const adapter of this.transports) {
+                await adapter.start?.();
+                started.push(adapter);
             }
         } catch (err) {
-            let finalErr: ArriError;
-            if (err instanceof ArriError) {
-                finalErr = err;
-            } else {
-                finalErr = ArriError.fromUnknown(err);
+            for (const adapter of started.reverse()) {
+                await adapter.stop?.();
             }
-            await transport.send(
-                finalErr.toMessage({
-                    reqId: msg.reqId,
-                    contentType: 'application/json',
-                }),
+            this._state = 'stopped';
+            throw err;
+        }
+    }
+
+    /**
+     * Stop serving calls and release every transport's resources. The app can be started again afterwards.
+     *
+     * Order:
+     * 1. stop accepting new calls and send GOAWAY on every connection
+     * 2. (graceful) wait for in-flight calls, up to `timeoutMs`
+     * 3. abort whatever is left and close every connection
+     * 4. stop each transport, in reverse registration order
+     */
+    stop(options: StopOptions = {}): Promise<void> {
+        if (this.stopping) return this.stopping;
+        this.stopping = this.performStop(options).finally(() => {
+            this.stopping = undefined;
+        });
+        return this.stopping;
+    }
+
+    private async performStop(options: StopOptions) {
+        const graceful = options.graceful ?? true;
+        const timeoutMs = options.timeoutMs ?? 10_000;
+        this._state = 'stopping';
+        const connections = [...this.connections];
+        await Promise.all(
+            connections.map((c) => c.goAway('server is shutting down')),
+        );
+        if (graceful) {
+            await withTimeout(
+                Promise.all(connections.map((c) => c.idle())),
+                timeoutMs,
             );
         }
-    }
-
-    rpc<TIn, TOut>(name: string, rpc: Rpc<TIn, TOut>) {
-        this.procedures.set(name, rpc);
-    }
-
-    async start() {
-        for (const transport of this.transports.values()) {
-            await transport.start();
+        // includes connections opened while draining
+        await Promise.all(
+            [...this.connections].map((c) => c.shutdown('server stopped')),
+        );
+        for (const adapter of [...this.transports].reverse()) {
+            await adapter.stop?.();
         }
+        this._state = 'stopped';
     }
 
-    async stop() {
-        for (const transport of this.transports.values()) {
-            await transport.stop();
+    private openConnection(
+        transport: string,
+        sink: ConnectionSink,
+    ): Connection {
+        const connection = new ArriConnection(
+            randomUUID(),
+            transport,
+            sink,
+            this.connectionContext,
+        );
+        this.connections.add(connection);
+        if (!this.connectionContext.isAccepting()) {
+            void connection.goAway('server is shutting down');
         }
+        return connection;
     }
 }
 
-class AppMessageReceiver implements MessageReceiver {
-    constructor(
-        readonly transportId: string,
-        readonly receiveFn: (transportId: string, msg: ClientMessage) => void,
-    ) {}
-    receive(msg: ClientMessage): void {
-        this.receiveFn(this.transportId, msg);
+async function withTimeout(promise: Promise<unknown>, timeoutMs: number) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+    });
+    try {
+        await Promise.race([promise, timeout]);
+    } finally {
+        clearTimeout(timer);
     }
 }
