@@ -2,8 +2,6 @@ import { isErrorCode } from '@arrirpc/core';
 import { a } from '@arrirpc/schema';
 import { defineError, defineRpc } from '@arrirpc/server';
 
-type ErrorCode = Parameters<typeof defineError>[0];
-
 export default defineRpc({
     description:
         'Responds with an error made from the input. Use it to test how clients surface errors.',
@@ -19,7 +17,7 @@ export default defineRpc({
                 message: `${input.code} is not a valid error code`,
             });
         }
-        throw defineError(input.code as ErrorCode, {
+        throw defineError(input.code, {
             message: input.message,
             data: input.data,
         });
