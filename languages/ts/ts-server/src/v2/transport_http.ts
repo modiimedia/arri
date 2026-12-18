@@ -210,8 +210,8 @@ export class HttpAdapter implements TransportAdapter {
     }
 
     /**
-     * Handles any request. Requests that aren't for an Arri route get a `404` (or `405` for the wrong
-     * method).
+     * Handles any request. A `POST` that isn't for an Arri route gets a `PROCEDURE_NOT_FOUND` error,
+     * other unknown requests a bare `404`, and the wrong method on an Arri route a `405`.
      */
     async fetch(request: Request): Promise<Response> {
         const response = await this.handleRequest(request);
@@ -222,6 +222,14 @@ export class HttpAdapter implements TransportAdapter {
                 status: 405,
                 headers: { allow: 'POST' },
             });
+        }
+        if (request.method === 'POST') {
+            // as far as a client can tell, every POST is a call
+            return errorResponse(
+                new ArriError('PROCEDURE_NOT_FOUND', {
+                    message: `no procedure at "${pathname}"`,
+                }),
+            );
         }
         return new Response(null, { status: 404 });
     }

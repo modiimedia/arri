@@ -380,7 +380,9 @@ describe('routing', () => {
 
     test('unknown paths are 404 from fetch() and undefined from handleRequest()', async () => {
         const { post, adapter } = setup();
-        expect((await post('/nope')).status).toBe(404);
+        const res = await post('/nope');
+        expect(res.status).toBe(404);
+        expect(await res.json()).toMatchObject({ code: 'PROCEDURE_NOT_FOUND' });
         expect(
             await adapter.handleRequest(
                 new Request('http://localhost/nope', { method: 'POST' }),

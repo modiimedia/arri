@@ -309,6 +309,9 @@ importers:
 
   languages/ts/ts-client:
     dependencies:
+      '@arrirpc/core':
+        specifier: workspace:*
+        version: link:../ts-core
       '@arrirpc/schema':
         specifier: workspace:*
         version: link:../ts-schema
@@ -318,6 +321,13 @@ importers:
       ofetch:
         specifier: ^1.5.1
         version: 1.5.1
+      scule:
+        specifier: ^1.3.0
+        version: 1.3.0
+    devDependencies:
+      crossws:
+        specifier: ^0.4.17
+        version: 0.4.17
 
   languages/ts/ts-codegen:
     dependencies:
