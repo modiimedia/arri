@@ -65,6 +65,13 @@ export interface TransportHost {
      * whether an HTTP request body is a single input or a stream of inputs.
      */
     getRpc(rpcName: string): Rpc<any, any> | undefined;
+
+    /**
+     * Every registered procedure, keyed by name. Adapters that route by something other than the rpc
+     * name (e.g. HTTP paths) build their routing table from this. Procedures can be registered after
+     * the adapter is attached, so adapters should not assume this never changes.
+     */
+    getRpcs(): ReadonlyMap<string, Rpc<any, any>>;
 }
 
 /**

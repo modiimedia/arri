@@ -1,0 +1,1272 @@
+import { createServer, IncomingMessage, ServerResponse } from 'node:http';
+import { AddressInfo } from 'node:net';
+import { Readable } from 'node:stream';
+
+import { ArriHeaders, ClientMessage, encodeMessage } from '@arrirpc/core';
+import { a } from '@arrirpc/schema';
+
+import { RpcCall } from './context';
+import { ArriApp } from './core';
+import { defineError } from './errors';
+import {
+    defineDuplexStreamRpc,
+    defineInStreamRpc,
+    defineOutStreamRpc,
+    defineRpc,
+} from './rpc';
+import { HttpAdapter, HttpAdapterOptions } from './transport_http';
+import { textDecoder, textEncoder } from './utils';
+
+const Num = a.object({ n: a.int32() });
+
+function sleep(ms: number) {
+    return new Promise((res) => setTimeout(res, ms));
+}
+
+function untilAborted(signal: AbortSignal) {
+    return new Promise<void>((res) => {
+        if (signal.aborted) return res();
+        signal.addEventListener('abort', () => res(), { once: true });
+    });
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 1000) {
+    const start = Date.now();
+    while (!predicate()) {
+        if (Date.now() - start > timeoutMs) {
+            throw new Error('timed out waiting for condition');
+        }
+        await sleep(2);
+    }
+}
+
+let cleanup: (() => Promise<void>) | undefined;
+afterEach(async () => {
+    await cleanup?.();
+    cleanup = undefined;
+});
+
+/**
+ * An app with every kind of procedure, served by an HttpAdapter. Requests go straight to
+ * `adapter.fetch`; the "real server" suite at the bottom runs them over a socket.
+ */
+function setup(options?: HttpAdapterOptions) {
+    const app = new ArriApp();
+    const adapter = new HttpAdapter(options);
+    app.transport(adapter);
+    const state = {
+        calls: [] as RpcCall[],
+        aborted: [] as string[],
+        streamFinished: [] as string[],
+    };
+    app.rpc(
+        'users.getUser',
+        defineRpc({
+            input: a.object({ id: a.string() }),
+            output: a.object({ id: a.string(), name: a.string() }),
+            handler(input, call) {
+                state.calls.push(call);
+                if (input.id === 'missing') {
+                    throw defineError('NOT_FOUND', {
+                        message: 'user not found',
+                    });
+                }
+                return { id: input.id, name: 'John' };
+            },
+        }),
+    );
+    app.rpc(
+        'callInfo',
+        defineRpc({
+            input: undefined,
+            output: a.object({
+                reqId: a.string(),
+                connectionId: a.string(),
+                clientVersion: a.nullable(a.string()),
+                responseContentType: a.string(),
+                authorization: a.nullable(a.string()),
+                custom: a.nullable(a.string()),
+                host: a.nullable(a.string()),
+            }),
+            handler(_, call) {
+                state.calls.push(call);
+                return {
+                    reqId: call.reqId,
+                    connectionId: call.connectionId,
+                    clientVersion: call.clientVersion ?? null,
+                    responseContentType: call.responseContentType,
+                    authorization: call.headers.get('authorization'),
+                    custom: call.headers.get('x-custom'),
+                    host: call.headers.get('host'),
+                };
+            },
+        }),
+    );
+    app.rpc(
+        'waitForAbort',
+        defineRpc({
+            input: undefined,
+            output: undefined,
+            async handler(_, call) {
+                await untilAborted(call.signal);
+                state.aborted.push('waitForAbort');
+            },
+        }),
+    );
+    app.rpc(
+        'countTo',
+        defineOutStreamRpc({
+            input: a.object({ max: a.int32() }),
+            output: Num,
+            async *handler(input) {
+                for (let n = 1; n <= input.max; n++) yield { n };
+            },
+        }),
+    );
+    app.rpc(
+        'failBeforeStream',
+        defineOutStreamRpc({
+            input: undefined,
+            output: Num,
+            // eslint-disable-next-line require-yield
+            async *handler() {
+                throw defineError('PERMISSION_DENIED', {
+                    message: 'no access to this channel',
+                });
+            },
+        }),
+    );
+    app.rpc(
+        'failMidStream',
+        defineOutStreamRpc({
+            input: undefined,
+            output: Num,
+            async *handler() {
+                yield { n: 1 };
+                throw defineError('INTERNAL', { message: 'broke mid-stream' });
+            },
+        }),
+    );
+    app.rpc(
+        'tick',
+        defineOutStreamRpc({
+            input: undefined,
+            output: Num,
+            async *handler(_, call) {
+                try {
+                    let n = 0;
+                    while (!call.signal.aborted) {
+                        yield { n: n++ };
+                        await sleep(5);
+                    }
+                } finally {
+                    state.streamFinished.push('tick');
+                }
+            },
+        }),
+    );
+    app.rpc(
+        'sum',
+        defineInStreamRpc({
+            input: Num,
+            output: Num,
+            async handler(input, call) {
+                state.calls.push(call);
+                let total = 0;
+                for await (const item of input) total += item.n;
+                return { n: total };
+            },
+        }),
+    );
+    app.rpc(
+        'echo',
+        defineDuplexStreamRpc({
+            input: Num,
+            output: Num,
+            async *handler(input) {
+                for await (const item of input) yield { n: item.n * 10 };
+            },
+        }),
+    );
+    cleanup = () => app.stop({ graceful: false });
+    return {
+        app,
+        adapter,
+        state,
+        post(
+            path: string,
+            init: {
+                body?: unknown;
+                rawBody?: BodyInit;
+                headers?: Record<string, string>;
+                signal?: AbortSignal;
+            } = {},
+        ) {
+            const body =
+                init.rawBody ??
+                (init.body === undefined
+                    ? undefined
+                    : JSON.stringify(init.body));
+            return adapter.fetch(
+                new Request(`http://localhost${path}`, {
+                    method: 'POST',
+                    body,
+                    headers: {
+                        ...(body === undefined
+                            ? {}
+                            : { 'content-type': 'application/json' }),
+                        ...init.headers,
+                    },
+                    signal: init.signal,
+                }),
+            );
+        },
+        async connect(): Promise<string> {
+            const res = await adapter.fetch(
+                new Request(`http://localhost${adapter.paths.connect}`, {
+                    method: 'POST',
+                }),
+            );
+            expect(res.status).toBe(200);
+            const body = (await res.json()) as { connectionId: string };
+            expect(res.headers.get('arri-connection-id')).toBe(
+                body.connectionId,
+            );
+            return body.connectionId;
+        },
+        sendMessage(connectionId: string, msg: ClientMessage, seq?: number) {
+            return adapter.fetch(
+                new Request(`http://localhost${adapter.paths.messages}`, {
+                    method: 'POST',
+                    body: encodeMessage(msg) as Uint8Array<ArrayBuffer>,
+                    headers: {
+                        'arri-connection-id': connectionId,
+                        ...(seq === undefined
+                            ? {}
+                            : { 'arri-seq': String(seq) }),
+                    },
+                }),
+            );
+        },
+    };
+}
+
+function streamStart(reqId: string): ClientMessage {
+    return {
+        type: 'STREAM_START',
+        reqId,
+        contentType: 'application/json',
+        headers: new ArriHeaders(),
+    };
+}
+
+function streamData(reqId: string, n: number): ClientMessage {
+    return {
+        type: 'STREAM_DATA',
+        reqId,
+        body: textEncoder.encode(JSON.stringify({ n })),
+    };
+}
+
+function streamEnd(reqId: string): ClientMessage {
+    return { type: 'STREAM_END', reqId };
+}
+
+interface SseEvent {
+    event?: string;
+    id?: string;
+    data: string;
+}
+
+/**
+ * Reads SSE events as they arrive
+ */
+class SseReader {
+    private readonly reader: ReadableStreamDefaultReader<Uint8Array>;
+    private buffer = '';
+    private readonly queue: SseEvent[] = [];
+    isDone = false;
+
+    constructor(response: Response) {
+        expect(response.status).toBe(200);
+        expect(response.headers.get('content-type')).toBe('text/event-stream');
+        this.reader = response.body!.getReader();
+    }
+
+    async next(): Promise<SseEvent | undefined> {
+        while (this.queue.length === 0) {
+            if (this.isDone) return undefined;
+            const { done, value } = await this.reader.read();
+            if (done) {
+                this.isDone = true;
+                continue;
+            }
+            this.buffer += textDecoder.decode(value, { stream: true });
+            let boundary = this.buffer.indexOf('\n\n');
+            while (boundary !== -1) {
+                this.queue.push(parseSseBlock(this.buffer.slice(0, boundary)));
+                this.buffer = this.buffer.slice(boundary + 2);
+                boundary = this.buffer.indexOf('\n\n');
+            }
+        }
+        return this.queue.shift();
+    }
+
+    async all(): Promise<SseEvent[]> {
+        const events: SseEvent[] = [];
+        let event = await this.next();
+        while (event) {
+            events.push(event);
+            event = await this.next();
+        }
+        return events;
+    }
+
+    cancel() {
+        return this.reader.cancel();
+    }
+}
+
+function parseSseBlock(block: string): SseEvent {
+    const event: SseEvent = { data: '' };
+    const data: string[] = [];
+    for (const line of block.split('\n')) {
+        const colon = line.indexOf(':');
+        const field = line.slice(0, colon);
+        const value = line.slice(colon + 1).replace(/^ /, '');
+        if (field === 'data') data.push(value);
+        if (field === 'event') event.event = value;
+        if (field === 'id') event.id = value;
+    }
+    event.data = data.join('\n');
+    return event;
+}
+
+describe('routing', () => {
+    test('rpc names map to kebab case paths', async () => {
+        const { post, adapter } = setup();
+        const res = await post('/users/get-user', { body: { id: '1' } });
+        expect(res.status).toBe(200);
+        expect(res.headers.get('content-type')).toBe('application/json');
+        expect(await res.json()).toEqual({ id: '1', name: 'John' });
+        expect(adapter.getRoutes().get('/users/get-user')).toBe(
+            'users.getUser',
+        );
+    });
+
+    test('a trailing slash is ignored', async () => {
+        const { post } = setup();
+        const res = await post('/users/get-user/', { body: { id: '1' } });
+        expect(res.status).toBe(200);
+    });
+
+    test('prefix', async () => {
+        const { post } = setup({ prefix: 'rpc/' });
+        expect(
+            (await post('/rpc/users/get-user', { body: { id: '1' } })).status,
+        ).toBe(200);
+        expect(
+            (await post('/users/get-user', { body: { id: '1' } })).status,
+        ).toBe(404);
+    });
+
+    test('custom paths', async () => {
+        const { post } = setup({
+            getRpcPath: (name) => `/${name}`,
+        });
+        const res = await post('/users.getUser', { body: { id: '1' } });
+        expect(res.status).toBe(200);
+    });
+
+    test('unknown paths are 404 from fetch() and undefined from handleRequest()', async () => {
+        const { post, adapter } = setup();
+        expect((await post('/nope')).status).toBe(404);
+        expect(
+            await adapter.handleRequest(
+                new Request('http://localhost/nope', { method: 'POST' }),
+            ),
+        ).toBeUndefined();
+    });
+
+    test('other methods are 405 from fetch() and undefined from handleRequest()', async () => {
+        const { adapter } = setup();
+        const request = () =>
+            new Request('http://localhost/users/get-user', { method: 'GET' });
+        const res = await adapter.fetch(request());
+        expect(res.status).toBe(405);
+        expect(res.headers.get('allow')).toBe('POST');
+        expect(await adapter.handleRequest(request())).toBeUndefined();
+    });
+
+    test('paths that collide fail at start', async () => {
+        const { app } = setup();
+        app.rpc(
+            'users.get_user',
+            defineRpc({ input: undefined, output: undefined, handler() {} }),
+        );
+        await expect(app.start()).rejects.toThrow(
+            'rpcs "users.getUser" and "users.get_user" both map to the HTTP path "/users/get-user"',
+        );
+    });
+
+    test('procedures registered later are routed', async () => {
+        const { app, post } = setup();
+        expect(
+            (await post('/users/get-user', { body: { id: '1' } })).status,
+        ).toBe(200);
+        app.rpc(
+            'late',
+            defineRpc({
+                input: undefined,
+                output: a.object({ ok: a.boolean() }),
+                handler: () => ({ ok: true }),
+            }),
+        );
+        const res = await post('/late');
+        expect(await res.json()).toEqual({ ok: true });
+    });
+
+    test('procedures restricted to other transports are not routed', async () => {
+        const { app, post } = setup();
+        app.rpc(
+            'wsOnly',
+            defineRpc({
+                transport: ['ws'],
+                input: undefined,
+                output: undefined,
+                handler() {},
+            }),
+        );
+        expect((await post('/ws-only')).status).toBe(404);
+    });
+});
+
+describe('unary calls', () => {
+    test('errors use the mapped status and an error body', async () => {
+        const { post } = setup();
+        const res = await post('/users/get-user', { body: { id: 'missing' } });
+        expect(res.status).toBe(404);
+        expect(res.headers.get('content-type')).toBe('application/json');
+        expect(await res.json()).toMatchObject({
+            code: 'NOT_FOUND',
+            message: 'user not found',
+        });
+    });
+
+    test('invalid input is 400', async () => {
+        const { post } = setup();
+        const res = await post('/users/get-user', { body: { id: 1 } });
+        expect(res.status).toBe(400);
+        expect(await res.json()).toMatchObject({ code: 'INVALID_INPUT' });
+    });
+
+    test('content type parameters are accepted', async () => {
+        const { post } = setup();
+        const res = await post('/users/get-user', {
+            body: { id: '1' },
+            headers: { 'content-type': 'application/json; charset=utf-8' },
+        });
+        expect(res.status).toBe(200);
+    });
+
+    test('text/plain is treated as JSON', async () => {
+        const { post } = setup();
+        const res = await post('/users/get-user', {
+            body: { id: '1' },
+            headers: { 'content-type': 'text/plain;charset=UTF-8' },
+        });
+        expect(res.status).toBe(200);
+        expect(res.headers.get('content-type')).toBe('application/json');
+        expect(await res.json()).toEqual({ id: '1', name: 'John' });
+    });
+
+    test('unsupported content types are 415', async () => {
+        const { post } = setup();
+        const res = await post('/users/get-user', {
+            rawBody: 'id=1',
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        });
+        expect(res.status).toBe(415);
+        expect(await res.json()).toMatchObject({
+            code: 'UNSUPPORTED_CONTENT_TYPE',
+        });
+    });
+
+    test('compressed bodies are 415', async () => {
+        const { post } = setup();
+        const res = await post('/users/get-user', {
+            body: { id: '1' },
+            headers: { 'content-encoding': 'gzip' },
+        });
+        expect(res.status).toBe(415);
+    });
+
+    test('an Accept the server cannot produce is 406', async () => {
+        const { post } = setup();
+        const res = await post('/users/get-user', {
+            body: { id: '1' },
+            headers: { accept: 'application/xml' },
+        });
+        expect(res.status).toBe(406);
+    });
+
+    test('bodies over maxBodyBytes are 413', async () => {
+        const { post } = setup({ maxBodyBytes: 16 });
+        const res = await post('/users/get-user', {
+            body: { id: 'x'.repeat(100) },
+        });
+        expect(res.status).toBe(413);
+        expect(await res.json()).toMatchObject({ code: 'MESSAGE_TOO_LARGE' });
+    });
+
+    test('headers', async () => {
+        const { post } = setup();
+        const res = await post('/call-info', {
+            headers: {
+                authorization: 'Bearer abc',
+                'x-custom': 'hello',
+                'client-version': '1.2.3',
+                'req-id': 'abc-123',
+            },
+        });
+        expect(await res.json()).toEqual({
+            reqId: 'abc-123',
+            connectionId: expect.any(String),
+            clientVersion: '1.2.3',
+            responseContentType: 'application/json',
+            authorization: 'Bearer abc',
+            custom: 'hello',
+            // protected HTTP headers are not passed through
+            host: null,
+        });
+    });
+
+    test('calls without a req-id are assigned one', async () => {
+        const { post } = setup();
+        const res = await post('/call-info');
+        expect(await res.json()).toMatchObject({ reqId: '0' });
+    });
+
+    test('an invalid req-id is 400', async () => {
+        const { post } = setup();
+        const res = await post('/call-info', { headers: { 'req-id': 'a b' } });
+        expect(res.status).toBe(400);
+        expect(await res.json()).toMatchObject({ code: 'PROTOCOL_ERROR' });
+    });
+
+    test('header values Arri cannot represent are 400', async () => {
+        const { post } = setup();
+        const res = await post('/call-info', {
+            headers: { 'x-custom': 'caf\u00e9' },
+        });
+        expect(res.status).toBe(400);
+    });
+
+    test('each request is its own connection, closed when the call ends', async () => {
+        const { app, post } = setup();
+        const closed: string[] = [];
+        app.onConnectionClose((event) => closed.push(event.connectionId));
+        const first = (await (await post('/call-info')).json()) as {
+            connectionId: string;
+        };
+        const second = (await (await post('/call-info')).json()) as {
+            connectionId: string;
+        };
+        expect(first.connectionId).not.toBe(second.connectionId);
+        expect(closed).toEqual([first.connectionId, second.connectionId]);
+        expect(app.connectionCount).toBe(0);
+    });
+
+    test('aborting the request aborts the handler', async () => {
+        const { app, post, state } = setup();
+        const controller = new AbortController();
+        const res = post('/wait-for-abort', { signal: controller.signal });
+        await waitFor(() => app.connectionCount === 1);
+        controller.abort();
+        expect((await res).status).toBe(499);
+        await waitFor(() => state.aborted.length === 1);
+        expect(app.connectionCount).toBe(0);
+    });
+});
+
+describe('output streams', () => {
+    test('are sent as SSE', async () => {
+        const { post } = setup();
+        const res = await post('/count-to', {
+            body: { max: 3 },
+            headers: { accept: 'text/event-stream' },
+        });
+        expect(res.headers.get('cache-control')).toBe('no-cache');
+        expect(await new SseReader(res).all()).toEqual([
+            { data: '{"n":1}' },
+            { data: '{"n":2}' },
+            { data: '{"n":3}' },
+            { event: 'STREAM_END', data: '' },
+        ]);
+    });
+
+    test('text/event-stream does not take part in codec negotiation', async () => {
+        const { post } = setup();
+        const res = await post('/count-to', {
+            body: { max: 1 },
+            headers: { accept: 'text/event-stream, application/json' },
+        });
+        expect((await new SseReader(res).all())[0]).toEqual({
+            data: '{"n":1}',
+        });
+    });
+
+    test('an empty stream still opens before it ends', async () => {
+        const { post } = setup();
+        const res = await post('/count-to', { body: { max: 0 } });
+        expect(await new SseReader(res).all()).toEqual([
+            { event: 'STREAM_END', data: '' },
+        ]);
+    });
+
+    test('an error before the first item is a plain error response', async () => {
+        const { post } = setup();
+        const res = await post('/fail-before-stream', {
+            headers: { accept: 'text/event-stream' },
+        });
+        expect(res.status).toBe(403);
+        expect(res.headers.get('content-type')).toBe('application/json');
+        expect(await res.json()).toMatchObject({
+            code: 'PERMISSION_DENIED',
+            message: 'no access to this channel',
+        });
+    });
+
+    test('an error after the stream starts is an ERROR event', async () => {
+        const { post } = setup();
+        const res = await post('/fail-mid-stream');
+        const events = await new SseReader(res).all();
+        expect(events).toHaveLength(2);
+        expect(events[0]).toEqual({ data: '{"n":1}' });
+        expect(events[1]!.event).toBe('ERROR');
+        expect(JSON.parse(events[1]!.data)).toMatchObject({
+            code: 'INTERNAL',
+            message: 'broke mid-stream',
+        });
+    });
+
+    test('closing the stream stops the handler and closes the connection', async () => {
+        const { app, post, state } = setup();
+        const reader = new SseReader(await post('/tick'));
+        expect(await reader.next()).toEqual({ data: '{"n":0}' });
+        await reader.cancel();
+        await waitFor(() => state.streamFinished.length === 1);
+        expect(app.connectionCount).toBe(0);
+    });
+
+    test('stopping the app ends open streams with UNAVAILABLE', async () => {
+        const { app, post } = setup();
+        await app.start();
+        const reader = new SseReader(await post('/tick'));
+        await reader.next();
+        await app.stop({ timeoutMs: 20 });
+        const events = await reader.all();
+        const last = events[events.length - 1]!;
+        expect(last.event).toBe('ERROR');
+        expect(JSON.parse(last.data)).toMatchObject({ code: 'UNAVAILABLE' });
+    });
+});
+
+describe('lifecycle', () => {
+    test('calls after stop are 503', async () => {
+        const { app, post } = setup();
+        await app.start();
+        await app.stop();
+        const res = await post('/users/get-user', { body: { id: '1' } });
+        expect(res.status).toBe(503);
+        expect(await res.json()).toMatchObject({ code: 'UNAVAILABLE' });
+        expect(app.connectionCount).toBe(0);
+    });
+
+    test('opening a logical connection after stop is 503', async () => {
+        const { app, adapter } = setup();
+        await app.start();
+        await app.stop();
+        const res = await adapter.fetch(
+            new Request(`http://localhost${adapter.paths.connect}`, {
+                method: 'POST',
+            }),
+        );
+        expect(res.status).toBe(503);
+        expect(adapter.logicalConnectionCount).toBe(0);
+    });
+});
+
+describe('onConnectionOpen', () => {
+    test('runs once per request with the request', async () => {
+        const opened: { id: string; type: string; auth: string | null }[] = [];
+        const { post } = setup({
+            onConnectionOpen({ connection, request, type }) {
+                opened.push({
+                    id: connection.id,
+                    type,
+                    auth: request.headers.get('authorization'),
+                });
+            },
+        });
+        const res = await post('/call-info', {
+            headers: { authorization: 'Bearer abc' },
+        });
+        const body = (await res.json()) as { connectionId: string };
+        expect(opened).toEqual([
+            { id: body.connectionId, type: 'request', auth: 'Bearer abc' },
+        ]);
+    });
+
+    test('an ArriError rejects the request with that error', async () => {
+        const { post, state, app } = setup({
+            onConnectionOpen() {
+                throw defineError('UNAUTHENTICATED', {
+                    message: 'missing token',
+                });
+            },
+        });
+        const res = await post('/users/get-user', { body: { id: '1' } });
+        expect(res.status).toBe(401);
+        expect(await res.json()).toMatchObject({
+            code: 'UNAUTHENTICATED',
+            message: 'missing token',
+        });
+        expect(state.calls).toHaveLength(0);
+        expect(app.connectionCount).toBe(0);
+    });
+
+    test('any other error is INTERNAL and its message is not sent', async () => {
+        const { post } = setup({
+            onConnectionOpen() {
+                throw new Error('database password is hunter2');
+            },
+        });
+        const res = await post('/users/get-user', { body: { id: '1' } });
+        expect(res.status).toBe(500);
+        expect(await res.json()).toMatchObject({
+            code: 'INTERNAL',
+            message: 'connection setup failed',
+        });
+    });
+
+    test('runs once for a logical connection', async () => {
+        const types: string[] = [];
+        const { connect, post } = setup({
+            onConnectionOpen({ type }) {
+                types.push(type);
+            },
+        });
+        const id = await connect();
+        await post('/call-info', {
+            headers: { 'arri-connection-id': id, 'req-id': '1' },
+        });
+        await post('/call-info', {
+            headers: { 'arri-connection-id': id, 'req-id': '2' },
+        });
+        expect(types).toEqual(['logical']);
+    });
+});
+
+describe('split calls', () => {
+    test('input streams need a logical connection', async () => {
+        const { post } = setup();
+        const res = await post('/sum', { headers: { 'req-id': '1' } });
+        expect(res.status).toBe(400);
+        expect(await res.json()).toMatchObject({
+            code: 'PROTOCOL_ERROR',
+            message: expect.stringContaining('/__arri/connect'),
+        });
+    });
+
+    test('input stream', async () => {
+        const { connect, post, sendMessage, state } = setup();
+        const id = await connect();
+        const output = post('/sum', {
+            headers: { 'arri-connection-id': id, 'req-id': '1' },
+        });
+        const inputs = [
+            streamStart('1'),
+            streamData('1', 1),
+            streamData('1', 2),
+            streamData('1', 3),
+            streamEnd('1'),
+        ];
+        for (const [seq, msg] of inputs.entries()) {
+            const res = await sendMessage(id, msg, seq);
+            expect(res.status).toBe(204);
+        }
+        const res = await output;
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ n: 6 });
+        expect(state.calls[0]!.connectionId).toBe(id);
+    });
+
+    test('input can arrive out of order and before the call starts', async () => {
+        const { connect, post, sendMessage } = setup();
+        const id = await connect();
+        const inputs = [
+            streamStart('1'),
+            streamData('1', 1),
+            streamData('1', 2),
+            streamData('1', 3),
+            streamEnd('1'),
+        ];
+        const sent = [4, 2, 0, 3, 1].map((seq) =>
+            sendMessage(id, inputs[seq]!, seq),
+        );
+        await sleep(5);
+        const output = post('/sum', {
+            headers: { 'arri-connection-id': id, 'req-id': '1' },
+        });
+        expect((await Promise.all(sent)).map((r) => r.status)).toEqual([
+            204, 204, 204, 204, 204,
+        ]);
+        expect(await (await output).json()).toEqual({ n: 6 });
+    });
+
+    test('bidirectional stream', async () => {
+        const { connect, post, sendMessage } = setup();
+        const id = await connect();
+        // headers arrive with the first item, so don't wait for the response before sending input
+        const output = post('/echo', {
+            headers: { 'arri-connection-id': id, 'req-id': '7' },
+        });
+        await sendMessage(id, streamStart('7'), 0);
+        await sendMessage(id, streamData('7', 1), 1);
+        const reader = new SseReader(await output);
+        expect(await reader.next()).toEqual({ data: '{"n":10}' });
+        await sendMessage(id, streamData('7', 2), 2);
+        expect(await reader.next()).toEqual({ data: '{"n":20}' });
+        await sendMessage(id, streamEnd('7'), 3);
+        expect(await reader.all()).toEqual([{ event: 'STREAM_END', data: '' }]);
+    });
+
+    test('calls on a logical connection run concurrently', async () => {
+        const { connect, post, sendMessage } = setup();
+        const id = await connect();
+        const first = post('/sum', {
+            headers: { 'arri-connection-id': id, 'req-id': 'a' },
+        });
+        const second = post('/sum', {
+            headers: { 'arri-connection-id': id, 'req-id': 'b' },
+        });
+        await sendMessage(id, streamStart('b'), 0);
+        await sendMessage(id, streamStart('a'), 0);
+        await sendMessage(id, streamData('b', 5), 1);
+        await sendMessage(id, streamData('a', 1), 1);
+        await sendMessage(id, streamEnd('a'), 2);
+        expect(await (await first).json()).toEqual({ n: 1 });
+        await sendMessage(id, streamEnd('b'), 2);
+        expect(await (await second).json()).toEqual({ n: 5 });
+    });
+
+    test('unary calls can use a logical connection', async () => {
+        const { connect, post } = setup();
+        const id = await connect();
+        const res = await post('/call-info', {
+            headers: { 'arri-connection-id': id, 'req-id': '1' },
+        });
+        expect(await res.json()).toMatchObject({
+            connectionId: id,
+            reqId: '1',
+        });
+    });
+
+    test('calls on a logical connection need a req-id', async () => {
+        const { connect, post } = setup();
+        const id = await connect();
+        const res = await post('/call-info', {
+            headers: { 'arri-connection-id': id },
+        });
+        expect(res.status).toBe(400);
+    });
+
+    test('a req-id that is in use is rejected without affecting its call', async () => {
+        const { connect, post, sendMessage } = setup();
+        const id = await connect();
+        const first = post('/sum', {
+            headers: { 'arri-connection-id': id, 'req-id': '1' },
+        });
+        await sleep(5);
+        const duplicate = await post('/sum', {
+            headers: { 'arri-connection-id': id, 'req-id': '1' },
+        });
+        expect(duplicate.status).toBe(400);
+        await sendMessage(id, streamStart('1'), 0);
+        await sendMessage(id, streamData('1', 4), 1);
+        await sendMessage(id, streamEnd('1'), 2);
+        expect(await (await first).json()).toEqual({ n: 4 });
+    });
+
+    test('req-ids are not reused on a logical connection', async () => {
+        const { connect, post } = setup();
+        const id = await connect();
+        const headers = { 'arri-connection-id': id, 'req-id': '1' };
+        expect((await post('/call-info', { headers })).status).toBe(200);
+        const reused = await post('/call-info', { headers });
+        expect(reused.status).toBe(400);
+        expect(await reused.json()).toMatchObject({ code: 'PROTOCOL_ERROR' });
+    });
+
+    test('a sequence number that was already received is 409', async () => {
+        const { connect, post, sendMessage } = setup();
+        const id = await connect();
+        void post('/sum', {
+            headers: { 'arri-connection-id': id, 'req-id': '1' },
+        });
+        expect((await sendMessage(id, streamStart('1'), 0)).status).toBe(204);
+        const res = await sendMessage(id, streamData('1', 1), 0);
+        expect(res.status).toBe(409);
+        expect(await res.json()).toMatchObject({ code: 'CONFLICT' });
+    });
+
+    test('input without a sequence number is 400', async () => {
+        const { connect, sendMessage } = setup();
+        const id = await connect();
+        const res = await sendMessage(id, streamStart('1'));
+        expect(res.status).toBe(400);
+        expect(await res.json()).toMatchObject({
+            message: expect.stringContaining('arri-seq'),
+        });
+    });
+
+    test('invocations cannot be sent as input', async () => {
+        const { connect, sendMessage } = setup();
+        const id = await connect();
+        const res = await sendMessage(id, {
+            type: 'INVOCATION',
+            rpcName: 'sum',
+            reqId: '1',
+            headers: new ArriHeaders(),
+        });
+        expect(res.status).toBe(400);
+    });
+
+    test('an unknown connection id is 404', async () => {
+        const { post, sendMessage } = setup();
+        const res = await post('/sum', {
+            headers: { 'arri-connection-id': 'nope', 'req-id': '1' },
+        });
+        expect(res.status).toBe(404);
+        expect(await res.json()).toMatchObject({
+            code: 'NOT_FOUND',
+            type: 'UNKNOWN_CONNECTION',
+        });
+        expect((await sendMessage('nope', streamStart('1'), 0)).status).toBe(
+            404,
+        );
+    });
+
+    test('a message that cannot be parsed fails the call', async () => {
+        const { connect, post, adapter } = setup();
+        const id = await connect();
+        const output = post('/sum', {
+            headers: { 'arri-connection-id': id, 'req-id': '1' },
+        });
+        await sleep(5);
+        const res = await adapter.fetch(
+            new Request(`http://localhost${adapter.paths.messages}`, {
+                method: 'POST',
+                body: 'ARRIRPC/0 STREAM_DATA\nreq-id: 1\nbad header\n\n',
+                headers: { 'arri-connection-id': id, 'arri-seq': '0' },
+            }),
+        );
+        expect(res.status).toBe(400);
+        const failed = await output;
+        expect(failed.status).toBe(400);
+        expect(await failed.json()).toMatchObject({ code: 'PROTOCOL_ERROR' });
+    });
+
+    test('invalid input fails the call', async () => {
+        const { connect, post, sendMessage } = setup();
+        const id = await connect();
+        const output = post('/sum', {
+            headers: { 'arri-connection-id': id, 'req-id': '1' },
+        });
+        await sendMessage(id, streamStart('1'), 0);
+        await sendMessage(
+            id,
+            {
+                type: 'STREAM_DATA',
+                reqId: '1',
+                body: textEncoder.encode('{"n":"one"}'),
+            },
+            1,
+        );
+        const res = await output;
+        expect(res.status).toBe(400);
+        expect(await res.json()).toMatchObject({ code: 'INVALID_INPUT' });
+    });
+
+    test('CANCEL ends the call and its output request', async () => {
+        const { connect, post, sendMessage, adapter } = setup();
+        const id = await connect();
+        const output = post('/echo', {
+            headers: { 'arri-connection-id': id, 'req-id': '1' },
+        });
+        await sendMessage(id, streamStart('1'), 0);
+        await sendMessage(id, streamData('1', 1), 1);
+        const reader = new SseReader(await output);
+        await reader.next();
+        const res = await sendMessage(id, { type: 'CANCEL', reqId: '1' });
+        expect(res.status).toBe(204);
+        expect(await reader.all()).toEqual([]);
+        // the connection stays open for other calls
+        expect(adapter.logicalConnectionCount).toBe(1);
+        // input that was still in flight is rejected immediately
+        const late = await sendMessage(id, streamData('1', 2), 2);
+        expect(late.status).toBe(404);
+        expect(await late.json()).toMatchObject({
+            message: 'the call with req-id "1" has ended',
+        });
+    });
+
+    test('aborting the output request cancels only that call', async () => {
+        const { connect, post, sendMessage, app } = setup();
+        const id = await connect();
+        const controller = new AbortController();
+        const aborted = post('/sum', {
+            headers: { 'arri-connection-id': id, 'req-id': '1' },
+            signal: controller.signal,
+        });
+        const other = post('/sum', {
+            headers: { 'arri-connection-id': id, 'req-id': '2' },
+        });
+        await sleep(5);
+        controller.abort();
+        expect((await aborted).status).toBe(499);
+        await sendMessage(id, streamStart('2'), 0);
+        await sendMessage(id, streamEnd('2'), 1);
+        expect(await (await other).json()).toEqual({ n: 0 });
+        expect(app.connectionCount).toBe(1);
+    });
+
+    test('input for a call that never starts is rejected after pendingInputTimeoutMs', async () => {
+        const { connect, sendMessage } = setup({ pendingInputTimeoutMs: 20 });
+        const id = await connect();
+        const res = await sendMessage(id, streamStart('1'), 0);
+        expect(res.status).toBe(404);
+        expect(await res.json()).toMatchObject({ code: 'NOT_FOUND' });
+    });
+
+    test('input waiting on a call that ends is rejected', async () => {
+        const { connect, post, sendMessage } = setup();
+        const id = await connect();
+        const output = post('/sum', {
+            headers: { 'arri-connection-id': id, 'req-id': '1' },
+        });
+        // seq 1 waits for seq 0, which is invalid and ends the call
+        const waiting = sendMessage(id, streamData('1', 1), 1);
+        await sendMessage(id, streamData('1', 1), 0);
+        expect((await output).status).toBe(400);
+        expect((await waiting).status).toBe(404);
+    });
+
+    test('maxBufferedInputMessages', async () => {
+        const { connect, sendMessage } = setup({
+            maxBufferedInputMessages: 2,
+        });
+        const id = await connect();
+        void sendMessage(id, streamData('1', 1), 1);
+        void sendMessage(id, streamData('1', 2), 2);
+        await sleep(5);
+        const res = await sendMessage(id, streamData('1', 3), 3);
+        expect(res.status).toBe(429);
+        expect(await res.json()).toMatchObject({ code: 'RATE_LIMITED' });
+    });
+
+    test('idle logical connections are closed', async () => {
+        const { connect, adapter, app } = setup({
+            connectionIdleTimeoutMs: 20,
+        });
+        const closed: (string | undefined)[] = [];
+        app.onConnectionClose((event) => closed.push(event.reason));
+        await connect();
+        expect(adapter.logicalConnectionCount).toBe(1);
+        await waitFor(() => adapter.logicalConnectionCount === 0);
+        expect(closed).toEqual(['idle timeout']);
+    });
+
+    test('a connection with a call in progress is not idle', async () => {
+        const { connect, post, sendMessage, adapter } = setup({
+            connectionIdleTimeoutMs: 20,
+        });
+        const id = await connect();
+        const output = post('/sum', {
+            headers: { 'arri-connection-id': id, 'req-id': '1' },
+        });
+        await sleep(60);
+        expect(adapter.logicalConnectionCount).toBe(1);
+        await sendMessage(id, streamStart('1'), 0);
+        await sendMessage(id, streamEnd('1'), 1);
+        expect((await output).status).toBe(200);
+        await waitFor(() => adapter.logicalConnectionCount === 0);
+    });
+
+    test('disconnect closes the connection and ends its calls', async () => {
+        const { connect, post, adapter, app } = setup();
+        const id = await connect();
+        const output = post('/sum', {
+            headers: { 'arri-connection-id': id, 'req-id': '1' },
+        });
+        await sleep(5);
+        const res = await adapter.fetch(
+            new Request(`http://localhost${adapter.paths.disconnect}`, {
+                method: 'POST',
+                headers: { 'arri-connection-id': id },
+            }),
+        );
+        expect(res.status).toBe(204);
+        expect((await output).status).toBe(503);
+        expect(adapter.logicalConnectionCount).toBe(0);
+        expect(app.connectionCount).toBe(0);
+    });
+
+    test('stopping the app closes logical connections', async () => {
+        const { connect, adapter, app } = setup();
+        await app.start();
+        await connect();
+        await app.stop();
+        expect(adapter.logicalConnectionCount).toBe(0);
+        expect(app.connectionCount).toBe(0);
+    });
+});
+
+/**
+ * Bridges Node's HTTP server to `adapter.fetch`, the way srvx and similar libraries do.
+ */
+function toNodeHandler(fetch: (request: Request) => Promise<Response>) {
+    return async (req: IncomingMessage, res: ServerResponse) => {
+        const controller = new AbortController();
+        res.on('close', () => {
+            if (!res.writableFinished) controller.abort();
+        });
+        const headers = new Headers();
+        for (const [key, value] of Object.entries(req.headers)) {
+            if (value === undefined) continue;
+            headers.set(key, Array.isArray(value) ? value.join(', ') : value);
+        }
+        const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
+        const request = new Request(`http://${req.headers.host}${req.url}`, {
+            method: req.method,
+            headers,
+            body: hasBody
+                ? (Readable.toWeb(req) as unknown as ReadableStream)
+                : undefined,
+            signal: controller.signal,
+            // required by Node for streaming request bodies
+            duplex: 'half',
+        } as RequestInit);
+        const response = await fetch(request);
+        res.writeHead(response.status, Object.fromEntries(response.headers));
+        res.flushHeaders();
+        if (!response.body) return res.end();
+        const reader = response.body.getReader();
+        res.on('close', () => void reader.cancel().catch(() => {}));
+        try {
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                res.write(value);
+            }
+        } catch {
+            // the client went away
+        }
+        res.end();
+    };
+}
+
+describe('over a real server', () => {
+    async function serve(options?: HttpAdapterOptions) {
+        const ctx = setup(options);
+        const server = createServer(
+            toNodeHandler((request) => ctx.adapter.fetch(request)),
+        );
+        await new Promise<void>((res) => server.listen(0, '127.0.0.1', res));
+        const { port } = server.address() as AddressInfo;
+        const stopApp = cleanup!;
+        cleanup = async () => {
+            await stopApp();
+            server.closeAllConnections();
+            await new Promise((res) => server.close(res));
+        };
+        return { ...ctx, url: `http://127.0.0.1:${port}` };
+    }
+
+    test('unary', async () => {
+        const { url } = await serve();
+        const res = await fetch(`${url}/users/get-user`, {
+            method: 'POST',
+            // no content-type: fetch sends text/plain
+            body: JSON.stringify({ id: '5' }),
+        });
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ id: '5', name: 'John' });
+    });
+
+    test('SSE', async () => {
+        const { url } = await serve();
+        const res = await fetch(`${url}/count-to`, {
+            method: 'POST',
+            body: JSON.stringify({ max: 2 }),
+            headers: {
+                'content-type': 'application/json',
+                accept: 'text/event-stream',
+            },
+        });
+        expect(await new SseReader(res).all()).toEqual([
+            { data: '{"n":1}' },
+            { data: '{"n":2}' },
+            { event: 'STREAM_END', data: '' },
+        ]);
+    });
+
+    test('the client going away stops an output stream', async () => {
+        const { url, state, app } = await serve();
+        const controller = new AbortController();
+        const res = await fetch(`${url}/tick`, {
+            method: 'POST',
+            signal: controller.signal,
+        });
+        const reader = new SseReader(res);
+        await reader.next();
+        controller.abort();
+        await waitFor(() => state.streamFinished.length === 1);
+        await waitFor(() => app.connectionCount === 0);
+    });
+
+    test('split call', async () => {
+        const { url } = await serve();
+        const connected = await fetch(`${url}/__arri/connect`, {
+            method: 'POST',
+        });
+        const { connectionId } = (await connected.json()) as {
+            connectionId: string;
+        };
+        const output = fetch(`${url}/sum`, {
+            method: 'POST',
+            headers: { 'arri-connection-id': connectionId, 'req-id': '1' },
+        });
+        const inputs = [
+            streamStart('1'),
+            streamData('1', 20),
+            streamData('1', 22),
+            streamEnd('1'),
+        ];
+        const sent = await Promise.all(
+            inputs.map((msg, seq) =>
+                fetch(`${url}/__arri/messages`, {
+                    method: 'POST',
+                    body: encodeMessage(msg) as Uint8Array<ArrayBuffer>,
+                    headers: {
+                        'arri-connection-id': connectionId,
+                        'arri-seq': String(seq),
+                    },
+                }),
+            ),
+        );
+        expect(sent.map((r) => r.status)).toEqual([204, 204, 204, 204]);
+        expect(await (await output).json()).toEqual({ n: 42 });
+    });
+});

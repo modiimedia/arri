@@ -153,6 +153,7 @@ export class ArriApp {
         adapter.attach({
             openConnection: (sink) => this.openConnection(adapter.name, sink),
             getRpc: (name) => this.procedures.get(name)?.rpc,
+            getRpcs: () => this.getRpcs(),
         });
     }
 

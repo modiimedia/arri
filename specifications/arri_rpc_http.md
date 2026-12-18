@@ -30,8 +30,10 @@ Design goal: **every kind of call that HTTP can naturally express uses plain HTT
 
 ## Connections
 
-- Each HTTP request is its own connection, unless it is part of a [split call](#split-calls).
-- Split calls take place on a logical connection identified by an [`arri-connection-id`](#binding-headers) issued by the server.
+Arri connections do not correspond to HTTP connections. Proxies and clients pool and multiplex HTTP connections freely, so the binding never relies on them.
+
+- Each HTTP request is its own Arri connection, which closes when the call ends, unless the request carries an `arri-connection-id`.
+- A logical connection spans many HTTP requests and is identified by an [`arri-connection-id`](#binding-headers) that the server issues. [Split calls](#split-calls) require one. Any other call may also use one, so that every call from a client shares a connection id.
 
 ## Routing
 
@@ -60,7 +62,7 @@ Each HTTP request carries a single call, so request IDs are optional on the wire
 
 - If the request includes a `req-id` header, the server uses it as the call's request ID. Otherwise the server assigns one.
 - Responses never include a `req-id` header.
-- [Split calls](#split-calls) are the exception. Every request of a split call must include `req-id`.
+- Calls on a [logical connection](#connections) are the exception: they must include `req-id`, and a request ID must not be reused on the same logical connection. Input for a split call travels in separate requests that can arrive late, so the server must be able to tell input for a call that has ended from input for a new call with the same ID. Input requests carry the `req-id` inside their [Arri message](#input-requests) rather than as an HTTP header.
 
 ## Unary Calls
 
@@ -80,12 +82,15 @@ Content-Type: application/json
 ```
 
 - The request body is the `INVOCATION` body.
+- A request `Content-Type` of `text/plain` (with any parameters) is treated as `application/json`. `fetch()` sends `text/plain` for string bodies unless told otherwise, and browsers use it to avoid CORS preflight requests. `curl -d` sends `application/x-www-form-urlencoded`, so curl users should use `curl --json` or set the header.
 - An `OK` message becomes a `200` response. Its body becomes the response body and its custom headers become response headers.
 - An `ERROR` message becomes an [error response](#errors).
 
 ## Output Streams
 
-Output streams are sent as [Server-Sent Events](https://html.spec.whatwg.org/multipage/server-sent-events.html) (SSE) when the request includes `Accept: text/event-stream`.
+Output streams are sent as [Server-Sent Events](https://html.spec.whatwg.org/multipage/server-sent-events.html) (SSE). Clients should send `Accept: text/event-stream`, but servers send SSE whether or not it is present.
+
+`text/event-stream` selects the framing, not the encoding of each item, so servers remove it from `Accept` before negotiating the content type of stream items. Any other media types in `Accept` are negotiated as usual.
 
 ```http
 POST /users/watch-user HTTP/1.1
@@ -118,6 +123,7 @@ data: no more events
 | `ERROR`        | an event with `event: ERROR` and the error body as its `data` field. The response then ends.           |
 | `HEARTBEAT`    | an event with `event: HEARTBEAT`                                                                       |
 
+- Every event has a `data` line, even when it is empty, because `EventSource` does not dispatch events without one.
 - `STREAM_DATA` events have no `event` field so that they are dispatched as standard `message` events. This allows third parties to consume Arri streams with any SSE client, including the browser `EventSource` API.
 - An `ERROR` that occurs before `STREAM_START` becomes a regular [error response](#errors) instead of an SSE event.
 - Clients resume a stream by sending the `Last-Event-ID` header with the `id` of the last event they received.
@@ -129,36 +135,88 @@ HTTP/1.1 (and all browsers) cannot send a request body while simultaneously rece
 
 ### Split Calls
 
-A split call spreads a single call across multiple HTTP requests: one request receives the server's output, and one or more additional requests carry the client's input.
+A split call spreads a single call across multiple HTTP requests on a [logical connection](#connections): one request starts the call and receives its output, and separate input requests carry the client's input.
 
 ```txt
-1. C → S   POST /chat                    (opens the call and receives the output)
+1. C → S   POST /__arri/connect                    (open a logical connection)
+   S → C   200 OK
+           Content-Type: application/json
+           arri-connection-id: <id>
+
+           {"connectionId":"<id>"}
+
+2. C → S   POST /chat                              (start the call; receives the output)
+           arri-connection-id: <id>
            req-id: 1
            Accept: text/event-stream
 
-   S → C   200 OK
-           Content-Type: text/event-stream
-           arri-connection-id: <issued by the server>
-
-2. C → S   POST /chat                    (carries input, repeated as needed)
-           req-id: 1
+3. C → S   POST /__arri/messages                   (input, one message per request)
            arri-connection-id: <id>
-           body: one or more input stream messages
+           arri-seq: 0
 
-3. C → S   POST /chat                    (ends the client's input)
+           ARRIRPC/0 STREAM_START
            req-id: 1
-           arri-connection-id: <id>
-           body: STREAM_END
+           content-type: application/json
 
-4. S → C   OK or STREAM_END on the output request
+   S → C   204 No Content
+
+4. C → S   POST /__arri/messages                   (repeated for each item)
+           arri-connection-id: <id>
+           arri-seq: 1
+
+           ARRIRPC/0 STREAM_DATA
+           req-id: 1
+
+           {"text":"hello"}
+
+5. C → S   POST /__arri/messages                   (ends the client's input)
+           arri-connection-id: <id>
+           arri-seq: 2
+
+           ARRIRPC/0 STREAM_END
+           req-id: 1
+
+6. S → C   OK, or SSE ending in STREAM_END, on request 2
 ```
 
-- `req-id` is required for every request of a split call. The server identifies the call by the combination of `arri-connection-id` and `req-id`.
-- The server issues the connection id. Connection ids must be unguessable (at least 128 bits of randomness), since anyone who knows one can send input to its calls.
-- A client that already has a connection id sends it on the first request of new split calls to reuse the logical connection.
-- Every request of a split call must reach the same server instance. Deployments behind a load balancer need sticky sessions or a shared broker.
+Paths are relative to the server's base path. Request 2 is a normal call request (see [Unary Calls](#unary-calls) and [Output Streams](#output-streams)) with the two headers that put it on the logical connection.
 
-The exact shape of input requests is not yet decided (see [Open Questions](#open-questions)).
+The response to request 2 may not arrive until the call ends: an input stream's response is its `OK`, and an output stream's headers are sent with its first item. Clients must not wait for it before sending input.
+
+#### Opening a Logical Connection
+
+`POST /__arri/connect` with no body. The server responds `200` with the connection id in both the `arri-connection-id` header and a JSON body (`{"connectionId":"<id>"}`). The body lets browsers read the id without CORS exposing the header.
+
+- Connection ids must be unguessable, with at least 122 bits of randomness (a random v4 UUID has 122), since anyone who knows one can send input to its calls.
+- A server that is not accepting new calls responds `503`.
+- Servers may authenticate this request and associate the result with the connection.
+
+#### Input Requests
+
+`POST /__arri/messages` with an `arri-connection-id` header. The body is a single Arri message in the [standard message format](/specifications/arri_rpc.md): `STREAM_START`, `STREAM_DATA`, `STREAM_END`, or `CANCEL`. Its `req-id` identifies the call.
+
+So an input request has two sets of headers: the HTTP headers address the logical connection and order the input, and the Arri message carries its own protocol headers (e.g. `STREAM_START`'s `content-type`).
+
+- `STREAM_START`, `STREAM_DATA`, and `STREAM_END` must include an `arri-seq` header: `0` for the call's first input message, then `1`, `2`, and so on. Clients may send input requests concurrently. The server delivers them to the call in `arri-seq` order.
+- `CANCEL` needs no `arri-seq`. It takes effect immediately, ends the call's output request, and does not wait for missing input.
+- Input may arrive before the request that starts its call. Servers hold it for a limited time (10 seconds is recommended) and then reject it.
+- The response acknowledges delivery only. A `204` means the message was handed to the call. The call's result, including any error caused by this input (e.g. `INVALID_INPUT`), arrives on the call's output request.
+
+| Status | Error code          | Meaning                                                                                                          |
+| ------ | ------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| 204    |                     | delivered                                                                                                        |
+| 400    | `PROTOCOL_ERROR`    | the message could not be parsed (this also fails its call), `arri-seq` is missing, or it is an `INVOCATION`      |
+| 404    | `NOT_FOUND`         | the connection is unknown or expired (error `type` `UNKNOWN_CONNECTION`), or the call has ended or never started |
+| 409    | `CONFLICT`          | this `arri-seq` was already received for the call                                                                |
+| 413    | `MESSAGE_TOO_LARGE` | the message exceeds the server's limit                                                                           |
+| 429    | `RATE_LIMITED`      | too much input is waiting on earlier `arri-seq` values. Retry after sending the missing ones                     |
+
+#### Closing a Logical Connection
+
+- `POST /__arri/disconnect` with an `arri-connection-id` header closes the connection and ends its calls. The server responds `204` whether or not the connection exists. `POST` (rather than `DELETE`) lets browsers send it with `navigator.sendBeacon` when a page unloads.
+- Servers close a logical connection after it has had no call in progress and no requests for an idle timeout (60 seconds is recommended).
+- A call request or input request with an unknown or expired connection id gets a `404` with error `type` `UNKNOWN_CONNECTION`. The client should open a new connection.
+- Every request of a split call must reach the same server instance. Deployments behind a load balancer need sticky sessions or a shared broker.
 
 ### Streaming Request Bodies
 
@@ -166,7 +224,9 @@ Clients that can stream a request body while receiving the response (e.g. over H
 
 ## Cancellation
 
-A client cancels a call (`CANCEL`) by aborting the HTTP request that receives the call's output. When that request is closed the server terminates the call.
+A client cancels a call (`CANCEL`) by aborting the HTTP request that receives the call's output. When that request is closed the server terminates the call. Split calls can also be cancelled with a `CANCEL` [input request](#input-requests), which ends the output request as well.
+
+Servers respond to an output request that was cancelled before it got a response with status `499` and no body. Usually nobody reads it. `CANCELLED` is a client error code, so it is never sent as an error body.
 
 ## Errors
 
@@ -256,16 +316,16 @@ The following header names have special meaning in HTTP or in this binding. Clie
 
 ## Binding Headers
 
-| Header               | Description                                                      |
-| -------------------- | ---------------------------------------------------------------- |
-| `arri-connection-id` | Identifies a logical connection for [split calls](#split-calls). |
+| Header               | Description                                                   |
+| -------------------- | ------------------------------------------------------------- |
+| `arri-connection-id` | Identifies a [logical connection](#connections).              |
+| `arri-seq`           | Orders the [input requests](#input-requests) of a split call. |
 
 ## Open Questions
 
-- **Input request shape**: How input requests of a split call are addressed (same path as the procedure, a shared endpoint, or a path suffix) and how multiple input messages are batched into a single request body (likely using the standard framing).
-- **Input ordering**: Whether clients must wait for each input request to complete before sending the next, or whether input requests can be sent concurrently with sequence numbers.
-- **Logical connection lifetime**: When logical connections expire, and whether they are bound to the identity (e.g. auth headers) of the request that created them.
+- **Input batching**: Carrying several input messages in one request body, once the standard framing is defined.
+- **Connection identity**: Whether a logical connection is bound to the identity (e.g. auth headers) of the request that opened it, so that a leaked connection id can't be used by someone else.
+- **Stream item content type**: SSE responses are `text/event-stream`, so the content type of their items is not on the wire. JSON is assumed.
 - **Arri framing over HTTP**: Whether output streams can also be sent using the standard Arri framing (e.g. via a dedicated `Accept` value) to support binary content types.
 - **GET requests**: How procedures invoked with `GET` receive their input (e.g. as URL query parameters) and how that is represented in an `INVOCATION`.
 - **Heartbeats**: Whether SSE comment lines should be used for heartbeats instead of `HEARTBEAT` events.
-- **Split call cancellation**: Whether aborting the output request is sufficient to cancel a split call, or whether a dedicated cancel request is also needed.
