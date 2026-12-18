@@ -1,6 +1,6 @@
 [package]
 name = "arri_derive"
-version = "0.86.1"
+version = "0.86.2"
 edition = "2024"
 rust-version = "1.88"
 description = "Derive macros for the arri crate. Use the `arri` crate instead of depending on this directly."
