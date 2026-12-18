@@ -84,5 +84,5 @@
   "nx": {
     "includedScripts": []
   },
-  "packageManager": "pnpm@10.6.3"
+  "packageManager": "pnpm@12.29.0"
 }
