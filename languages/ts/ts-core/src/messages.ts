@@ -256,6 +256,16 @@ export function isValidRpcName(value: string): boolean {
     return RPC_NAME_REGEX.test(value);
 }
 
+/**
+ * Rpc names starting with this prefix (in any case) are reserved for procedures defined by the spec,
+ * such as `arri.describe`. Applications cannot register them.
+ */
+export const RESERVED_RPC_NAME_PREFIX = 'arri.' as const;
+
+export function isReservedRpcName(value: string): boolean {
+    return value.toLowerCase().startsWith(RESERVED_RPC_NAME_PREFIX);
+}
+
 export class MessageEncodingError extends Error {
     constructor(message: string) {
         super(message);

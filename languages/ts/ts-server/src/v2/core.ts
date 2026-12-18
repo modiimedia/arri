@@ -1,6 +1,11 @@
-import { isValidRpcName } from '@arrirpc/core';
+import {
+    isReservedRpcName,
+    isValidRpcName,
+    RESERVED_RPC_NAME_PREFIX,
+} from '@arrirpc/core';
 import { randomUUID } from 'uncrypto';
 
+import { createBuiltInRpcs } from './builtins';
 import { Codec, CodecRegistry, jsonCodec } from './codecs';
 import {
     ArriConnection,
@@ -49,6 +54,8 @@ export type ArriAppState = 'idle' | 'running' | 'stopping' | 'stopped';
 
 export class ArriApp {
     private readonly procedures = new Map<string, PreparedRpc>();
+    /** Spec-defined `arri.*` procedures. Served like any other, but not listed by {@link getRpcs}. */
+    private readonly builtInProcedures = new Map<string, PreparedRpc>();
     private readonly validatorMode: ValidatorMode;
     private readonly middlewares: Middleware[] = [];
     private readonly transports: TransportAdapter[] = [];
@@ -61,13 +68,19 @@ export class ArriApp {
 
     constructor(options: ArriAppOptions = {}) {
         this.validatorMode = options.validatorMode ?? 'auto';
+        for (const [name, rpc] of createBuiltInRpcs()) {
+            this.builtInProcedures.set(
+                name,
+                new PreparedRpc(rpc, this.validatorMode),
+            );
+        }
         const codecs = new CodecRegistry([
             jsonCodec,
             ...(options.codecs ?? []),
         ]);
         this.connectionContext = {
             codecs,
-            getRpc: (name) => this.procedures.get(name),
+            getRpc: (name) => this.getPreparedRpc(name),
             isAccepting: () =>
                 this._state === 'idle' || this._state === 'running',
             onClose: (connection, event) => {
@@ -94,6 +107,11 @@ export class ArriApp {
         if (!isValidRpcName(name)) {
             throw new Error(`"${name}" is not a valid rpc name`);
         }
+        if (isReservedRpcName(name)) {
+            throw new Error(
+                `"${name}" is a reserved rpc name. Names starting with "${RESERVED_RPC_NAME_PREFIX}" are reserved for built-in procedures.`,
+            );
+        }
         if (this.procedures.has(name)) {
             throw new Error(`An rpc named "${name}" is already registered`);
         }
@@ -104,9 +122,13 @@ export class ArriApp {
         return this.procedures.get(name)?.rpc;
     }
 
+    private getPreparedRpc(name: string): PreparedRpc | undefined {
+        return this.procedures.get(name) ?? this.builtInProcedures.get(name);
+    }
+
     /**
      * Every registered procedure. This is what app definition generation reads, and it is available
-     * without starting the app.
+     * without starting the app. Built-in `arri.*` procedures are not included.
      */
     getRpcs(): ReadonlyMap<string, Rpc<any, any>> {
         const result = new Map<string, Rpc<any, any>>();
@@ -152,8 +174,15 @@ export class ArriApp {
         this.transports.push(adapter);
         adapter.attach({
             openConnection: (sink) => this.openConnection(adapter.name, sink),
-            getRpc: (name) => this.procedures.get(name)?.rpc,
-            getRpcs: () => this.getRpcs(),
+            getRpc: (name) => this.getPreparedRpc(name)?.rpc,
+            // adapters route built-in procedures too
+            getRpcs: () => {
+                const rpcs = new Map(this.getRpcs());
+                for (const [name, procedure] of this.builtInProcedures) {
+                    rpcs.set(name, procedure.rpc);
+                }
+                return rpcs;
+            },
         });
     }
 

@@ -138,7 +138,7 @@ HTTP/1.1 (and all browsers) cannot send a request body while simultaneously rece
 A split call spreads a single call across multiple HTTP requests on a [logical connection](#connections): one request starts the call and receives its output, and separate input requests carry the client's input.
 
 ```txt
-1. C → S   POST /__arri/connect                    (open a logical connection)
+1. C → S   POST /arri/connect                      (open a logical connection)
    S → C   200 OK
            Content-Type: application/json
            arri-connection-id: <id>
@@ -150,7 +150,7 @@ A split call spreads a single call across multiple HTTP requests on a [logical c
            req-id: 1
            Accept: text/event-stream
 
-3. C → S   POST /__arri/messages                   (input, one message per request)
+3. C → S   POST /arri/messages                     (input, one message per request)
            arri-connection-id: <id>
            arri-seq: 0
 
@@ -160,7 +160,7 @@ A split call spreads a single call across multiple HTTP requests on a [logical c
 
    S → C   204 No Content
 
-4. C → S   POST /__arri/messages                   (repeated for each item)
+4. C → S   POST /arri/messages                     (repeated for each item)
            arri-connection-id: <id>
            arri-seq: 1
 
@@ -169,7 +169,7 @@ A split call spreads a single call across multiple HTTP requests on a [logical c
 
            {"text":"hello"}
 
-5. C → S   POST /__arri/messages                   (ends the client's input)
+5. C → S   POST /arri/messages                     (ends the client's input)
            arri-connection-id: <id>
            arri-seq: 2
 
@@ -185,7 +185,7 @@ The response to request 2 may not arrive until the call ends: an input stream's 
 
 #### Opening a Logical Connection
 
-`POST /__arri/connect` with no body. The server responds `200` with the connection id in both the `arri-connection-id` header and a JSON body (`{"connectionId":"<id>"}`). The body lets browsers read the id without CORS exposing the header.
+`POST /arri/connect` with no body. The server responds `200` with the connection id in both the `arri-connection-id` header and a JSON body (`{"connectionId":"<id>"}`). The body lets browsers read the id without CORS exposing the header.
 
 - Connection ids must be unguessable, with at least 122 bits of randomness (a random v4 UUID has 122), since anyone who knows one can send input to its calls.
 - A server that is not accepting new calls responds `503`.
@@ -193,7 +193,7 @@ The response to request 2 may not arrive until the call ends: an input stream's 
 
 #### Input Requests
 
-`POST /__arri/messages` with an `arri-connection-id` header. The body is a single Arri message in the [standard message format](/specifications/arri_rpc.md): `STREAM_START`, `STREAM_DATA`, `STREAM_END`, or `CANCEL`. Its `req-id` identifies the call.
+`POST /arri/messages` with an `arri-connection-id` header. The body is a single Arri message in the [standard message format](/specifications/arri_rpc.md): `STREAM_START`, `STREAM_DATA`, `STREAM_END`, or `CANCEL`. Its `req-id` identifies the call.
 
 So an input request has two sets of headers: the HTTP headers address the logical connection and order the input, and the Arri message carries its own protocol headers (e.g. `STREAM_START`'s `content-type`).
 
@@ -213,7 +213,7 @@ So an input request has two sets of headers: the HTTP headers address the logica
 
 #### Closing a Logical Connection
 
-- `POST /__arri/disconnect` with an `arri-connection-id` header closes the connection and ends its calls. The server responds `204` whether or not the connection exists. `POST` (rather than `DELETE`) lets browsers send it with `navigator.sendBeacon` when a page unloads.
+- `POST /arri/disconnect` with an `arri-connection-id` header closes the connection and ends its calls. The server responds `204` whether or not the connection exists. `POST` (rather than `DELETE`) lets browsers send it with `navigator.sendBeacon` when a page unloads.
 - Servers close a logical connection after it has had no call in progress and no requests for an idle timeout (60 seconds is recommended).
 - A call request or input request with an unknown or expired connection id gets a `404` with error `type` `UNKNOWN_CONNECTION`. The client should open a new connection.
 - Every request of a split call must reach the same server instance. Deployments behind a load balancer need sticky sessions or a shared broker.

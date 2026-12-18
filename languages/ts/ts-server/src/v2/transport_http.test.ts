@@ -398,6 +398,31 @@ describe('routing', () => {
         expect(await adapter.handleRequest(request())).toBeUndefined();
     });
 
+    test('built-in procedures are routed under /arri/', async () => {
+        const { post, adapter } = setup();
+        expect(adapter.getRoutes().get('/arri/describe')).toBe('arri.describe');
+        const res = await post('/arri/describe');
+        expect(res.status).toBe(501);
+        expect(await res.json()).toMatchObject({ code: 'UNIMPLEMENTED' });
+    });
+
+    test('the /arri/ path space is reserved', async () => {
+        const { app, adapter } = setup({
+            getRpcPath: (name) =>
+                name === 'sneaky' ? '/arri/describe' : `/${name}`,
+        });
+        app.rpc(
+            'sneaky',
+            defineRpc({ input: undefined, output: undefined, handler() {} }),
+        );
+        await expect(app.start()).rejects.toThrow('reserved');
+        expect(adapter.paths).toEqual({
+            connect: '/arri/connect',
+            messages: '/arri/messages',
+            disconnect: '/arri/disconnect',
+        });
+    });
+
     test('paths that collide fail at start', async () => {
         const { app } = setup();
         app.rpc(
@@ -775,7 +800,7 @@ describe('split calls', () => {
         expect(res.status).toBe(400);
         expect(await res.json()).toMatchObject({
             code: 'PROTOCOL_ERROR',
-            message: expect.stringContaining('/__arri/connect'),
+            message: expect.stringContaining('/arri/connect'),
         });
     });
 
@@ -1238,7 +1263,7 @@ describe('over a real server', () => {
 
     test('split call', async () => {
         const { url } = await serve();
-        const connected = await fetch(`${url}/__arri/connect`, {
+        const connected = await fetch(`${url}/arri/connect`, {
             method: 'POST',
         });
         const { connectionId } = (await connected.json()) as {
@@ -1256,7 +1281,7 @@ describe('over a real server', () => {
         ];
         const sent = await Promise.all(
             inputs.map((msg, seq) =>
-                fetch(`${url}/__arri/messages`, {
+                fetch(`${url}/arri/messages`, {
                     method: 'POST',
                     body: encodeMessage(msg) as Uint8Array<ArrayBuffer>,
                     headers: {

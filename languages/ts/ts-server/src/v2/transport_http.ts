@@ -6,6 +6,7 @@ import {
     InvocationMessage,
     isBindingHeader,
     isReservedHeader,
+    isReservedRpcName,
     isValidReqId,
     Ok,
     parseClientMessage,
@@ -163,9 +164,9 @@ export class HttpAdapter implements TransportAdapter {
         this.getRpcPath = options.getRpcPath ?? defaultRpcPath;
         this.maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
         this.paths = {
-            connect: `${this.prefix}/__arri/connect`,
-            messages: `${this.prefix}/__arri/messages`,
-            disconnect: `${this.prefix}/__arri/disconnect`,
+            connect: `${this.prefix}/arri/connect`,
+            messages: `${this.prefix}/arri/messages`,
+            disconnect: `${this.prefix}/arri/disconnect`,
         };
     }
 
@@ -458,13 +459,15 @@ export class HttpAdapter implements TransportAdapter {
     private buildRoutes(): Map<string, string> {
         const routes = new Map<string, string>();
         if (!this.host) return routes;
-        const reserved = `${this.prefix}/__arri/`;
+        // the path space of the reserved `arri.` rpc names. Built-in procedures and this binding's own
+        // endpoints live here
+        const reserved = `${this.prefix}/arri/`;
         for (const [rpcName, rpc] of this.host.getRpcs()) {
             if (rpc.transport && !rpc.transport.includes(this.name)) continue;
             const path = normalizePathname(
                 `${this.prefix}${this.getRpcPath(rpcName)}`,
             );
-            if (path.startsWith(reserved)) {
+            if (path.startsWith(reserved) && !isReservedRpcName(rpcName)) {
                 throw new Error(
                     `rpc "${rpcName}" maps to "${path}", which is reserved by the HTTP adapter`,
                 );

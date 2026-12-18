@@ -1041,6 +1041,50 @@ describe.each(['compiled', 'interpreted'] as const)(
     },
 );
 
+describe('rpc registration', () => {
+    const noop = defineRpc({
+        input: undefined,
+        output: undefined,
+        handler() {},
+    });
+
+    test('names starting with "arri." are reserved, in any case', () => {
+        const app = new ArriApp();
+        for (const name of [
+            'arri.describe',
+            'arri.anything',
+            'Arri.foo',
+            'ARRI.x',
+        ]) {
+            expect(() => app.rpc(name, noop)).toThrow('reserved rpc name');
+        }
+    });
+
+    test('arri.describe is built in, served on every connection, and not listed', async () => {
+        const app = new ArriApp();
+        const adapter = new TestAdapter();
+        app.transport(adapter);
+        expect(app.getRpcs().has('arri.describe')).toBe(false);
+        const client = adapter.connect();
+        await client.invoke('1', 'arri.describe');
+        const msg = await client.waitForEnd('1');
+        expect(msg.type).toBe('ERROR');
+        expect(decode(msg)).toMatchObject({ code: 'UNIMPLEMENTED' });
+    });
+
+    test('names that only resemble the reserved prefix are allowed', () => {
+        const app = new ArriApp();
+        app.rpc('arri', noop);
+        app.rpc('arriving.flights', noop);
+        app.rpc('users.arri.get', noop);
+        expect([...app.getRpcs().keys()]).toEqual([
+            'arri',
+            'arriving.flights',
+            'users.arri.get',
+        ]);
+    });
+});
+
 describe('connections', () => {
     const slowDouble = defineRpc({
         input: Num,

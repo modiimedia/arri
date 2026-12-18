@@ -18,6 +18,8 @@ How these messages are carried over a specific transport is defined separately b
     - [Reserved Headers](#reserved-headers)
     - [Binding Headers](#binding-headers)
     - [Custom Headers](#custom-headers)
+- [Procedure Names](#procedure-names)
+    - [Reserved Names](#reserved-names)
 - [Message Types](#message-types)
 - [Request IDs](#request-ids)
 - [Content Types](#content-types)
@@ -156,6 +158,22 @@ Header keys beginning with `arri-` are reserved for [transport bindings](#transp
 Any other header is a custom header. Custom headers are passed through to application code, similar to HTTP headers. They are supported on `INVOCATION`, `OK`, `ERROR`, and `STREAM_START` messages and are ignored on all other message types.
 
 Some transports give special meaning to certain header names (for example `host` or `content-length` in HTTP). Each binding must reject custom headers that would collide with such names rather than silently dropping or misinterpreting them, so that a header never behaves differently depending on the transport.
+
+## Procedure Names
+
+Procedure names (rpc names) are non-empty and contain only visible ASCII characters (`0x21`-`0x7E`). By convention, dots separate namespaces (`users.getUser`), and bindings may use them to derive routes (e.g. HTTP paths).
+
+### Reserved Names
+
+Names that start with `arri.`, compared case-insensitively, are reserved for built-in procedures defined by this spec.
+
+- Servers must not let applications register a procedure with a reserved name.
+- Built-in procedures behave like any other procedure and are available on every binding. They are not listed in the app definition.
+- Bindings that derive routes from names may place their own endpoints in the routes reserved names map to (e.g. HTTP's `/arri/connect`). Those endpoints are part of the binding, not procedures, and are only described in that binding's spec.
+
+| Name            | Description                                                                                                                              |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `arri.describe` | Will return the app definition, once a transport-agnostic definition format is defined. Until then servers respond with `UNIMPLEMENTED`. |
 
 ## Message Types
 
