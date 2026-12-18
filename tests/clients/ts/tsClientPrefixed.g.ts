@@ -78,6 +78,20 @@ export class TestClientPrefixed {
         return this._ctx.close();
     }
     /**
+     * Responds with what the server knows about the call: its custom headers, client version, transport and connection.
+     */
+    callInfo(options?: ArriCallOptions): Promise<FooCallInfo> {
+        return this._ctx.unary(
+            jsonProcedureCodec<undefined, FooCallInfo>({
+                rpcName: 'tests.callInfo',
+                httpPath: '/rpcs/tests/call-info',
+                outputFromJsonString: FooCallInfoFromJsonString,
+            }),
+            undefined,
+            options,
+        );
+    }
+    /**
      * If the target language supports it. Generated code should mark this procedure as deprecated.
      * @deprecated
      */
@@ -108,6 +122,65 @@ export class TestClientPrefixed {
                 inputToJsonString: FooObjectWithEveryTypeToJsonString,
                 outputFromJsonString: FooObjectWithEveryTypeFromJsonString,
             }),
+            options,
+        );
+    }
+    /**
+     * Sends back every item it receives, failing with FAILED_PRECONDITION on the first item marked fail, while the client may still be sending.
+     */
+    echoThenFail(
+        options?: ArriDuplexStreamOptions<FooFailingStreamItem>,
+    ): ArriDuplexStreamCall<FooFailingStreamItem, FooFailingStreamItem> {
+        return this._ctx.duplexStream(
+            jsonProcedureCodec<FooFailingStreamItem, FooFailingStreamItem>({
+                rpcName: 'tests.echoThenFail',
+                httpPath: '/rpcs/tests/echo-then-fail',
+                inputToJsonString: FooFailingStreamItemToJsonString,
+                outputFromJsonString: FooFailingStreamItemFromJsonString,
+            }),
+            options,
+        );
+    }
+    /**
+     * Sends back every item it receives until the input ends. Tracked by its x-tracking-id header.
+     */
+    echoUntilCancelled(
+        options?: ArriDuplexStreamOptions<FooEchoUntilCancelledItem>,
+    ): ArriDuplexStreamCall<
+        FooEchoUntilCancelledItem,
+        FooEchoUntilCancelledItem
+    > {
+        return this._ctx.duplexStream(
+            jsonProcedureCodec<
+                FooEchoUntilCancelledItem,
+                FooEchoUntilCancelledItem
+            >({
+                rpcName: 'tests.echoUntilCancelled',
+                httpPath: '/rpcs/tests/echo-until-cancelled',
+                inputToJsonString: FooEchoUntilCancelledItemToJsonString,
+                outputFromJsonString: FooEchoUntilCancelledItemFromJsonString,
+            }),
+            options,
+        );
+    }
+    /**
+     * Reports what happened to a tracked call's handler on the server. Tests use it to check that cancelling a call stops its handler.
+     */
+    getCallStatus(
+        input: FooGetCallStatusParams,
+        options?: ArriCallOptions,
+    ): Promise<FooGetCallStatusResponse> {
+        return this._ctx.unary(
+            jsonProcedureCodec<
+                FooGetCallStatusParams,
+                FooGetCallStatusResponse
+            >({
+                rpcName: 'tests.getCallStatus',
+                httpPath: '/rpcs/tests/get-call-status',
+                inputToJsonString: FooGetCallStatusParamsToJsonString,
+                outputFromJsonString: FooGetCallStatusResponseFromJsonString,
+            }),
+            input,
             options,
         );
     }
@@ -494,6 +567,44 @@ export class TestClientPrefixed {
         );
     }
     /**
+     * Sends itemCount items, then fails with FAILED_PRECONDITION. Clients should not reconnect.
+     */
+    streamThenFail(
+        input: FooStreamThenFailParams,
+        options?: ArriOutStreamOptions<FooStreamThenFailResponse>,
+    ): ArriOutputStream<FooStreamThenFailResponse> {
+        return this._ctx.outStream(
+            jsonProcedureCodec<
+                FooStreamThenFailParams,
+                FooStreamThenFailResponse
+            >({
+                rpcName: 'tests.streamThenFail',
+                httpPath: '/rpcs/tests/stream-then-fail',
+                inputToJsonString: FooStreamThenFailParamsToJsonString,
+                outputFromJsonString: FooStreamThenFailResponseFromJsonString,
+            }),
+            input,
+            options,
+        );
+    }
+    /**
+     * Sends an item every 10ms until the call is cancelled. Tracked by its x-tracking-id header.
+     */
+    streamUntilCancelled(
+        options?: ArriOutStreamOptions<FooStreamUntilCancelledResponse>,
+    ): ArriOutputStream<FooStreamUntilCancelledResponse> {
+        return this._ctx.outStream(
+            jsonProcedureCodec<undefined, FooStreamUntilCancelledResponse>({
+                rpcName: 'tests.streamUntilCancelled',
+                httpPath: '/rpcs/tests/stream-until-cancelled',
+                outputFromJsonString:
+                    FooStreamUntilCancelledResponseFromJsonString,
+            }),
+            undefined,
+            options,
+        );
+    }
+    /**
      * Sends one message, waits pauseMs, then sends another and ends. With a pause several heartbeat intervals long, it checks that heartbeats keep an idle stream open.
      */
     streamWithPause(
@@ -526,6 +637,48 @@ export class TestClientPrefixed {
                 httpPath: '/rpcs/tests/upload-chat-messages',
                 inputToJsonString: FooChatMessageToJsonString,
                 outputFromJsonString: FooUploadChatMessagesResultFromJsonString,
+            }),
+            options,
+        );
+    }
+    /**
+     * Counts the items it receives, failing with FAILED_PRECONDITION on the first item marked fail, while the client may still be sending.
+     */
+    uploadThenFail(
+        options?: ArriCallOptions,
+    ): ArriInputStreamCall<FooFailingStreamItem, FooUploadThenFailResponse> {
+        return this._ctx.inStream(
+            jsonProcedureCodec<FooFailingStreamItem, FooUploadThenFailResponse>(
+                {
+                    rpcName: 'tests.uploadThenFail',
+                    httpPath: '/rpcs/tests/upload-then-fail',
+                    inputToJsonString: FooFailingStreamItemToJsonString,
+                    outputFromJsonString:
+                        FooUploadThenFailResponseFromJsonString,
+                },
+            ),
+            options,
+        );
+    }
+    /**
+     * Counts the items it receives until the input ends. Tracked by its x-tracking-id header.
+     */
+    uploadUntilCancelled(
+        options?: ArriCallOptions,
+    ): ArriInputStreamCall<
+        FooUploadUntilCancelledItem,
+        FooUploadUntilCancelledResponse
+    > {
+        return this._ctx.inStream(
+            jsonProcedureCodec<
+                FooUploadUntilCancelledItem,
+                FooUploadUntilCancelledResponse
+            >({
+                rpcName: 'tests.uploadUntilCancelled',
+                httpPath: '/rpcs/tests/upload-until-cancelled',
+                inputToJsonString: FooUploadUntilCancelledItemToJsonString,
+                outputFromJsonString:
+                    FooUploadUntilCancelledResponseFromJsonString,
             }),
             options,
         );
@@ -614,6 +767,94 @@ export function FooDefaultPayloadToUrlSearchParamsString(
     input: FooDefaultPayload,
 ): string {
     return FooDefaultPayloadToUrlSearchParams(input).toString();
+}
+
+export interface FooCallInfo {
+    transport: string;
+    connectionId: string;
+    clientVersion: string | null;
+    headers: Record<string, string>;
+}
+export function FooCallInfoNew(): FooCallInfo {
+    return {
+        transport: '',
+        connectionId: '',
+        clientVersion: null,
+        headers: {},
+    };
+}
+export function FooCallInfoFromJson(
+    input: Record<string, unknown>,
+): FooCallInfo {
+    let _transport: string;
+    _transport = parseString(input.transport);
+    let _connectionId: string;
+    _connectionId = parseString(input.connectionId);
+    let _clientVersion: string | null;
+    _clientVersion = parseNullableString(input.clientVersion);
+    let _headers: Record<string, string>;
+    if (isObject(input.headers)) {
+        _headers = {};
+        for (const [_key, _value] of Object.entries(input.headers)) {
+            let _headersValue: string;
+            _headersValue = parseString(_value);
+            _headers[_key] = _headersValue;
+        }
+    } else {
+        _headers = {};
+    }
+    return {
+        transport: _transport,
+        connectionId: _connectionId,
+        clientVersion: _clientVersion,
+        headers: _headers,
+    };
+}
+export function FooCallInfoFromJsonString(input: string): FooCallInfo {
+    return FooCallInfoFromJson(JSON.parse(input));
+}
+export function FooCallInfoToJsonString(input: FooCallInfo): string {
+    let json = '{';
+    json += '"transport":';
+    json += serializeString(input.transport);
+    json += ',"connectionId":';
+    json += serializeString(input.connectionId);
+    json += ',"clientVersion":';
+    if (typeof input.clientVersion === 'string') {
+        json += serializeString(input.clientVersion);
+    } else {
+        json += 'null';
+    }
+    json += ',"headers":';
+    json += '{';
+    let _headersPropertyCount = 0;
+    for (const [_key, _value] of Object.entries(input.headers)) {
+        if (_headersPropertyCount !== 0) {
+            json += ',';
+        }
+        json += `${serializeString(_key)}:`;
+        json += serializeString(_value);
+        _headersPropertyCount++;
+    }
+    json += '}';
+
+    json += '}';
+    return json;
+}
+export function FooCallInfoToUrlSearchParams(
+    input: FooCallInfo,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('transport', input.transport);
+    params.set('connectionId', input.connectionId);
+    params.set('clientVersion', `${input.clientVersion}`);
+    console.warn(
+        '[WARNING] Cannot serialize nested objects to query string. Skipping property at /CallInfo/headers.',
+    );
+    return params;
+}
+export function FooCallInfoToUrlSearchParamsString(input: FooCallInfo): string {
+    return FooCallInfoToUrlSearchParams(input).toString();
 }
 
 /**
@@ -1944,6 +2185,236 @@ export function FooObjectWithEveryTypeNestedArrayElementElementToUrlSearchParams
     ).toString();
 }
 
+export interface FooFailingStreamItem {
+    index: number;
+    fail: boolean;
+}
+export function FooFailingStreamItemNew(): FooFailingStreamItem {
+    return {
+        index: 0,
+        fail: false,
+    };
+}
+export function FooFailingStreamItemFromJson(
+    input: Record<string, unknown>,
+): FooFailingStreamItem {
+    let _index: number;
+    _index = parseNumberInt(input.index, 0, UINT32_MAX);
+    let _fail: boolean;
+    _fail = parseBoolean(input.fail);
+    return {
+        index: _index,
+        fail: _fail,
+    };
+}
+export function FooFailingStreamItemFromJsonString(
+    input: string,
+): FooFailingStreamItem {
+    return FooFailingStreamItemFromJson(JSON.parse(input));
+}
+export function FooFailingStreamItemToJsonString(
+    input: FooFailingStreamItem,
+): string {
+    let json = '{';
+    json += '"index":';
+    json += `${input.index}`;
+    json += ',"fail":';
+    json += `${input.fail}`;
+    json += '}';
+    return json;
+}
+export function FooFailingStreamItemToUrlSearchParams(
+    input: FooFailingStreamItem,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('index', `${input.index}`);
+    params.set('fail', `${input.fail}`);
+    return params;
+}
+export function FooFailingStreamItemToUrlSearchParamsString(
+    input: FooFailingStreamItem,
+): string {
+    return FooFailingStreamItemToUrlSearchParams(input).toString();
+}
+
+export interface FooEchoUntilCancelledItem {
+    index: number;
+}
+export function FooEchoUntilCancelledItemNew(): FooEchoUntilCancelledItem {
+    return {
+        index: 0,
+    };
+}
+export function FooEchoUntilCancelledItemFromJson(
+    input: Record<string, unknown>,
+): FooEchoUntilCancelledItem {
+    let _index: number;
+    _index = parseNumberInt(input.index, 0, UINT32_MAX);
+    return {
+        index: _index,
+    };
+}
+export function FooEchoUntilCancelledItemFromJsonString(
+    input: string,
+): FooEchoUntilCancelledItem {
+    return FooEchoUntilCancelledItemFromJson(JSON.parse(input));
+}
+export function FooEchoUntilCancelledItemToJsonString(
+    input: FooEchoUntilCancelledItem,
+): string {
+    let json = '{';
+    json += '"index":';
+    json += `${input.index}`;
+    json += '}';
+    return json;
+}
+export function FooEchoUntilCancelledItemToUrlSearchParams(
+    input: FooEchoUntilCancelledItem,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('index', `${input.index}`);
+    return params;
+}
+export function FooEchoUntilCancelledItemToUrlSearchParamsString(
+    input: FooEchoUntilCancelledItem,
+): string {
+    return FooEchoUntilCancelledItemToUrlSearchParams(input).toString();
+}
+
+export interface FooGetCallStatusParams {
+    trackingId: string;
+}
+export function FooGetCallStatusParamsNew(): FooGetCallStatusParams {
+    return {
+        trackingId: '',
+    };
+}
+export function FooGetCallStatusParamsFromJson(
+    input: Record<string, unknown>,
+): FooGetCallStatusParams {
+    let _trackingId: string;
+    _trackingId = parseString(input.trackingId);
+    return {
+        trackingId: _trackingId,
+    };
+}
+export function FooGetCallStatusParamsFromJsonString(
+    input: string,
+): FooGetCallStatusParams {
+    return FooGetCallStatusParamsFromJson(JSON.parse(input));
+}
+export function FooGetCallStatusParamsToJsonString(
+    input: FooGetCallStatusParams,
+): string {
+    let json = '{';
+    json += '"trackingId":';
+    json += serializeString(input.trackingId);
+    json += '}';
+    return json;
+}
+export function FooGetCallStatusParamsToUrlSearchParams(
+    input: FooGetCallStatusParams,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('trackingId', input.trackingId);
+    return params;
+}
+export function FooGetCallStatusParamsToUrlSearchParamsString(
+    input: FooGetCallStatusParams,
+): string {
+    return FooGetCallStatusParamsToUrlSearchParams(input).toString();
+}
+
+export interface FooGetCallStatusResponse {
+    status: FooGetCallStatusResponseStatus;
+}
+export function FooGetCallStatusResponseNew(): FooGetCallStatusResponse {
+    return {
+        status: FooGetCallStatusResponseStatusNew(),
+    };
+}
+export function FooGetCallStatusResponseFromJson(
+    input: Record<string, unknown>,
+): FooGetCallStatusResponse {
+    let _status: FooGetCallStatusResponseStatus;
+    if (typeof input.status === 'string') {
+        _status = FooGetCallStatusResponseStatusFromSerialValue(input.status);
+    } else {
+        _status = FooGetCallStatusResponseStatusNew();
+    }
+    return {
+        status: _status,
+    };
+}
+export function FooGetCallStatusResponseFromJsonString(
+    input: string,
+): FooGetCallStatusResponse {
+    return FooGetCallStatusResponseFromJson(JSON.parse(input));
+}
+export function FooGetCallStatusResponseToJsonString(
+    input: FooGetCallStatusResponse,
+): string {
+    let json = '{';
+    json += '"status":';
+    json += `"${input.status}"`;
+    json += '}';
+    return json;
+}
+export function FooGetCallStatusResponseToUrlSearchParams(
+    input: FooGetCallStatusResponse,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('status', input.status);
+    return params;
+}
+export function FooGetCallStatusResponseToUrlSearchParamsString(
+    input: FooGetCallStatusResponse,
+): string {
+    return FooGetCallStatusResponseToUrlSearchParams(input).toString();
+}
+
+export type FooGetCallStatusResponseStatus =
+    | 'unknown'
+    | 'running'
+    | 'aborted'
+    | 'completed';
+export const FooGetCallStatusResponseStatus = {
+    Unknown: 'unknown',
+    Running: 'running',
+    Aborted: 'aborted',
+    Completed: 'completed',
+} as const;
+export const FooGetCallStatusResponseStatusValues = [
+    'unknown',
+    'running',
+    'aborted',
+    'completed',
+] as const;
+export function FooGetCallStatusResponseStatusNew(): FooGetCallStatusResponseStatus {
+    return FooGetCallStatusResponseStatusValues[0];
+}
+export function FooGetCallStatusResponseStatusFromSerialValue(
+    input: string,
+): FooGetCallStatusResponseStatus {
+    if (FooGetCallStatusResponseStatusValues.includes(input as any)) {
+        return input as FooGetCallStatusResponseStatus;
+    }
+    if (
+        FooGetCallStatusResponseStatusValues.includes(
+            input.toLowerCase() as any,
+        )
+    ) {
+        return input.toLowerCase() as FooGetCallStatusResponseStatus;
+    }
+    if (
+        FooGetCallStatusResponseStatusValues.includes(
+            input.toUpperCase() as any,
+        )
+    ) {
+        return input.toUpperCase() as FooGetCallStatusResponseStatus;
+    }
+    return 'unknown';
+}
 export type FooDiscriminatorWithEmptyObject =
     | FooDiscriminatorWithEmptyObjectEmpty
     | FooDiscriminatorWithEmptyObjectNotEmpty;
@@ -12454,6 +12925,138 @@ export function FooStreamRetryWithNewCredentialsResponseToUrlSearchParamsString(
     ).toString();
 }
 
+export interface FooStreamThenFailParams {
+    itemCount: number;
+}
+export function FooStreamThenFailParamsNew(): FooStreamThenFailParams {
+    return {
+        itemCount: 0,
+    };
+}
+export function FooStreamThenFailParamsFromJson(
+    input: Record<string, unknown>,
+): FooStreamThenFailParams {
+    let _itemCount: number;
+    _itemCount = parseNumberInt(input.itemCount, 0, UINT8_MAX);
+    return {
+        itemCount: _itemCount,
+    };
+}
+export function FooStreamThenFailParamsFromJsonString(
+    input: string,
+): FooStreamThenFailParams {
+    return FooStreamThenFailParamsFromJson(JSON.parse(input));
+}
+export function FooStreamThenFailParamsToJsonString(
+    input: FooStreamThenFailParams,
+): string {
+    let json = '{';
+    json += '"itemCount":';
+    json += `${input.itemCount}`;
+    json += '}';
+    return json;
+}
+export function FooStreamThenFailParamsToUrlSearchParams(
+    input: FooStreamThenFailParams,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('itemCount', `${input.itemCount}`);
+    return params;
+}
+export function FooStreamThenFailParamsToUrlSearchParamsString(
+    input: FooStreamThenFailParams,
+): string {
+    return FooStreamThenFailParamsToUrlSearchParams(input).toString();
+}
+
+export interface FooStreamThenFailResponse {
+    index: number;
+}
+export function FooStreamThenFailResponseNew(): FooStreamThenFailResponse {
+    return {
+        index: 0,
+    };
+}
+export function FooStreamThenFailResponseFromJson(
+    input: Record<string, unknown>,
+): FooStreamThenFailResponse {
+    let _index: number;
+    _index = parseNumberInt(input.index, 0, UINT8_MAX);
+    return {
+        index: _index,
+    };
+}
+export function FooStreamThenFailResponseFromJsonString(
+    input: string,
+): FooStreamThenFailResponse {
+    return FooStreamThenFailResponseFromJson(JSON.parse(input));
+}
+export function FooStreamThenFailResponseToJsonString(
+    input: FooStreamThenFailResponse,
+): string {
+    let json = '{';
+    json += '"index":';
+    json += `${input.index}`;
+    json += '}';
+    return json;
+}
+export function FooStreamThenFailResponseToUrlSearchParams(
+    input: FooStreamThenFailResponse,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('index', `${input.index}`);
+    return params;
+}
+export function FooStreamThenFailResponseToUrlSearchParamsString(
+    input: FooStreamThenFailResponse,
+): string {
+    return FooStreamThenFailResponseToUrlSearchParams(input).toString();
+}
+
+export interface FooStreamUntilCancelledResponse {
+    index: number;
+}
+export function FooStreamUntilCancelledResponseNew(): FooStreamUntilCancelledResponse {
+    return {
+        index: 0,
+    };
+}
+export function FooStreamUntilCancelledResponseFromJson(
+    input: Record<string, unknown>,
+): FooStreamUntilCancelledResponse {
+    let _index: number;
+    _index = parseNumberInt(input.index, 0, UINT32_MAX);
+    return {
+        index: _index,
+    };
+}
+export function FooStreamUntilCancelledResponseFromJsonString(
+    input: string,
+): FooStreamUntilCancelledResponse {
+    return FooStreamUntilCancelledResponseFromJson(JSON.parse(input));
+}
+export function FooStreamUntilCancelledResponseToJsonString(
+    input: FooStreamUntilCancelledResponse,
+): string {
+    let json = '{';
+    json += '"index":';
+    json += `${input.index}`;
+    json += '}';
+    return json;
+}
+export function FooStreamUntilCancelledResponseToUrlSearchParams(
+    input: FooStreamUntilCancelledResponse,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('index', `${input.index}`);
+    return params;
+}
+export function FooStreamUntilCancelledResponseToUrlSearchParamsString(
+    input: FooStreamUntilCancelledResponse,
+): string {
+    return FooStreamUntilCancelledResponseToUrlSearchParams(input).toString();
+}
+
 export interface FooStreamWithPauseParams {
     pauseMs: number;
 }
@@ -12613,6 +13216,138 @@ export function FooUploadChatMessagesResultToUrlSearchParamsString(
     input: FooUploadChatMessagesResult,
 ): string {
     return FooUploadChatMessagesResultToUrlSearchParams(input).toString();
+}
+
+export interface FooUploadThenFailResponse {
+    count: number;
+}
+export function FooUploadThenFailResponseNew(): FooUploadThenFailResponse {
+    return {
+        count: 0,
+    };
+}
+export function FooUploadThenFailResponseFromJson(
+    input: Record<string, unknown>,
+): FooUploadThenFailResponse {
+    let _count: number;
+    _count = parseNumberInt(input.count, 0, UINT32_MAX);
+    return {
+        count: _count,
+    };
+}
+export function FooUploadThenFailResponseFromJsonString(
+    input: string,
+): FooUploadThenFailResponse {
+    return FooUploadThenFailResponseFromJson(JSON.parse(input));
+}
+export function FooUploadThenFailResponseToJsonString(
+    input: FooUploadThenFailResponse,
+): string {
+    let json = '{';
+    json += '"count":';
+    json += `${input.count}`;
+    json += '}';
+    return json;
+}
+export function FooUploadThenFailResponseToUrlSearchParams(
+    input: FooUploadThenFailResponse,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('count', `${input.count}`);
+    return params;
+}
+export function FooUploadThenFailResponseToUrlSearchParamsString(
+    input: FooUploadThenFailResponse,
+): string {
+    return FooUploadThenFailResponseToUrlSearchParams(input).toString();
+}
+
+export interface FooUploadUntilCancelledItem {
+    index: number;
+}
+export function FooUploadUntilCancelledItemNew(): FooUploadUntilCancelledItem {
+    return {
+        index: 0,
+    };
+}
+export function FooUploadUntilCancelledItemFromJson(
+    input: Record<string, unknown>,
+): FooUploadUntilCancelledItem {
+    let _index: number;
+    _index = parseNumberInt(input.index, 0, UINT32_MAX);
+    return {
+        index: _index,
+    };
+}
+export function FooUploadUntilCancelledItemFromJsonString(
+    input: string,
+): FooUploadUntilCancelledItem {
+    return FooUploadUntilCancelledItemFromJson(JSON.parse(input));
+}
+export function FooUploadUntilCancelledItemToJsonString(
+    input: FooUploadUntilCancelledItem,
+): string {
+    let json = '{';
+    json += '"index":';
+    json += `${input.index}`;
+    json += '}';
+    return json;
+}
+export function FooUploadUntilCancelledItemToUrlSearchParams(
+    input: FooUploadUntilCancelledItem,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('index', `${input.index}`);
+    return params;
+}
+export function FooUploadUntilCancelledItemToUrlSearchParamsString(
+    input: FooUploadUntilCancelledItem,
+): string {
+    return FooUploadUntilCancelledItemToUrlSearchParams(input).toString();
+}
+
+export interface FooUploadUntilCancelledResponse {
+    count: number;
+}
+export function FooUploadUntilCancelledResponseNew(): FooUploadUntilCancelledResponse {
+    return {
+        count: 0,
+    };
+}
+export function FooUploadUntilCancelledResponseFromJson(
+    input: Record<string, unknown>,
+): FooUploadUntilCancelledResponse {
+    let _count: number;
+    _count = parseNumberInt(input.count, 0, UINT32_MAX);
+    return {
+        count: _count,
+    };
+}
+export function FooUploadUntilCancelledResponseFromJsonString(
+    input: string,
+): FooUploadUntilCancelledResponse {
+    return FooUploadUntilCancelledResponseFromJson(JSON.parse(input));
+}
+export function FooUploadUntilCancelledResponseToJsonString(
+    input: FooUploadUntilCancelledResponse,
+): string {
+    let json = '{';
+    json += '"count":';
+    json += `${input.count}`;
+    json += '}';
+    return json;
+}
+export function FooUploadUntilCancelledResponseToUrlSearchParams(
+    input: FooUploadUntilCancelledResponse,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('count', `${input.count}`);
+    return params;
+}
+export function FooUploadUntilCancelledResponseToUrlSearchParamsString(
+    input: FooUploadUntilCancelledResponse,
+): string {
+    return FooUploadUntilCancelledResponseToUrlSearchParams(input).toString();
 }
 
 export interface FooUsersWatchUserInput {

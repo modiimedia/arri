@@ -21,6 +21,8 @@ const HEARTBEAT_INTERVAL_MS = 500;
 const http = new HttpAdapter({
     prefix: '/rpcs',
     heartbeatIntervalMs: HEARTBEAT_INTERVAL_MS,
+    // short, so the integration tests can check that clients replace an expired logical connection
+    connectionIdleTimeoutMs: 1000,
 });
 
 // both transports live under /rpcs. Clients learn the paths from the app definition, so their base

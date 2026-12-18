@@ -111,6 +111,10 @@ function chatMessage(text: string): ChatMessage {
     };
 }
 
+function sleep(ms: number) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function expectClientError(
     promise: Promise<unknown>,
     code: string,
@@ -721,7 +725,247 @@ describe.each(['http', 'ws'] as const)('[%s]', (transport) => {
         });
     });
 
+    /**
+     * Polls the server until a tracked call's handler reaches `expected`
+     */
+    async function waitForCallStatus(
+        trackingId: string,
+        expected: 'running' | 'aborted' | 'completed',
+    ) {
+        const deadline = Date.now() + 2000;
+        let status: string | undefined;
+        while (Date.now() < deadline) {
+            status = (await client.tests.getCallStatus({ trackingId })).status;
+            if (status === expected) return;
+            await sleep(20);
+        }
+        expect(status).toBe(expected);
+    }
+
+    function tracked() {
+        const trackingId = randomUUID();
+        return { trackingId, headers: { 'x-tracking-id': trackingId } };
+    }
+
+    describe('cancellation reaches the server', () => {
+        test('a handler that finishes is reported as completed', async () => {
+            const { trackingId, headers } = tracked();
+            const call = client.tests.uploadUntilCancelled({ headers });
+            await call.send({ index: 0 });
+            await call.send({ index: 1 });
+            expect(await call.end()).toStrictEqual({ count: 2 });
+            await waitForCallStatus(trackingId, 'completed');
+        });
+
+        test('breaking out of an output stream stops its handler', async () => {
+            const { trackingId, headers } = tracked();
+            let count = 0;
+            for await (const _ of client.tests.streamUntilCancelled({
+                headers,
+            })) {
+                if (++count === 3) break;
+            }
+            await waitForCallStatus(trackingId, 'aborted');
+        });
+
+        test('cancel() stops an input stream handler', async () => {
+            const { trackingId, headers } = tracked();
+            const call = client.tests.uploadUntilCancelled({ headers });
+            await call.send({ index: 0 });
+            await waitForCallStatus(trackingId, 'running');
+            call.cancel();
+            await expectClientError(call.result, 'CANCELLED');
+            await waitForCallStatus(trackingId, 'aborted');
+        });
+
+        test('aborting the signal stops a duplex stream handler', async () => {
+            const { trackingId, headers } = tracked();
+            const controller = new AbortController();
+            const call = client.tests.echoUntilCancelled({
+                headers,
+                signal: controller.signal,
+            });
+            await call.send({ index: 7 });
+            const items = call[Symbol.asyncIterator]();
+            expect((await items.next()).value).toStrictEqual({ index: 7 });
+            controller.abort();
+            // a local abort ends the stream quietly
+            expect((await items.next()).done).toBe(true);
+            await waitForCallStatus(trackingId, 'aborted');
+        });
+
+        test('closing the client stops every handler', async () => {
+            const closingClient = new TestClient({
+                baseUrl,
+                headers: { 'x-test-header': 'test' },
+                transport,
+            });
+            const outStream = tracked();
+            const inStream = tracked();
+            const duplex = tracked();
+            const reading = (async () => {
+                for await (const _ of closingClient.tests.streamUntilCancelled({
+                    headers: outStream.headers,
+                })) {
+                    // keep reading
+                }
+            })().catch(() => {});
+            const upload = closingClient.tests.uploadUntilCancelled({
+                headers: inStream.headers,
+            });
+            upload.result.catch(() => {});
+            await upload.send({ index: 0 });
+            const echo = closingClient.tests.echoUntilCancelled({
+                headers: duplex.headers,
+            });
+            await echo.send({ index: 0 });
+            for (const { trackingId } of [outStream, inStream, duplex]) {
+                await waitForCallStatus(trackingId, 'running');
+            }
+            await closingClient.close();
+            await reading;
+            for (const { trackingId } of [outStream, inStream, duplex]) {
+                await waitForCallStatus(trackingId, 'aborted');
+            }
+        });
+    });
+
+    describe('errors partway through a stream', () => {
+        test('output stream', async () => {
+            const indexes: number[] = [];
+            const err = await expectClientError(
+                (async () => {
+                    for await (const { index } of client.tests.streamThenFail({
+                        itemCount: 3,
+                    })) {
+                        indexes.push(index);
+                    }
+                })(),
+                'FAILED_PRECONDITION',
+            );
+            // not a reconnectable error, so the items arrive once
+            expect(indexes).toStrictEqual([0, 1, 2]);
+            expect(err.message).toBe('failed partway through the stream');
+            expect(err.data).toStrictEqual({ sent: 3 });
+        });
+
+        test('input stream, while the client is still sending', async () => {
+            const call = client.tests.uploadThenFail();
+            const sends = [
+                call.send({ index: 0, fail: false }),
+                call.send({ index: 1, fail: true }),
+                call.send({ index: 2, fail: false }),
+                call.send({ index: 3, fail: false }),
+            ];
+            const err = await expectClientError(
+                call.result,
+                'FAILED_PRECONDITION',
+            );
+            expect(err.data).toStrictEqual({ index: 1 });
+            // sends after the failure may resolve or reject, but must settle
+            await Promise.allSettled(sends);
+        });
+
+        test('duplex stream, while the client is still sending', async () => {
+            const call = client.tests.echoThenFail();
+            const sends = [
+                call.send({ index: 0, fail: false }),
+                call.send({ index: 1, fail: false }),
+                call.send({ index: 2, fail: true }),
+                call.send({ index: 3, fail: false }),
+            ];
+            const echoed: number[] = [];
+            const err = await expectClientError(
+                (async () => {
+                    for await (const item of call) echoed.push(item.index);
+                })(),
+                'FAILED_PRECONDITION',
+            );
+            expect(echoed).toStrictEqual([0, 1]);
+            expect(err.data).toStrictEqual({ index: 2 });
+            await Promise.allSettled(sends);
+        });
+    });
+
+    describe('concurrency', () => {
+        test('many calls of every kind at once', async () => {
+            await Promise.all([
+                ...Array.from({ length: 20 }, async (_, i) => {
+                    const result = await client.tests.sendObject({
+                        ...input,
+                        string: `call ${i}`,
+                    });
+                    expect(result.string).toBe(`call ${i}`);
+                }),
+                ...Array.from({ length: 5 }, async () => {
+                    let count = 0;
+                    for await (const _ of client.tests.streamTenEventsThenEnd()) {
+                        count++;
+                    }
+                    expect(count).toBe(10);
+                }),
+                ...Array.from({ length: 5 }, async (_, i) => {
+                    const call = client.tests.uploadChatMessages();
+                    for (let j = 0; j <= i; j++) {
+                        await call.send(chatMessage(`${i}-${j}`));
+                    }
+                    expect((await call.end()).count).toBe(i + 1);
+                }),
+                ...Array.from({ length: 5 }, async (_, i) => {
+                    const call = client.tests.echoObjectStream();
+                    const sent = [0, 1, 2].map((j) => ({
+                        ...input,
+                        string: `${i}-${j}`,
+                    }));
+                    const reading = (async () => {
+                        const received: string[] = [];
+                        for await (const item of call) {
+                            received.push(item.string);
+                        }
+                        return received;
+                    })();
+                    for (const item of sent) await call.send(item);
+                    await call.end();
+                    expect(await reading).toStrictEqual(
+                        sent.map((item) => item.string),
+                    );
+                }),
+            ]);
+        });
+
+        test('calls share the connection the transport defines', async () => {
+            const infos = await Promise.all(
+                [0, 1, 2].map(() => client.tests.callInfo()),
+            );
+            const connectionIds = new Set(infos.map((i) => i.connectionId));
+            // every call on a WebSocket shares it, and each plain HTTP call is its own connection
+            expect(connectionIds.size).toBe(transport === 'ws' ? 1 : 3);
+        });
+    });
+
     describe('headers', () => {
+        test('custom headers, client version and transport reach the server', async () => {
+            const info = await client.tests.callInfo({
+                headers: {
+                    'x-custom-header': 'hello',
+                    'X-Mixed-Case': 'World',
+                },
+            });
+            expect(info.transport).toBe(transport);
+            expect(info.clientVersion).toBe('10');
+            expect(info.headers['x-test-header']).toBe('test');
+            expect(info.headers['x-custom-header']).toBe('hello');
+            // header names are case-insensitive and arrive lowercased
+            expect(info.headers['x-mixed-case']).toBe('World');
+        });
+
+        test('call headers override client headers', async () => {
+            const info = await client.tests.callInfo({
+                headers: { 'x-test-header': 'override' },
+            });
+            expect(info.headers['x-test-header']).toBe('override');
+        });
+
         test('can use async functions for headers', async () => {
             const asyncClient = new TestClient({
                 baseUrl,
@@ -1050,6 +1294,20 @@ describe.each(['http', 'ws'] as const)('[%s]', (transport) => {
             }
         });
     });
+});
+
+test('[http] an expired logical connection is replaced', async () => {
+    const httpClient = new TestClient({ baseUrl, headers, transport: 'http' });
+    const upload = async () => {
+        const call = httpClient.tests.uploadChatMessages();
+        await call.send(chatMessage('a'));
+        return (await call.end()).count;
+    };
+    expect(await upload()).toBe(1);
+    // the test server closes idle logical connections after 1000ms
+    await sleep(1500);
+    expect(await upload()).toBe(1);
+    await httpClient.close();
 });
 
 test('enum types resolve properly', async () => {

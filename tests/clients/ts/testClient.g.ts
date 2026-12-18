@@ -111,6 +111,20 @@ export class TestClientTestsService {
     }
 
     /**
+     * Responds with what the server knows about the call: its custom headers, client version, transport and connection.
+     */
+    callInfo(options?: ArriCallOptions): Promise<CallInfo> {
+        return this._ctx.unary(
+            jsonProcedureCodec<undefined, CallInfo>({
+                rpcName: 'tests.callInfo',
+                httpPath: '/rpcs/tests/call-info',
+                outputFromJsonString: CallInfoFromJsonString,
+            }),
+            undefined,
+            options,
+        );
+    }
+    /**
      * If the target language supports it. Generated code should mark this procedure as deprecated.
      * @deprecated
      */
@@ -141,6 +155,56 @@ export class TestClientTestsService {
                 inputToJsonString: ObjectWithEveryTypeToJsonString,
                 outputFromJsonString: ObjectWithEveryTypeFromJsonString,
             }),
+            options,
+        );
+    }
+    /**
+     * Sends back every item it receives, failing with FAILED_PRECONDITION on the first item marked fail, while the client may still be sending.
+     */
+    echoThenFail(
+        options?: ArriDuplexStreamOptions<FailingStreamItem>,
+    ): ArriDuplexStreamCall<FailingStreamItem, FailingStreamItem> {
+        return this._ctx.duplexStream(
+            jsonProcedureCodec<FailingStreamItem, FailingStreamItem>({
+                rpcName: 'tests.echoThenFail',
+                httpPath: '/rpcs/tests/echo-then-fail',
+                inputToJsonString: FailingStreamItemToJsonString,
+                outputFromJsonString: FailingStreamItemFromJsonString,
+            }),
+            options,
+        );
+    }
+    /**
+     * Sends back every item it receives until the input ends. Tracked by its x-tracking-id header.
+     */
+    echoUntilCancelled(
+        options?: ArriDuplexStreamOptions<EchoUntilCancelledItem>,
+    ): ArriDuplexStreamCall<EchoUntilCancelledItem, EchoUntilCancelledItem> {
+        return this._ctx.duplexStream(
+            jsonProcedureCodec<EchoUntilCancelledItem, EchoUntilCancelledItem>({
+                rpcName: 'tests.echoUntilCancelled',
+                httpPath: '/rpcs/tests/echo-until-cancelled',
+                inputToJsonString: EchoUntilCancelledItemToJsonString,
+                outputFromJsonString: EchoUntilCancelledItemFromJsonString,
+            }),
+            options,
+        );
+    }
+    /**
+     * Reports what happened to a tracked call's handler on the server. Tests use it to check that cancelling a call stops its handler.
+     */
+    getCallStatus(
+        input: GetCallStatusParams,
+        options?: ArriCallOptions,
+    ): Promise<GetCallStatusResponse> {
+        return this._ctx.unary(
+            jsonProcedureCodec<GetCallStatusParams, GetCallStatusResponse>({
+                rpcName: 'tests.getCallStatus',
+                httpPath: '/rpcs/tests/get-call-status',
+                inputToJsonString: GetCallStatusParamsToJsonString,
+                outputFromJsonString: GetCallStatusResponseFromJsonString,
+            }),
+            input,
             options,
         );
     }
@@ -509,6 +573,41 @@ export class TestClientTestsService {
         );
     }
     /**
+     * Sends itemCount items, then fails with FAILED_PRECONDITION. Clients should not reconnect.
+     */
+    streamThenFail(
+        input: StreamThenFailParams,
+        options?: ArriOutStreamOptions<StreamThenFailResponse>,
+    ): ArriOutputStream<StreamThenFailResponse> {
+        return this._ctx.outStream(
+            jsonProcedureCodec<StreamThenFailParams, StreamThenFailResponse>({
+                rpcName: 'tests.streamThenFail',
+                httpPath: '/rpcs/tests/stream-then-fail',
+                inputToJsonString: StreamThenFailParamsToJsonString,
+                outputFromJsonString: StreamThenFailResponseFromJsonString,
+            }),
+            input,
+            options,
+        );
+    }
+    /**
+     * Sends an item every 10ms until the call is cancelled. Tracked by its x-tracking-id header.
+     */
+    streamUntilCancelled(
+        options?: ArriOutStreamOptions<StreamUntilCancelledResponse>,
+    ): ArriOutputStream<StreamUntilCancelledResponse> {
+        return this._ctx.outStream(
+            jsonProcedureCodec<undefined, StreamUntilCancelledResponse>({
+                rpcName: 'tests.streamUntilCancelled',
+                httpPath: '/rpcs/tests/stream-until-cancelled',
+                outputFromJsonString:
+                    StreamUntilCancelledResponseFromJsonString,
+            }),
+            undefined,
+            options,
+        );
+    }
+    /**
      * Sends one message, waits pauseMs, then sends another and ends. With a pause several heartbeat intervals long, it checks that heartbeats keep an idle stream open.
      */
     streamWithPause(
@@ -538,6 +637,45 @@ export class TestClientTestsService {
                 httpPath: '/rpcs/tests/upload-chat-messages',
                 inputToJsonString: ChatMessageToJsonString,
                 outputFromJsonString: UploadChatMessagesResultFromJsonString,
+            }),
+            options,
+        );
+    }
+    /**
+     * Counts the items it receives, failing with FAILED_PRECONDITION on the first item marked fail, while the client may still be sending.
+     */
+    uploadThenFail(
+        options?: ArriCallOptions,
+    ): ArriInputStreamCall<FailingStreamItem, UploadThenFailResponse> {
+        return this._ctx.inStream(
+            jsonProcedureCodec<FailingStreamItem, UploadThenFailResponse>({
+                rpcName: 'tests.uploadThenFail',
+                httpPath: '/rpcs/tests/upload-then-fail',
+                inputToJsonString: FailingStreamItemToJsonString,
+                outputFromJsonString: UploadThenFailResponseFromJsonString,
+            }),
+            options,
+        );
+    }
+    /**
+     * Counts the items it receives until the input ends. Tracked by its x-tracking-id header.
+     */
+    uploadUntilCancelled(
+        options?: ArriCallOptions,
+    ): ArriInputStreamCall<
+        UploadUntilCancelledItem,
+        UploadUntilCancelledResponse
+    > {
+        return this._ctx.inStream(
+            jsonProcedureCodec<
+                UploadUntilCancelledItem,
+                UploadUntilCancelledResponse
+            >({
+                rpcName: 'tests.uploadUntilCancelled',
+                httpPath: '/rpcs/tests/upload-until-cancelled',
+                inputToJsonString: UploadUntilCancelledItemToJsonString,
+                outputFromJsonString:
+                    UploadUntilCancelledResponseFromJsonString,
             }),
             options,
         );
@@ -677,6 +815,134 @@ export const $$DefaultPayload: TestClientValidator<DefaultPayload> = {
     toJsonString: DefaultPayloadToJsonString,
     toUrlSearchParams: DefaultPayloadToUrlSearchParams,
     toUrlSearchParamsString: DefaultPayloadToUrlSearchParamsString,
+};
+
+export interface CallInfo {
+    transport: string;
+    connectionId: string;
+    clientVersion: string | null;
+    headers: Record<string, string>;
+}
+export function CallInfoNew(): CallInfo {
+    return {
+        transport: '',
+        connectionId: '',
+        clientVersion: null,
+        headers: {},
+    };
+}
+export function CallInfoValidate(input: unknown): input is CallInfo {
+    return (
+        isObject(input) &&
+        typeof input.transport === 'string' &&
+        typeof input.connectionId === 'string' &&
+        (typeof input.clientVersion === 'string' ||
+            input.clientVersion === null) &&
+        isObject(input.headers) &&
+        Object.values(input.headers).every(
+            (_value) => typeof _value === 'string',
+        )
+    );
+}
+export function CallInfoClone(input: CallInfo): CallInfo {
+    let _transport: string;
+    _transport = input.transport;
+    let _connectionId: string;
+    _connectionId = input.connectionId;
+    let _clientVersion: string | null;
+    _clientVersion = input.clientVersion;
+    let _headers: Record<string, string>;
+    _headers = {};
+    for (const [_key, _value] of Object.entries(input.headers)) {
+        let _headersValue: string;
+        _headersValue = _value;
+        _headers[_key] = _headersValue;
+    }
+    return {
+        transport: _transport,
+        connectionId: _connectionId,
+        clientVersion: _clientVersion,
+        headers: _headers,
+    };
+}
+export function CallInfoFromJson(input: Record<string, unknown>): CallInfo {
+    let _transport: string;
+    _transport = parseString(input.transport);
+    let _connectionId: string;
+    _connectionId = parseString(input.connectionId);
+    let _clientVersion: string | null;
+    _clientVersion = parseNullableString(input.clientVersion);
+    let _headers: Record<string, string>;
+    if (isObject(input.headers)) {
+        _headers = {};
+        for (const [_key, _value] of Object.entries(input.headers)) {
+            let _headersValue: string;
+            _headersValue = parseString(_value);
+            _headers[_key] = _headersValue;
+        }
+    } else {
+        _headers = {};
+    }
+    return {
+        transport: _transport,
+        connectionId: _connectionId,
+        clientVersion: _clientVersion,
+        headers: _headers,
+    };
+}
+export function CallInfoFromJsonString(input: string): CallInfo {
+    return CallInfoFromJson(JSON.parse(input));
+}
+export function CallInfoToJsonString(input: CallInfo): string {
+    let json = '{';
+    json += '"transport":';
+    json += serializeString(input.transport);
+    json += ',"connectionId":';
+    json += serializeString(input.connectionId);
+    json += ',"clientVersion":';
+    if (typeof input.clientVersion === 'string') {
+        json += serializeString(input.clientVersion);
+    } else {
+        json += 'null';
+    }
+    json += ',"headers":';
+    json += '{';
+    let _headersPropertyCount = 0;
+    for (const [_key, _value] of Object.entries(input.headers)) {
+        if (_headersPropertyCount !== 0) {
+            json += ',';
+        }
+        json += `${serializeString(_key)}:`;
+        json += serializeString(_value);
+        _headersPropertyCount++;
+    }
+    json += '}';
+
+    json += '}';
+    return json;
+}
+export function CallInfoToUrlSearchParams(input: CallInfo): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('transport', input.transport);
+    params.set('connectionId', input.connectionId);
+    params.set('clientVersion', `${input.clientVersion}`);
+    console.warn(
+        '[WARNING] Cannot serialize nested objects to query string. Skipping property at /CallInfo/headers.',
+    );
+    return params;
+}
+export function CallInfoToUrlSearchParamsString(input: CallInfo): string {
+    return CallInfoToUrlSearchParams(input).toString();
+}
+export const $$CallInfo: TestClientValidator<CallInfo> = {
+    new: CallInfoNew,
+    validate: CallInfoValidate,
+    clone: CallInfoClone,
+    fromJson: CallInfoFromJson,
+    fromJsonString: CallInfoFromJsonString,
+    toJsonString: CallInfoToJsonString,
+    toUrlSearchParams: CallInfoToUrlSearchParams,
+    toUrlSearchParamsString: CallInfoToUrlSearchParamsString,
 };
 
 /**
@@ -2733,6 +2999,360 @@ export const $$ObjectWithEveryTypeNestedArrayElementElement: TestClientValidator
             ObjectWithEveryTypeNestedArrayElementElementToUrlSearchParamsString,
     };
 
+export interface FailingStreamItem {
+    index: number;
+    fail: boolean;
+}
+export function FailingStreamItemNew(): FailingStreamItem {
+    return {
+        index: 0,
+        fail: false,
+    };
+}
+export function FailingStreamItemValidate(
+    input: unknown,
+): input is FailingStreamItem {
+    return (
+        isObject(input) &&
+        typeof input.index === 'number' &&
+        Number.isInteger(input.index) &&
+        input.index >= 0 &&
+        input.index <= UINT32_MAX &&
+        typeof input.fail === 'boolean'
+    );
+}
+export function FailingStreamItemClone(
+    input: FailingStreamItem,
+): FailingStreamItem {
+    let _index: number;
+    _index = input.index;
+    let _fail: boolean;
+    _fail = input.fail;
+    return {
+        index: _index,
+        fail: _fail,
+    };
+}
+export function FailingStreamItemFromJson(
+    input: Record<string, unknown>,
+): FailingStreamItem {
+    let _index: number;
+    _index = parseNumberInt(input.index, 0, UINT32_MAX);
+    let _fail: boolean;
+    _fail = parseBoolean(input.fail);
+    return {
+        index: _index,
+        fail: _fail,
+    };
+}
+export function FailingStreamItemFromJsonString(
+    input: string,
+): FailingStreamItem {
+    return FailingStreamItemFromJson(JSON.parse(input));
+}
+export function FailingStreamItemToJsonString(
+    input: FailingStreamItem,
+): string {
+    let json = '{';
+    json += '"index":';
+    json += `${input.index}`;
+    json += ',"fail":';
+    json += `${input.fail}`;
+    json += '}';
+    return json;
+}
+export function FailingStreamItemToUrlSearchParams(
+    input: FailingStreamItem,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('index', `${input.index}`);
+    params.set('fail', `${input.fail}`);
+    return params;
+}
+export function FailingStreamItemToUrlSearchParamsString(
+    input: FailingStreamItem,
+): string {
+    return FailingStreamItemToUrlSearchParams(input).toString();
+}
+export const $$FailingStreamItem: TestClientValidator<FailingStreamItem> = {
+    new: FailingStreamItemNew,
+    validate: FailingStreamItemValidate,
+    clone: FailingStreamItemClone,
+    fromJson: FailingStreamItemFromJson,
+    fromJsonString: FailingStreamItemFromJsonString,
+    toJsonString: FailingStreamItemToJsonString,
+    toUrlSearchParams: FailingStreamItemToUrlSearchParams,
+    toUrlSearchParamsString: FailingStreamItemToUrlSearchParamsString,
+};
+
+export interface EchoUntilCancelledItem {
+    index: number;
+}
+export function EchoUntilCancelledItemNew(): EchoUntilCancelledItem {
+    return {
+        index: 0,
+    };
+}
+export function EchoUntilCancelledItemValidate(
+    input: unknown,
+): input is EchoUntilCancelledItem {
+    return (
+        isObject(input) &&
+        typeof input.index === 'number' &&
+        Number.isInteger(input.index) &&
+        input.index >= 0 &&
+        input.index <= UINT32_MAX
+    );
+}
+export function EchoUntilCancelledItemClone(
+    input: EchoUntilCancelledItem,
+): EchoUntilCancelledItem {
+    let _index: number;
+    _index = input.index;
+    return {
+        index: _index,
+    };
+}
+export function EchoUntilCancelledItemFromJson(
+    input: Record<string, unknown>,
+): EchoUntilCancelledItem {
+    let _index: number;
+    _index = parseNumberInt(input.index, 0, UINT32_MAX);
+    return {
+        index: _index,
+    };
+}
+export function EchoUntilCancelledItemFromJsonString(
+    input: string,
+): EchoUntilCancelledItem {
+    return EchoUntilCancelledItemFromJson(JSON.parse(input));
+}
+export function EchoUntilCancelledItemToJsonString(
+    input: EchoUntilCancelledItem,
+): string {
+    let json = '{';
+    json += '"index":';
+    json += `${input.index}`;
+    json += '}';
+    return json;
+}
+export function EchoUntilCancelledItemToUrlSearchParams(
+    input: EchoUntilCancelledItem,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('index', `${input.index}`);
+    return params;
+}
+export function EchoUntilCancelledItemToUrlSearchParamsString(
+    input: EchoUntilCancelledItem,
+): string {
+    return EchoUntilCancelledItemToUrlSearchParams(input).toString();
+}
+export const $$EchoUntilCancelledItem: TestClientValidator<EchoUntilCancelledItem> =
+    {
+        new: EchoUntilCancelledItemNew,
+        validate: EchoUntilCancelledItemValidate,
+        clone: EchoUntilCancelledItemClone,
+        fromJson: EchoUntilCancelledItemFromJson,
+        fromJsonString: EchoUntilCancelledItemFromJsonString,
+        toJsonString: EchoUntilCancelledItemToJsonString,
+        toUrlSearchParams: EchoUntilCancelledItemToUrlSearchParams,
+        toUrlSearchParamsString: EchoUntilCancelledItemToUrlSearchParamsString,
+    };
+
+export interface GetCallStatusParams {
+    trackingId: string;
+}
+export function GetCallStatusParamsNew(): GetCallStatusParams {
+    return {
+        trackingId: '',
+    };
+}
+export function GetCallStatusParamsValidate(
+    input: unknown,
+): input is GetCallStatusParams {
+    return isObject(input) && typeof input.trackingId === 'string';
+}
+export function GetCallStatusParamsClone(
+    input: GetCallStatusParams,
+): GetCallStatusParams {
+    let _trackingId: string;
+    _trackingId = input.trackingId;
+    return {
+        trackingId: _trackingId,
+    };
+}
+export function GetCallStatusParamsFromJson(
+    input: Record<string, unknown>,
+): GetCallStatusParams {
+    let _trackingId: string;
+    _trackingId = parseString(input.trackingId);
+    return {
+        trackingId: _trackingId,
+    };
+}
+export function GetCallStatusParamsFromJsonString(
+    input: string,
+): GetCallStatusParams {
+    return GetCallStatusParamsFromJson(JSON.parse(input));
+}
+export function GetCallStatusParamsToJsonString(
+    input: GetCallStatusParams,
+): string {
+    let json = '{';
+    json += '"trackingId":';
+    json += serializeString(input.trackingId);
+    json += '}';
+    return json;
+}
+export function GetCallStatusParamsToUrlSearchParams(
+    input: GetCallStatusParams,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('trackingId', input.trackingId);
+    return params;
+}
+export function GetCallStatusParamsToUrlSearchParamsString(
+    input: GetCallStatusParams,
+): string {
+    return GetCallStatusParamsToUrlSearchParams(input).toString();
+}
+export const $$GetCallStatusParams: TestClientValidator<GetCallStatusParams> = {
+    new: GetCallStatusParamsNew,
+    validate: GetCallStatusParamsValidate,
+    clone: GetCallStatusParamsClone,
+    fromJson: GetCallStatusParamsFromJson,
+    fromJsonString: GetCallStatusParamsFromJsonString,
+    toJsonString: GetCallStatusParamsToJsonString,
+    toUrlSearchParams: GetCallStatusParamsToUrlSearchParams,
+    toUrlSearchParamsString: GetCallStatusParamsToUrlSearchParamsString,
+};
+
+export interface GetCallStatusResponse {
+    status: GetCallStatusResponseStatus;
+}
+export function GetCallStatusResponseNew(): GetCallStatusResponse {
+    return {
+        status: GetCallStatusResponseStatusNew(),
+    };
+}
+export function GetCallStatusResponseValidate(
+    input: unknown,
+): input is GetCallStatusResponse {
+    return isObject(input) && GetCallStatusResponseStatusValidate(input.status);
+}
+export function GetCallStatusResponseClone(
+    input: GetCallStatusResponse,
+): GetCallStatusResponse {
+    let _status: GetCallStatusResponseStatus;
+    _status = input.status;
+    return {
+        status: _status,
+    };
+}
+export function GetCallStatusResponseFromJson(
+    input: Record<string, unknown>,
+): GetCallStatusResponse {
+    let _status: GetCallStatusResponseStatus;
+    if (typeof input.status === 'string') {
+        _status = GetCallStatusResponseStatusFromSerialValue(input.status);
+    } else {
+        _status = GetCallStatusResponseStatusNew();
+    }
+    return {
+        status: _status,
+    };
+}
+export function GetCallStatusResponseFromJsonString(
+    input: string,
+): GetCallStatusResponse {
+    return GetCallStatusResponseFromJson(JSON.parse(input));
+}
+export function GetCallStatusResponseToJsonString(
+    input: GetCallStatusResponse,
+): string {
+    let json = '{';
+    json += '"status":';
+    json += `"${input.status}"`;
+    json += '}';
+    return json;
+}
+export function GetCallStatusResponseToUrlSearchParams(
+    input: GetCallStatusResponse,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('status', input.status);
+    return params;
+}
+export function GetCallStatusResponseToUrlSearchParamsString(
+    input: GetCallStatusResponse,
+): string {
+    return GetCallStatusResponseToUrlSearchParams(input).toString();
+}
+export const $$GetCallStatusResponse: TestClientValidator<GetCallStatusResponse> =
+    {
+        new: GetCallStatusResponseNew,
+        validate: GetCallStatusResponseValidate,
+        clone: GetCallStatusResponseClone,
+        fromJson: GetCallStatusResponseFromJson,
+        fromJsonString: GetCallStatusResponseFromJsonString,
+        toJsonString: GetCallStatusResponseToJsonString,
+        toUrlSearchParams: GetCallStatusResponseToUrlSearchParams,
+        toUrlSearchParamsString: GetCallStatusResponseToUrlSearchParamsString,
+    };
+export type GetCallStatusResponseStatus =
+    | 'unknown'
+    | 'running'
+    | 'aborted'
+    | 'completed';
+export const GetCallStatusResponseStatus = {
+    Unknown: 'unknown',
+    Running: 'running',
+    Aborted: 'aborted',
+    Completed: 'completed',
+} as const;
+export const GetCallStatusResponseStatusValues = [
+    'unknown',
+    'running',
+    'aborted',
+    'completed',
+] as const;
+export function GetCallStatusResponseStatusNew(): GetCallStatusResponseStatus {
+    return GetCallStatusResponseStatusValues[0];
+}
+export function GetCallStatusResponseStatusValidate(
+    input: unknown,
+): input is GetCallStatusResponseStatus {
+    return (
+        typeof input === 'string' &&
+        GetCallStatusResponseStatusValues.includes(input as any)
+    );
+}
+export function GetCallStatusResponseStatusFromSerialValue(
+    input: string,
+): GetCallStatusResponseStatus {
+    if (GetCallStatusResponseStatusValues.includes(input as any)) {
+        return input as GetCallStatusResponseStatus;
+    }
+    if (
+        GetCallStatusResponseStatusValues.includes(input.toLowerCase() as any)
+    ) {
+        return input.toLowerCase() as GetCallStatusResponseStatus;
+    }
+    if (
+        GetCallStatusResponseStatusValues.includes(input.toUpperCase() as any)
+    ) {
+        return input.toUpperCase() as GetCallStatusResponseStatus;
+    }
+    return 'unknown';
+}
+export const $$GetCallStatusResponseStatus: TestClientEnumValidator<GetCallStatusResponseStatus> =
+    {
+        new: GetCallStatusResponseStatusNew,
+        validate: GetCallStatusResponseStatusValidate,
+        values: GetCallStatusResponseStatusValues,
+        fromSerialValue: GetCallStatusResponseStatusFromSerialValue,
+    };
 export type DiscriminatorWithEmptyObject =
     | DiscriminatorWithEmptyObjectEmpty
     | DiscriminatorWithEmptyObjectNotEmpty;
@@ -18968,6 +19588,232 @@ export const $$StreamRetryWithNewCredentialsResponse: TestClientValidator<Stream
             StreamRetryWithNewCredentialsResponseToUrlSearchParamsString,
     };
 
+export interface StreamThenFailParams {
+    itemCount: number;
+}
+export function StreamThenFailParamsNew(): StreamThenFailParams {
+    return {
+        itemCount: 0,
+    };
+}
+export function StreamThenFailParamsValidate(
+    input: unknown,
+): input is StreamThenFailParams {
+    return (
+        isObject(input) &&
+        typeof input.itemCount === 'number' &&
+        Number.isInteger(input.itemCount) &&
+        input.itemCount >= 0 &&
+        input.itemCount <= UINT8_MAX
+    );
+}
+export function StreamThenFailParamsClone(
+    input: StreamThenFailParams,
+): StreamThenFailParams {
+    let _itemCount: number;
+    _itemCount = input.itemCount;
+    return {
+        itemCount: _itemCount,
+    };
+}
+export function StreamThenFailParamsFromJson(
+    input: Record<string, unknown>,
+): StreamThenFailParams {
+    let _itemCount: number;
+    _itemCount = parseNumberInt(input.itemCount, 0, UINT8_MAX);
+    return {
+        itemCount: _itemCount,
+    };
+}
+export function StreamThenFailParamsFromJsonString(
+    input: string,
+): StreamThenFailParams {
+    return StreamThenFailParamsFromJson(JSON.parse(input));
+}
+export function StreamThenFailParamsToJsonString(
+    input: StreamThenFailParams,
+): string {
+    let json = '{';
+    json += '"itemCount":';
+    json += `${input.itemCount}`;
+    json += '}';
+    return json;
+}
+export function StreamThenFailParamsToUrlSearchParams(
+    input: StreamThenFailParams,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('itemCount', `${input.itemCount}`);
+    return params;
+}
+export function StreamThenFailParamsToUrlSearchParamsString(
+    input: StreamThenFailParams,
+): string {
+    return StreamThenFailParamsToUrlSearchParams(input).toString();
+}
+export const $$StreamThenFailParams: TestClientValidator<StreamThenFailParams> =
+    {
+        new: StreamThenFailParamsNew,
+        validate: StreamThenFailParamsValidate,
+        clone: StreamThenFailParamsClone,
+        fromJson: StreamThenFailParamsFromJson,
+        fromJsonString: StreamThenFailParamsFromJsonString,
+        toJsonString: StreamThenFailParamsToJsonString,
+        toUrlSearchParams: StreamThenFailParamsToUrlSearchParams,
+        toUrlSearchParamsString: StreamThenFailParamsToUrlSearchParamsString,
+    };
+
+export interface StreamThenFailResponse {
+    index: number;
+}
+export function StreamThenFailResponseNew(): StreamThenFailResponse {
+    return {
+        index: 0,
+    };
+}
+export function StreamThenFailResponseValidate(
+    input: unknown,
+): input is StreamThenFailResponse {
+    return (
+        isObject(input) &&
+        typeof input.index === 'number' &&
+        Number.isInteger(input.index) &&
+        input.index >= 0 &&
+        input.index <= UINT8_MAX
+    );
+}
+export function StreamThenFailResponseClone(
+    input: StreamThenFailResponse,
+): StreamThenFailResponse {
+    let _index: number;
+    _index = input.index;
+    return {
+        index: _index,
+    };
+}
+export function StreamThenFailResponseFromJson(
+    input: Record<string, unknown>,
+): StreamThenFailResponse {
+    let _index: number;
+    _index = parseNumberInt(input.index, 0, UINT8_MAX);
+    return {
+        index: _index,
+    };
+}
+export function StreamThenFailResponseFromJsonString(
+    input: string,
+): StreamThenFailResponse {
+    return StreamThenFailResponseFromJson(JSON.parse(input));
+}
+export function StreamThenFailResponseToJsonString(
+    input: StreamThenFailResponse,
+): string {
+    let json = '{';
+    json += '"index":';
+    json += `${input.index}`;
+    json += '}';
+    return json;
+}
+export function StreamThenFailResponseToUrlSearchParams(
+    input: StreamThenFailResponse,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('index', `${input.index}`);
+    return params;
+}
+export function StreamThenFailResponseToUrlSearchParamsString(
+    input: StreamThenFailResponse,
+): string {
+    return StreamThenFailResponseToUrlSearchParams(input).toString();
+}
+export const $$StreamThenFailResponse: TestClientValidator<StreamThenFailResponse> =
+    {
+        new: StreamThenFailResponseNew,
+        validate: StreamThenFailResponseValidate,
+        clone: StreamThenFailResponseClone,
+        fromJson: StreamThenFailResponseFromJson,
+        fromJsonString: StreamThenFailResponseFromJsonString,
+        toJsonString: StreamThenFailResponseToJsonString,
+        toUrlSearchParams: StreamThenFailResponseToUrlSearchParams,
+        toUrlSearchParamsString: StreamThenFailResponseToUrlSearchParamsString,
+    };
+
+export interface StreamUntilCancelledResponse {
+    index: number;
+}
+export function StreamUntilCancelledResponseNew(): StreamUntilCancelledResponse {
+    return {
+        index: 0,
+    };
+}
+export function StreamUntilCancelledResponseValidate(
+    input: unknown,
+): input is StreamUntilCancelledResponse {
+    return (
+        isObject(input) &&
+        typeof input.index === 'number' &&
+        Number.isInteger(input.index) &&
+        input.index >= 0 &&
+        input.index <= UINT32_MAX
+    );
+}
+export function StreamUntilCancelledResponseClone(
+    input: StreamUntilCancelledResponse,
+): StreamUntilCancelledResponse {
+    let _index: number;
+    _index = input.index;
+    return {
+        index: _index,
+    };
+}
+export function StreamUntilCancelledResponseFromJson(
+    input: Record<string, unknown>,
+): StreamUntilCancelledResponse {
+    let _index: number;
+    _index = parseNumberInt(input.index, 0, UINT32_MAX);
+    return {
+        index: _index,
+    };
+}
+export function StreamUntilCancelledResponseFromJsonString(
+    input: string,
+): StreamUntilCancelledResponse {
+    return StreamUntilCancelledResponseFromJson(JSON.parse(input));
+}
+export function StreamUntilCancelledResponseToJsonString(
+    input: StreamUntilCancelledResponse,
+): string {
+    let json = '{';
+    json += '"index":';
+    json += `${input.index}`;
+    json += '}';
+    return json;
+}
+export function StreamUntilCancelledResponseToUrlSearchParams(
+    input: StreamUntilCancelledResponse,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('index', `${input.index}`);
+    return params;
+}
+export function StreamUntilCancelledResponseToUrlSearchParamsString(
+    input: StreamUntilCancelledResponse,
+): string {
+    return StreamUntilCancelledResponseToUrlSearchParams(input).toString();
+}
+export const $$StreamUntilCancelledResponse: TestClientValidator<StreamUntilCancelledResponse> =
+    {
+        new: StreamUntilCancelledResponseNew,
+        validate: StreamUntilCancelledResponseValidate,
+        clone: StreamUntilCancelledResponseClone,
+        fromJson: StreamUntilCancelledResponseFromJson,
+        fromJsonString: StreamUntilCancelledResponseFromJsonString,
+        toJsonString: StreamUntilCancelledResponseToJsonString,
+        toUrlSearchParams: StreamUntilCancelledResponseToUrlSearchParams,
+        toUrlSearchParamsString:
+            StreamUntilCancelledResponseToUrlSearchParamsString,
+    };
+
 export interface StreamWithPauseParams {
     pauseMs: number;
 }
@@ -19231,6 +20077,233 @@ export const $$UploadChatMessagesResult: TestClientValidator<UploadChatMessagesR
         toUrlSearchParams: UploadChatMessagesResultToUrlSearchParams,
         toUrlSearchParamsString:
             UploadChatMessagesResultToUrlSearchParamsString,
+    };
+
+export interface UploadThenFailResponse {
+    count: number;
+}
+export function UploadThenFailResponseNew(): UploadThenFailResponse {
+    return {
+        count: 0,
+    };
+}
+export function UploadThenFailResponseValidate(
+    input: unknown,
+): input is UploadThenFailResponse {
+    return (
+        isObject(input) &&
+        typeof input.count === 'number' &&
+        Number.isInteger(input.count) &&
+        input.count >= 0 &&
+        input.count <= UINT32_MAX
+    );
+}
+export function UploadThenFailResponseClone(
+    input: UploadThenFailResponse,
+): UploadThenFailResponse {
+    let _count: number;
+    _count = input.count;
+    return {
+        count: _count,
+    };
+}
+export function UploadThenFailResponseFromJson(
+    input: Record<string, unknown>,
+): UploadThenFailResponse {
+    let _count: number;
+    _count = parseNumberInt(input.count, 0, UINT32_MAX);
+    return {
+        count: _count,
+    };
+}
+export function UploadThenFailResponseFromJsonString(
+    input: string,
+): UploadThenFailResponse {
+    return UploadThenFailResponseFromJson(JSON.parse(input));
+}
+export function UploadThenFailResponseToJsonString(
+    input: UploadThenFailResponse,
+): string {
+    let json = '{';
+    json += '"count":';
+    json += `${input.count}`;
+    json += '}';
+    return json;
+}
+export function UploadThenFailResponseToUrlSearchParams(
+    input: UploadThenFailResponse,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('count', `${input.count}`);
+    return params;
+}
+export function UploadThenFailResponseToUrlSearchParamsString(
+    input: UploadThenFailResponse,
+): string {
+    return UploadThenFailResponseToUrlSearchParams(input).toString();
+}
+export const $$UploadThenFailResponse: TestClientValidator<UploadThenFailResponse> =
+    {
+        new: UploadThenFailResponseNew,
+        validate: UploadThenFailResponseValidate,
+        clone: UploadThenFailResponseClone,
+        fromJson: UploadThenFailResponseFromJson,
+        fromJsonString: UploadThenFailResponseFromJsonString,
+        toJsonString: UploadThenFailResponseToJsonString,
+        toUrlSearchParams: UploadThenFailResponseToUrlSearchParams,
+        toUrlSearchParamsString: UploadThenFailResponseToUrlSearchParamsString,
+    };
+
+export interface UploadUntilCancelledItem {
+    index: number;
+}
+export function UploadUntilCancelledItemNew(): UploadUntilCancelledItem {
+    return {
+        index: 0,
+    };
+}
+export function UploadUntilCancelledItemValidate(
+    input: unknown,
+): input is UploadUntilCancelledItem {
+    return (
+        isObject(input) &&
+        typeof input.index === 'number' &&
+        Number.isInteger(input.index) &&
+        input.index >= 0 &&
+        input.index <= UINT32_MAX
+    );
+}
+export function UploadUntilCancelledItemClone(
+    input: UploadUntilCancelledItem,
+): UploadUntilCancelledItem {
+    let _index: number;
+    _index = input.index;
+    return {
+        index: _index,
+    };
+}
+export function UploadUntilCancelledItemFromJson(
+    input: Record<string, unknown>,
+): UploadUntilCancelledItem {
+    let _index: number;
+    _index = parseNumberInt(input.index, 0, UINT32_MAX);
+    return {
+        index: _index,
+    };
+}
+export function UploadUntilCancelledItemFromJsonString(
+    input: string,
+): UploadUntilCancelledItem {
+    return UploadUntilCancelledItemFromJson(JSON.parse(input));
+}
+export function UploadUntilCancelledItemToJsonString(
+    input: UploadUntilCancelledItem,
+): string {
+    let json = '{';
+    json += '"index":';
+    json += `${input.index}`;
+    json += '}';
+    return json;
+}
+export function UploadUntilCancelledItemToUrlSearchParams(
+    input: UploadUntilCancelledItem,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('index', `${input.index}`);
+    return params;
+}
+export function UploadUntilCancelledItemToUrlSearchParamsString(
+    input: UploadUntilCancelledItem,
+): string {
+    return UploadUntilCancelledItemToUrlSearchParams(input).toString();
+}
+export const $$UploadUntilCancelledItem: TestClientValidator<UploadUntilCancelledItem> =
+    {
+        new: UploadUntilCancelledItemNew,
+        validate: UploadUntilCancelledItemValidate,
+        clone: UploadUntilCancelledItemClone,
+        fromJson: UploadUntilCancelledItemFromJson,
+        fromJsonString: UploadUntilCancelledItemFromJsonString,
+        toJsonString: UploadUntilCancelledItemToJsonString,
+        toUrlSearchParams: UploadUntilCancelledItemToUrlSearchParams,
+        toUrlSearchParamsString:
+            UploadUntilCancelledItemToUrlSearchParamsString,
+    };
+
+export interface UploadUntilCancelledResponse {
+    count: number;
+}
+export function UploadUntilCancelledResponseNew(): UploadUntilCancelledResponse {
+    return {
+        count: 0,
+    };
+}
+export function UploadUntilCancelledResponseValidate(
+    input: unknown,
+): input is UploadUntilCancelledResponse {
+    return (
+        isObject(input) &&
+        typeof input.count === 'number' &&
+        Number.isInteger(input.count) &&
+        input.count >= 0 &&
+        input.count <= UINT32_MAX
+    );
+}
+export function UploadUntilCancelledResponseClone(
+    input: UploadUntilCancelledResponse,
+): UploadUntilCancelledResponse {
+    let _count: number;
+    _count = input.count;
+    return {
+        count: _count,
+    };
+}
+export function UploadUntilCancelledResponseFromJson(
+    input: Record<string, unknown>,
+): UploadUntilCancelledResponse {
+    let _count: number;
+    _count = parseNumberInt(input.count, 0, UINT32_MAX);
+    return {
+        count: _count,
+    };
+}
+export function UploadUntilCancelledResponseFromJsonString(
+    input: string,
+): UploadUntilCancelledResponse {
+    return UploadUntilCancelledResponseFromJson(JSON.parse(input));
+}
+export function UploadUntilCancelledResponseToJsonString(
+    input: UploadUntilCancelledResponse,
+): string {
+    let json = '{';
+    json += '"count":';
+    json += `${input.count}`;
+    json += '}';
+    return json;
+}
+export function UploadUntilCancelledResponseToUrlSearchParams(
+    input: UploadUntilCancelledResponse,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('count', `${input.count}`);
+    return params;
+}
+export function UploadUntilCancelledResponseToUrlSearchParamsString(
+    input: UploadUntilCancelledResponse,
+): string {
+    return UploadUntilCancelledResponseToUrlSearchParams(input).toString();
+}
+export const $$UploadUntilCancelledResponse: TestClientValidator<UploadUntilCancelledResponse> =
+    {
+        new: UploadUntilCancelledResponseNew,
+        validate: UploadUntilCancelledResponseValidate,
+        clone: UploadUntilCancelledResponseClone,
+        fromJson: UploadUntilCancelledResponseFromJson,
+        fromJsonString: UploadUntilCancelledResponseFromJsonString,
+        toJsonString: UploadUntilCancelledResponseToJsonString,
+        toUrlSearchParams: UploadUntilCancelledResponseToUrlSearchParams,
+        toUrlSearchParamsString:
+            UploadUntilCancelledResponseToUrlSearchParamsString,
     };
 
 export interface UsersWatchUserInput {
