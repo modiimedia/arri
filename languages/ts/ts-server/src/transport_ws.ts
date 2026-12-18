@@ -3,6 +3,7 @@ import {
     parseClientMessage,
     PROTOCOL_VERSION,
 } from '@arrirpc/core';
+import type { WsTransportDefinition } from '@arrirpc/type-defs';
 import type { Hooks, Message, Peer } from 'crossws';
 
 import { Connection, TransportAdapter, TransportHost } from './transport';
@@ -14,6 +15,8 @@ import { MaybePromise, textEncoder } from './utils';
 export const WEBSOCKET_SUBPROTOCOL = `arrirpc.${PROTOCOL_VERSION}`;
 
 const DEFAULT_MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
+
+export const DEFAULT_WEBSOCKET_PATH = '/arri/ws';
 
 /** RFC 6455: close reasons are limited to 123 bytes of UTF-8 */
 const MAX_CLOSE_REASON_BYTES = 123;
@@ -27,6 +30,11 @@ export interface WebSocketAdapterOptions {
      * Defaults to `ws`
      */
     name?: string;
+    /**
+     * The path that accepts upgrades, e.g. `/rpcs/arri/ws`. Upgrades to any other path are rejected
+     * with a 404. Published in the app definition so clients find it. Defaults to `/arri/ws`.
+     */
+    path?: string;
     /**
      * Runs for every upgrade request before the connection opens. Return a `Response` to reject the
      * upgrade (e.g. a 401 when credentials are missing).
@@ -87,9 +95,14 @@ export class WebSocketAdapter implements TransportAdapter {
     private host: TransportHost | undefined;
     private readonly sockets = new Map<string, OpenSocket>();
     private readonly maxMessageBytes: number;
+    /**
+     * The path that accepts upgrades
+     */
+    readonly path: string;
 
     constructor(private readonly options: WebSocketAdapterOptions = {}) {
         this.name = options.name ?? 'ws';
+        this.path = normalizePath(options.path ?? DEFAULT_WEBSOCKET_PATH);
         this.maxMessageBytes =
             options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES;
         this.hooks = {
@@ -109,6 +122,10 @@ export class WebSocketAdapter implements TransportAdapter {
         this.host = host;
     }
 
+    describe(): WsTransportDefinition {
+        return { path: this.path };
+    }
+
     /**
      * The number of open sockets
      */
@@ -121,6 +138,12 @@ export class WebSocketAdapter implements TransportAdapter {
             return new Response('WebSocket adapter is not attached to an app', {
                 status: 503,
             });
+        }
+        if (normalizePath(new URL(request.url).pathname) !== this.path) {
+            return new Response(
+                `WebSocket upgrades are accepted at ${this.path}`,
+                { status: 404 },
+            );
         }
         const offeredProtocols = parseProtocolHeader(
             request.headers.get('sec-websocket-protocol'),
@@ -241,4 +264,9 @@ function truncateCloseReason(reason: string): string {
         result = result.slice(0, -1);
     }
     return `${result}...`;
+}
+
+function normalizePath(path: string): string {
+    const withSlash = path.startsWith('/') ? path : `/${path}`;
+    return withSlash.length > 1 ? withSlash.replace(/\/+$/, '') : withSlash;
 }

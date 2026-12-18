@@ -20,11 +20,10 @@ const UnionInternalGetRequest = a.union(
 
 export default defineRpc({
     description:
-        'GET requests send params through url query params. Only internally tagged unions can be represented this way.',
-    method: 'get',
-    params: UnionInternalGetRequest,
-    response: UnionInternalGetRequest,
-    handler({ params }) {
-        return params;
+        'Echoes an internally tagged union with an empty variant',
+    input: UnionInternalGetRequest,
+    output: UnionInternalGetRequest,
+    handler(input) {
+        return input;
     },
 });

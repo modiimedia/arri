@@ -1,5 +1,6 @@
 import { ArriHeaders, ServerMessage } from '@arrirpc/core';
 import { a } from '@arrirpc/schema';
+import { AppDefinition } from '@arrirpc/type-defs';
 
 import { RpcCall } from './context';
 import { ArriApp } from './core';
@@ -13,6 +14,8 @@ import {
 import { ValidatorMode } from './schemas';
 import { json, TestAdapter } from './test_adapter';
 import { ConnectionSink, TransportAdapter, TransportHost } from './transport';
+import { HttpAdapter } from './transport_http';
+import { WebSocketAdapter } from './transport_ws';
 import { textDecoder } from './utils';
 
 function decode(msg: ServerMessage | undefined): any {
@@ -1066,10 +1069,89 @@ describe('rpc registration', () => {
         app.transport(adapter);
         expect(app.getRpcs().has('arri.describe')).toBe(false);
         const client = adapter.connect();
+        app.rpc('ping', noop);
         await client.invoke('1', 'arri.describe');
         const msg = await client.waitForEnd('1');
-        expect(msg.type).toBe('ERROR');
-        expect(decode(msg)).toMatchObject({ code: 'UNIMPLEMENTED' });
+        expect(msg.type).toBe('OK');
+        const def = decode(msg) as AppDefinition;
+        expect(Object.keys(def.procedures)).toEqual(['ping']);
+    });
+
+    test('getAppDefinition describes every procedure and the types they use', () => {
+        const User = a.object('User', { id: a.string() });
+        const app = new ArriApp({ info: { version: '3' } });
+        app.transport(new HttpAdapter({ prefix: '/api' }));
+        app.transport(new WebSocketAdapter({ path: '/api/arri/ws' }));
+        app.rpc(
+            'users.getUser',
+            defineRpc({
+                description: 'Get a user',
+                input: a.object({ id: a.string() }),
+                output: User,
+                handler: () => ({ id: '' }),
+            }),
+        );
+        app.rpc(
+            'users.watchUser',
+            defineOutStreamRpc({
+                isDeprecated: true,
+                deprecatedNote: 'use users.getUser',
+                input: undefined,
+                output: User,
+                async *handler() {},
+            }),
+        );
+        app.rpc(
+            'ping',
+            defineRpc({
+                input: undefined,
+                output: undefined,
+                handler() {},
+            }),
+        );
+        app.registerDefinitions({
+            Extra: a.object('Extra', { value: a.int32() }),
+        });
+        const def = JSON.parse(JSON.stringify(app.getAppDefinition()));
+        expect(def).toEqual({
+            schemaVersion: '0.1.0',
+            info: { version: '3' },
+            transports: {
+                http: { prefix: '/api' },
+                ws: { path: '/api/arri/ws' },
+            },
+            procedures: {
+                'users.getUser': {
+                    kind: 'unary',
+                    input: 'UsersGetUserInput',
+                    output: 'User',
+                    description: 'Get a user',
+                    httpPath: '/api/users/get-user',
+                },
+                'users.watchUser': {
+                    kind: 'out_stream',
+                    output: 'User',
+                    isDeprecated: true,
+                    deprecatedNote: 'use users.getUser',
+                    httpPath: '/api/users/watch-user',
+                },
+                ping: { kind: 'unary', httpPath: '/api/ping' },
+            },
+            definitions: {
+                UsersGetUserInput: {
+                    properties: { id: { type: 'string', metadata: {} } },
+                    metadata: {},
+                },
+                User: {
+                    properties: { id: { type: 'string', metadata: {} } },
+                    metadata: { id: 'User' },
+                },
+                Extra: {
+                    properties: { value: { type: 'int32', metadata: {} } },
+                    metadata: { id: 'Extra' },
+                },
+            },
+        });
     });
 
     test('names that only resemble the reserved prefix are allowed', () => {
@@ -1230,31 +1312,6 @@ describe('connections', () => {
         await vi.waitFor(() => expect(conn.isClosed).toBe(true));
         expect(signal?.aborted).toBe(true);
         expect(app.connectionCount).toBe(0);
-    });
-
-    test('procedures can be restricted to certain transports', async () => {
-        const app = new ArriApp();
-        const http = new TestAdapter('http');
-        const ws = new TestAdapter('ws');
-        app.transport(http);
-        app.transport(ws);
-        app.rpc(
-            'wsOnly',
-            defineRpc({
-                transport: ['ws'],
-                input: undefined,
-                output: undefined,
-                handler() {},
-            }),
-        );
-        const httpClient = http.connect();
-        const wsClient = ws.connect();
-        await httpClient.invoke('1', 'wsOnly');
-        await wsClient.invoke('1', 'wsOnly');
-        expect(decode(await httpClient.waitForEnd('1')).code).toBe(
-            'PROCEDURE_NOT_FOUND',
-        );
-        expect((await wsClient.waitForEnd('1')).type).toBe('OK');
     });
 });
 

@@ -35,6 +35,11 @@ export {
     type UnaryRpc,
 } from './rpc';
 export type { ValidatorMode } from './schemas';
+export {
+    createServeHandlers,
+    type CreateServeHandlersOptions,
+    type ServeHandlers,
+} from './serve_handlers';
 export { ArriService, defineService } from './service';
 export type { InputStream } from './stream';
 export type {

@@ -23,9 +23,15 @@ import { AsyncQueue, linkSignal } from './utils';
  */
 export const WEBSOCKET_SUBPROTOCOL = `arrirpc.${PROTOCOL_VERSION}`;
 
+/**
+ * Where servers accept WebSocket upgrades unless the app definition says otherwise
+ */
+export const DEFAULT_WEBSOCKET_PATH = '/arri/ws';
+
 export interface WsDispatcherOptions {
     /**
-     * e.g. `wss://api.example.com/ws`
+     * The full URL of the server's WebSocket endpoint, e.g. `wss://api.example.com/arri/ws`. Its
+     * path is in the app definition's `transports.ws.path`.
      */
     url: string;
     /**

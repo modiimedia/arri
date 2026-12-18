@@ -234,11 +234,7 @@ export class ArriConnection implements Connection {
         }
         const procedure = this.context.getRpc(msg.rpcName);
         const rpc = procedure?.rpc;
-        if (
-            !procedure ||
-            !rpc ||
-            (rpc.transport && !rpc.transport.includes(this.transport))
-        ) {
+        if (!procedure || !rpc) {
             return reject(
                 new ArriError('PROCEDURE_NOT_FOUND', {
                     message: `procedure "${msg.rpcName}" not found`,

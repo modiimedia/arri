@@ -70,10 +70,10 @@ async function serve(options: WebSocketAdapterOptions = {}) {
     return {
         app,
         adapter,
-        url: `ws://127.0.0.1:${port}`,
+        url: `ws://127.0.0.1:${port}${adapter.path}`,
         async connect(protocols?: string | string[], query = '') {
             const client = await WsClient.connect(
-                `ws://127.0.0.1:${port}/${query}`,
+                `ws://127.0.0.1:${port}${adapter.path}${query}`,
                 protocols,
             );
             clients.push(client);
@@ -483,6 +483,19 @@ describe('handshake', () => {
             'failed to connect',
         );
         await server.connect(undefined, '?token=secret');
+        expect(server.app.connectionCount).toBe(1);
+    });
+
+    test('upgrades are only accepted at the adapter path', async () => {
+        const server = await setup({ path: 'rpcs/arri/ws/' });
+        expect(server.adapter.path).toBe('/rpcs/arri/ws');
+        expect(server.adapter.describe()).toEqual({ path: '/rpcs/arri/ws' });
+        await server.connect();
+        for (const path of ['/', '/arri/ws', '/rpcs/arri/ws/extra']) {
+            await expect(
+                WsClient.connect(server.url.replace('/rpcs/arri/ws', path)),
+            ).rejects.toThrow('failed to connect');
+        }
         expect(server.app.connectionCount).toBe(1);
     });
 

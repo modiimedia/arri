@@ -1,13 +1,21 @@
-import { a } from "@arrirpc/schema";
-import { defineError, defineRpc } from "@arrirpc/server";
+import { a } from '@arrirpc/schema';
+import { defineError, defineRpc } from '@arrirpc/server';
+
+type ErrorCode = Parameters<typeof defineError>[0];
 
 export default defineRpc({
-    params: a.object("SendErrorParams", {
-        code: a.uint16(),
+    description:
+        'Responds with an error made from the input. Use it to test how clients surface errors.',
+    input: a.object('SendErrorParams', {
+        code: a.string(),
         message: a.string(),
+        data: a.optional(a.any()),
     }),
-    response: undefined,
-    handler({ params }) {
-        throw defineError(params.code, { message: params.message });
+    output: undefined,
+    handler(input) {
+        throw defineError(input.code as ErrorCode, {
+            message: input.message,
+            data: input.data,
+        });
     },
 });

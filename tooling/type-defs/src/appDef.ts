@@ -6,30 +6,33 @@ import {
     SchemaFormProperties,
 } from './typeDef';
 
-export const HttpMethodValues = [
-    'get',
-    'post',
-    'put',
-    'patch',
-    'delete',
-    'head',
+export const SCHEMA_VERSION = '0.1.0';
+
+export const RpcKindValues = [
+    'unary',
+    'out_stream',
+    'in_stream',
+    'duplex_stream',
 ] as const;
 
-export type HttpMethod = (typeof HttpMethodValues)[number];
-export type RpcHttpMethod = Exclude<HttpMethod, 'head'>;
-export const isHttpMethod = (input: any): input is HttpMethod => {
-    if (typeof input !== 'string') {
-        return false;
-    }
-    return HttpMethodValues.includes(input as any);
-};
+/**
+ * - `unary`: one input, one output
+ * - `out_stream`: one input, a stream of outputs
+ * - `in_stream`: a stream of inputs, one output
+ * - `duplex_stream`: a stream of inputs and a stream of outputs
+ */
+export type RpcKind = (typeof RpcKindValues)[number];
 
-export const isRpcHttpMethod = (input: any): input is RpcHttpMethod => {
-    return isHttpMethod(input) && input !== 'head';
-};
+export function isRpcKind(input: unknown): input is RpcKind {
+    return (
+        typeof input === 'string' && RpcKindValues.includes(input as RpcKind)
+    );
+}
 
-export const SCHEMA_VERSION = '0.0.9';
-
+/**
+ * Describes an Arri app. Procedures and types don't depend on the transport. What each transport's
+ * client needs to know (paths, limits) is in {@link AppDefinition.transports}.
+ */
 export interface AppDefinition {
     schemaVersion: typeof SCHEMA_VERSION;
     info?: {
@@ -42,12 +45,56 @@ export interface AppDefinition {
         description?: string;
         url: string;
     };
+    /**
+     * Settings each transport's clients need, keyed by transport name (e.g. `http`, `ws`). Each
+     * server adapter writes its own entry. Code generators copy this into clients as is, and
+     * dispatchers read the entry for their transport, so a custom transport's settings reach its
+     * dispatcher without generator support.
+     */
+    transports?: TransportDefinitions;
+    /**
+     * Keyed by procedure name. Dots group procedures into services.
+     */
     procedures: Record<string, RpcDefinition<string>>;
     definitions: Record<string, Schema>;
 }
 
+export interface TransportDefinitions {
+    http?: HttpTransportDefinition;
+    ws?: WsTransportDefinition;
+    [transport: string]: Record<string, unknown> | undefined;
+}
+
+/**
+ * See the HTTP binding spec
+ */
+export interface HttpTransportDefinition {
+    [key: string]: unknown;
+    /**
+     * Prepended to the binding's own endpoints (`{prefix}/arri/connect`, ...). Procedure paths
+     * already include it (see {@link RpcDefinition.httpPath}). Defaults to `""`.
+     */
+    prefix?: string;
+    /**
+     * Procedure kinds the server doesn't serve over HTTP. Calls of these kinds fail with
+     * `UNIMPLEMENTED`. Omitted if every kind is served.
+     */
+    unsupportedKinds?: RpcKind[];
+}
+
+/**
+ * See the WebSocket binding spec
+ */
+export interface WsTransportDefinition {
+    [key: string]: unknown;
+    /**
+     * The path that accepts WebSocket upgrades. Defaults to `/arri/ws`.
+     */
+    path?: string;
+}
+
 export function isAppDefinition(input: unknown): input is AppDefinition {
-    if (typeof input !== 'object') {
+    if (typeof input !== 'object' || input === null) {
         return false;
     }
     const inputObj = input as Record<any, any>;
@@ -63,84 +110,50 @@ export function isAppDefinition(input: unknown): input is AppDefinition {
     return true;
 }
 
-export interface RpcDefinitionBase<T = string> {
-    path: string;
-    params?: T;
-    response?: T;
+export interface RpcDefinition<T = string> {
+    kind: RpcKind;
+    /**
+     * The input type, or each item of the input stream. Omitted if the procedure takes no input.
+     */
+    input?: T;
+    /**
+     * The output type, or each item of the output stream. Omitted if the procedure returns nothing.
+     */
+    output?: T;
     description?: string;
     isDeprecated?: boolean;
     deprecatedNote?: string;
     deprecatedSince?: string;
-}
-
-// procedures
-// channels
-
-export interface HttpRpcDefinition<T = string> extends RpcDefinitionBase<T> {
-    transport: 'http';
-    method: RpcHttpMethod;
-    isEventStream?: boolean;
-}
-export interface WsRpcDefinition<T = string> extends RpcDefinitionBase<T> {
-    transport: 'ws';
-}
-export interface CustomRpcDefinition<T = string> extends RpcDefinitionBase<T> {
-    transport: `custom:${string}`;
-    [key: string]: unknown;
-}
-export type RpcDefinition<T = string> =
-    | HttpRpcDefinition<T>
-    | WsRpcDefinition<T>
-    | CustomRpcDefinition<T>;
-
-export function isRpcDefinitionBase(
-    input: unknown,
-): input is RpcDefinitionBase {
-    if (typeof input !== 'object' || input === null) {
-        return false;
-    }
-    if (
-        'params' in input &&
-        typeof input.params !== 'undefined' &&
-        typeof input.params !== 'string'
-    ) {
-        return false;
-    }
-    if (
-        'response' in input &&
-        typeof input.response !== 'undefined' &&
-        typeof input.response !== 'string'
-    ) {
-        return false;
-    }
-
-    return (
-        'transport' in input &&
-        typeof input.transport === 'string' &&
-        input.transport.length > 0 &&
-        'path' in input &&
-        typeof input.path === 'string' &&
-        input.path.length > 0
-    );
+    /**
+     * The procedure's HTTP path from the server's origin, including the HTTP adapter's prefix (e.g.
+     * `/rpcs/users/get-user`). Present whenever the server has an HTTP transport. Clients use it
+     * instead of deriving a path from the name.
+     */
+    httpPath?: string;
 }
 
 export function isRpcDefinition(input: unknown): input is RpcDefinition {
-    if (!isRpcDefinitionBase(input)) {
+    if (typeof input !== 'object' || input === null) {
         return false;
     }
-    if (!('transport' in input) || typeof input.transport !== 'string') {
+    if (!('kind' in input) || !isRpcKind(input.kind)) {
         return false;
     }
-    if (input.transport === 'http') {
-        return 'method' in input && isRpcHttpMethod(input.method);
+    if (
+        'input' in input &&
+        typeof input.input !== 'undefined' &&
+        typeof input.input !== 'string'
+    ) {
+        return false;
     }
-    if (input.transport === 'ws') {
-        return true;
+    if (
+        'output' in input &&
+        typeof input.output !== 'undefined' &&
+        typeof input.output !== 'string'
+    ) {
+        return false;
     }
-    if (input.transport.startsWith('custom:')) {
-        return true;
-    }
-    return false;
+    return true;
 }
 
 export interface ServiceDefinition {
@@ -190,31 +203,30 @@ export function createAppDefinition(input: AppDefinitionHelper): AppDefinition {
     const definitions = { ...input.definitions };
     const procedures: AppDefinition['procedures'] = {};
     for (const key of Object.keys(input.procedures)) {
-        const def = input.procedures[key]!;
-        let paramName: string | undefined;
-        if (def.params) {
-            paramName =
-                def.params.metadata?.id ??
-                pascalCase(`${key.split('.').join('_')}Params`);
-            definitions[paramName] = def.params;
+        const { input: inputSchema, output: outputSchema, ...def } =
+            input.procedures[key]!;
+        let inputName: string | undefined;
+        if (inputSchema) {
+            inputName =
+                inputSchema.metadata?.id ??
+                pascalCase(`${key.split('.').join('_')}Input`);
+            definitions[inputName] = inputSchema;
         }
-        let responseName: string | undefined;
-        if (def.response) {
-            responseName =
-                def.response.metadata?.id ??
-                pascalCase(`${key.split('.').join('_')}Response`);
-            definitions[responseName] = def.response;
+        let outputName: string | undefined;
+        if (outputSchema) {
+            outputName =
+                outputSchema.metadata?.id ??
+                pascalCase(`${key.split('.').join('_')}Output`);
+            definitions[outputName] = outputSchema;
         }
-        delete def.params;
-        delete def.response;
         procedures[key] = {
             ...def,
-            params: paramName,
-            response: responseName,
+            input: inputName,
+            output: outputName,
         };
     }
     const result: AppDefinition = {
-        schemaVersion: '0.0.9',
+        schemaVersion: SCHEMA_VERSION,
         ...input,
         procedures,
         definitions,

@@ -1,6 +1,5 @@
 import { a } from "@arrirpc/schema";
-import { defineEventStreamRpc } from "@arrirpc/server";
-import { randomUUID } from "crypto";
+import { defineOutStreamRpc } from "@arrirpc/server";
 
 export const TestUserSettingsSchema = a.object(
     {
@@ -53,15 +52,15 @@ const TestUser = a.object({
 
 export type TestUser = a.infer<typeof TestUser>;
 
-export default defineEventStreamRpc({
-    params: a.object({
+export default defineOutStreamRpc({
+    description: 'Sends the user ten times, then ends the stream',
+    input: a.object({
         userId: a.string(),
     }),
-    response: TestUser,
-    async handler({ params, stream }) {
-        stream.send();
+    output: TestUser,
+    async *handler(input) {
         const user: TestUser = {
-            id: params.userId,
+            id: input.userId,
             role: "standard",
             photo: null,
             createdAt: new Date(),
@@ -76,18 +75,9 @@ export default defineEventStreamRpc({
             metadata: {},
             randomList: [],
         };
-        await stream.push(user, randomUUID());
-        let count = 1;
-
-        const interval = setInterval(async () => {
-            await stream.push(user, randomUUID());
-            count++;
-            if (count >= 10) {
-                await stream.close();
-            }
-        }, 500);
-        stream.onClosed(() => {
-            clearInterval(interval);
-        });
+        for (let i = 0; i < 10; i++) {
+            if (i > 0) await new Promise((resolve) => setTimeout(resolve, 10));
+            yield user;
+        }
     },
 });

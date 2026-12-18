@@ -1,7 +1,3 @@
-import { createServer, IncomingMessage, ServerResponse } from 'node:http';
-import { AddressInfo } from 'node:net';
-import { Readable } from 'node:stream';
-
 import { a } from '@arrirpc/schema';
 import {
     ArriApp,
@@ -14,19 +10,11 @@ import {
     HttpAdapter,
     HttpAdapterOptions,
     WebSocketAdapter,
+    WebSocketAdapterOptions,
 } from '@arrirpc/server';
-import nodeAdapter from 'crossws/adapters/node';
+import { serve as serveApp } from '@arrirpc/server/serve';
 
-import {
-    callDuplexStream,
-    callInStream,
-    callOutStream,
-    callUnary,
-    ProcedureCodec,
-} from './calls';
-import { RpcDispatcher } from './dispatcher';
-import { HttpDispatcher } from './dispatcher_http';
-import { WsDispatcher } from './dispatcher_ws';
+import { ArriClientConfig, ArriClientContext, ProcedureCodec } from './client';
 import { ArriClientError } from './errors';
 import { textDecoder, textEncoder } from './utils';
 
@@ -76,10 +64,13 @@ const NumSchema = a.object({ n: a.int32() });
 /**
  * A v2 server with HTTP and WebSockets on one port
  */
-async function serve(httpOptions?: HttpAdapterOptions) {
+async function serve(
+    httpOptions?: HttpAdapterOptions,
+    wsOptions?: WebSocketAdapterOptions,
+) {
     const app = new ArriApp();
     const http = new HttpAdapter(httpOptions);
-    const ws = new WebSocketAdapter();
+    const ws = new WebSocketAdapter(wsOptions);
     app.transport(http);
     app.transport(ws);
     const state = { streamsFinished: 0, inputsSeen: [] as number[] };
@@ -231,13 +222,14 @@ async function serve(httpOptions?: HttpAdapterOptions) {
     );
     app.service(secure);
 
-    const wsNode = nodeAdapter({ hooks: ws.hooks });
-    const server = createServer(toNodeHandler((req) => http.fetch(req)));
-    server.on('upgrade', (req, socket, head) => {
-        void wsNode.handleUpgrade(req, socket, head);
+    const server = serveApp(app, {
+        port: 0,
+        hostname: '127.0.0.1',
+        silent: true,
+        gracefulShutdown: false,
     });
-    await new Promise<void>((res) => server.listen(0, '127.0.0.1', res));
-    const { port } = server.address() as AddressInfo;
+    await server.ready();
+    const port = Number(new URL(server.url!).port);
     await app.start();
     return {
         app,
@@ -245,57 +237,8 @@ async function serve(httpOptions?: HttpAdapterOptions) {
         port,
         async close() {
             await app.stop({ graceful: false });
-            await wsNode.closeAll?.();
-            server.closeAllConnections();
-            await new Promise((res) => server.close(res));
+            await server.close(true);
         },
-    };
-}
-
-/**
- * Bridges Node's HTTP server to a fetch handler, the way srvx and similar libraries do
- */
-function toNodeHandler(handler: (request: Request) => Promise<Response>) {
-    return async (req: IncomingMessage, res: ServerResponse) => {
-        const controller = new AbortController();
-        res.on('close', () => {
-            if (!res.writableFinished) controller.abort();
-        });
-        const headers = new Headers();
-        for (const [key, value] of Object.entries(req.headers)) {
-            if (value === undefined) continue;
-            headers.set(key, Array.isArray(value) ? value.join(', ') : value);
-        }
-        const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
-        const response = await handler(
-            new Request(`http://${req.headers.host}${req.url}`, {
-                method: req.method,
-                headers,
-                body: hasBody
-                    ? (Readable.toWeb(req) as unknown as ReadableStream)
-                    : undefined,
-                signal: controller.signal,
-                duplex: 'half',
-            } as RequestInit),
-        );
-        res.writeHead(response.status, Object.fromEntries(response.headers));
-        res.flushHeaders();
-        if (!response.body) {
-            res.end();
-            return;
-        }
-        const reader = response.body.getReader();
-        res.on('close', () => void reader.cancel().catch(() => {}));
-        try {
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                res.write(value);
-            }
-        } catch {
-            // the client went away
-        }
-        res.end();
     };
 }
 
@@ -308,32 +251,32 @@ afterEach(async () => {
 async function setup(
     transport: 'http' | 'ws',
     httpOptions?: HttpAdapterOptions,
+    config: ArriClientConfig = {},
 ) {
     const server = await serve(httpOptions);
-    const dispatcher: RpcDispatcher =
-        transport === 'http'
-            ? new HttpDispatcher({ baseUrl: `http://127.0.0.1:${server.port}` })
-            : new WsDispatcher({ url: `ws://127.0.0.1:${server.port}` });
-    cleanup.push(server.close, () => dispatcher.close());
-    return { ...server, dispatcher };
+    const ctx = new ArriClientContext({
+        baseUrl: `http://127.0.0.1:${server.port}`,
+        transport,
+        ...config,
+    });
+    cleanup.push(server.close, () => ctx.close());
+    return { ...server, ctx };
 }
 
 describe.each(['http', 'ws'] as const)('%s dispatcher', (transport) => {
     test('unary', async () => {
-        const { dispatcher } = await setup(transport);
-        expect(
-            await callUnary(dispatcher, json<Num, Num>('echo'), { n: 5 }),
-        ).toEqual({ n: 5 });
-        expect(
-            await callUnary(dispatcher, json('ping'), undefined),
-        ).toBeUndefined();
+        const { ctx } = await setup(transport);
+        expect(await ctx.unary(json<Num, Num>('echo'), { n: 5 })).toEqual({
+            n: 5,
+        });
+        expect(await ctx.unary(json('ping'), undefined)).toBeUndefined();
     });
 
     test('concurrent calls', async () => {
-        const { dispatcher } = await setup(transport);
+        const { ctx } = await setup(transport);
         const results = await Promise.all(
             Array.from({ length: 20 }, (_, n) =>
-                callUnary(dispatcher, json<Num, Num>('echo'), { n }),
+                ctx.unary(json<Num, Num>('echo'), { n }),
             ),
         );
         expect(results.map((r) => r.n)).toEqual(
@@ -342,18 +285,18 @@ describe.each(['http', 'ws'] as const)('%s dispatcher', (transport) => {
     });
 
     test('custom headers reach the handler on every transport', async () => {
-        const { dispatcher } = await setup(transport);
+        const { ctx } = await setup(transport);
         expect(
-            await callUnary(dispatcher, json('whoami'), undefined, {
+            await ctx.unary(json('whoami'), undefined, {
                 headers: { authorization: 'Bearer abc' },
             }),
         ).toEqual({ authorization: 'Bearer abc', transport });
     });
 
     test('errors from the server', async () => {
-        const { dispatcher } = await setup(transport);
+        const { ctx } = await setup(transport);
         const err = await expectError(
-            callUnary(dispatcher, json('users.getUser'), undefined),
+            ctx.unary(json('users.getUser'), undefined),
             {
                 code: 'NOT_FOUND',
                 message: 'no such user',
@@ -362,19 +305,18 @@ describe.each(['http', 'ws'] as const)('%s dispatcher', (transport) => {
             },
         );
         expect(err.httpStatus).toBe(transport === 'http' ? 404 : undefined);
-        await expectError(
-            callUnary(dispatcher, json<unknown, Num>('echo'), { n: 'one' }),
-            { code: 'INVALID_INPUT' },
-        );
-        await expectError(callUnary(dispatcher, json('nope'), undefined), {
+        await expectError(ctx.unary(json<unknown, Num>('echo'), { n: 'one' }), {
+            code: 'INVALID_INPUT',
+        });
+        await expectError(ctx.unary(json('nope'), undefined), {
             code: 'PROCEDURE_NOT_FOUND',
         });
     });
 
     test('aborting the signal cancels the call', async () => {
-        const { dispatcher, app } = await setup(transport);
+        const { ctx, app } = await setup(transport);
         const controller = new AbortController();
-        const call = callUnary(dispatcher, json('waitForever'), undefined, {
+        const call = ctx.unary(json('waitForever'), undefined, {
             signal: controller.signal,
         });
         await sleep(20);
@@ -388,10 +330,9 @@ describe.each(['http', 'ws'] as const)('%s dispatcher', (transport) => {
 
     describe('output streams', () => {
         test('every item, then the end', async () => {
-            const { dispatcher } = await setup(transport);
+            const { ctx } = await setup(transport);
             const items: Num[] = [];
-            for await (const item of callOutStream(
-                dispatcher,
+            for await (const item of ctx.outStream(
                 json<{ max: number }, Num>('countTo'),
                 { max: 3 },
             )) {
@@ -401,10 +342,9 @@ describe.each(['http', 'ws'] as const)('%s dispatcher', (transport) => {
         });
 
         test('an empty stream', async () => {
-            const { dispatcher } = await setup(transport);
+            const { ctx } = await setup(transport);
             const items: Num[] = [];
-            for await (const item of callOutStream(
-                dispatcher,
+            for await (const item of ctx.outStream(
                 json<{ max: number }, Num>('countTo'),
                 { max: 0 },
             )) {
@@ -414,11 +354,10 @@ describe.each(['http', 'ws'] as const)('%s dispatcher', (transport) => {
         });
 
         test('an error mid-stream', async () => {
-            const { dispatcher } = await setup(transport);
+            const { ctx } = await setup(transport);
             const items: Num[] = [];
             const iterate = async () => {
-                for await (const item of callOutStream(
-                    dispatcher,
+                for await (const item of ctx.outStream(
                     json<undefined, Num>('failMidStream'),
                     undefined,
                 )) {
@@ -433,9 +372,8 @@ describe.each(['http', 'ws'] as const)('%s dispatcher', (transport) => {
         });
 
         test('breaking out of the loop cancels the call', async () => {
-            const { dispatcher, state } = await setup(transport);
-            for await (const item of callOutStream(
-                dispatcher,
+            const { ctx, state } = await setup(transport);
+            for await (const item of ctx.outStream(
                 json<undefined, Num>('tick'),
                 undefined,
             )) {
@@ -444,35 +382,107 @@ describe.each(['http', 'ws'] as const)('%s dispatcher', (transport) => {
             await waitFor(() => state.streamsFinished === 1);
         });
 
-        test('cancel() ends iteration with CANCELLED', async () => {
-            const { dispatcher, state } = await setup(transport);
-            const stream = callOutStream(
-                dispatcher,
+        test('cancel() ends iteration quietly', async () => {
+            const { ctx, state } = await setup(transport);
+            const onError = vi.fn();
+            const stream = ctx.outStream(
                 json<undefined, Num>('tick'),
                 undefined,
+                { onError },
             );
-            const iterate = async () => {
-                for await (const item of stream) {
-                    if (item.n === 1) stream.cancel();
-                }
-            };
-            await expectError(iterate(), { code: 'CANCELLED' });
+            const items: number[] = [];
+            for await (const item of stream) {
+                items.push(item.n);
+                if (item.n === 1) stream.cancel();
+            }
+            expect(items).toEqual([0, 1]);
+            expect(onError).not.toHaveBeenCalled();
+            await waitFor(() => state.streamsFinished === 1);
+        });
+
+        test('push mode: onMessage, onOpen, onClose', async () => {
+            const { ctx } = await setup(transport);
+            const events: string[] = [];
+            const closed = new Promise<void>((resolve) => {
+                ctx.outStream(
+                    json<{ max: number }, Num>('countTo'),
+                    { max: 2 },
+                    {
+                        onOpen: () => events.push('open'),
+                        onMessage: (item) => events.push(`item ${item.n}`),
+                        onError: (err) => events.push(`error ${err.code}`),
+                        onClose: () => {
+                            events.push('close');
+                            resolve();
+                        },
+                    },
+                );
+            });
+            await closed;
+            expect(events).toEqual(['open', 'item 1', 'item 2', 'close']);
+        });
+
+        test('push mode: errors go to onError and the client onError', async () => {
+            const clientOnError = vi.fn();
+            const { ctx } = await setup(transport, undefined, {
+                onError: clientOnError,
+            });
+            const err = await new Promise<ArriClientError>((resolve) => {
+                ctx.outStream(
+                    json<undefined, Num>('failMidStream'),
+                    undefined,
+                    {
+                        onMessage: () => {},
+                        onError: resolve,
+                    },
+                );
+            });
+            expect(err.code).toBe('INTERNAL');
+            expect(clientOnError).toHaveBeenCalledWith(err);
+        });
+
+        test('push mode: a stream consumed by onMessage cannot be iterated', async () => {
+            const { ctx } = await setup(transport);
+            const stream = ctx.outStream(
+                json<undefined, Num>('tick'),
+                undefined,
+                { onMessage: () => {} },
+            );
+            expect(() => stream[Symbol.asyncIterator]()).toThrow(
+                /consumed by onMessage/,
+            );
+            stream.cancel();
+        });
+
+        test('aborting the signal ends the stream quietly', async () => {
+            const { ctx, state } = await setup(transport);
+            const controller = new AbortController();
+            const items: number[] = [];
+            for await (const item of ctx.outStream(
+                json<undefined, Num>('tick'),
+                undefined,
+                { signal: controller.signal },
+            )) {
+                items.push(item.n);
+                if (item.n === 1) controller.abort();
+            }
+            expect(items).toEqual([0, 1]);
             await waitFor(() => state.streamsFinished === 1);
         });
     });
 
     describe('input streams', () => {
         test('send, end, result', async () => {
-            const { dispatcher, state } = await setup(transport);
-            const call = callInStream(dispatcher, json<Num, Num>('sum'));
+            const { ctx, state } = await setup(transport);
+            const call = ctx.inStream(json<Num, Num>('sum'));
             for (const n of [1, 2, 3, 4]) await call.send({ n });
             expect(await call.end()).toEqual({ n: 10 });
             expect(state.inputsSeen).toEqual([1, 2, 3, 4]);
         });
 
         test('items sent without waiting arrive in order', async () => {
-            const { dispatcher, state } = await setup(transport);
-            const call = callInStream(dispatcher, json<Num, Num>('sum'));
+            const { ctx, state } = await setup(transport);
+            const call = ctx.inStream(json<Num, Num>('sum'));
             const sends = Array.from({ length: 30 }, (_, n) =>
                 call.send({ n }),
             );
@@ -485,21 +495,21 @@ describe.each(['http', 'ws'] as const)('%s dispatcher', (transport) => {
         });
 
         test('the server may respond before the input ends', async () => {
-            const { dispatcher } = await setup(transport);
-            const call = callInStream(dispatcher, json<Num, Num>('first'));
+            const { ctx } = await setup(transport);
+            const call = ctx.inStream(json<Num, Num>('first'));
             await call.send({ n: 7 });
             expect(await call.result).toEqual({ n: 7 });
             expect(await call.end()).toEqual({ n: 7 });
         });
 
         test('middleware rejecting the call', async () => {
-            const { dispatcher } = await setup(transport);
-            const call = callInStream(dispatcher, json<Num, Num>('secure.sum'));
+            const { ctx } = await setup(transport);
+            const call = ctx.inStream(json<Num, Num>('secure.sum'));
             await expectError(call.result, {
                 code: 'UNAUTHENTICATED',
                 message: 'bad token',
             });
-            const ok = callInStream(dispatcher, json<Num, Num>('secure.sum'), {
+            const ok = ctx.inStream(json<Num, Num>('secure.sum'), {
                 headers: { authorization: 'Bearer ok' },
             });
             await ok.send({ n: 2 });
@@ -507,8 +517,8 @@ describe.each(['http', 'ws'] as const)('%s dispatcher', (transport) => {
         });
 
         test('cancel', async () => {
-            const { dispatcher } = await setup(transport);
-            const call = callInStream(dispatcher, json<Num, Num>('sum'));
+            const { ctx } = await setup(transport);
+            const call = ctx.inStream(json<Num, Num>('sum'));
             await call.send({ n: 1 });
             call.cancel('changed my mind');
             await expectError(call.result, {
@@ -519,8 +529,8 @@ describe.each(['http', 'ws'] as const)('%s dispatcher', (transport) => {
     });
 
     test('bidirectional stream', async () => {
-        const { dispatcher } = await setup(transport);
-        const call = callDuplexStream(dispatcher, json<Num, Num>('times10'));
+        const { ctx } = await setup(transport);
+        const call = ctx.duplexStream(json<Num, Num>('times10'));
         const iterator = call[Symbol.asyncIterator]();
         await call.send({ n: 1 });
         expect((await iterator.next()).value).toEqual({ n: 10 });
@@ -531,47 +541,197 @@ describe.each(['http', 'ws'] as const)('%s dispatcher', (transport) => {
     });
 
     test('the dispatcher reconnects after close()', async () => {
-        const { dispatcher } = await setup(transport);
-        const call = callInStream(dispatcher, json<Num, Num>('sum'));
+        const { ctx } = await setup(transport);
+        const call = ctx.inStream(json<Num, Num>('sum'));
         await call.send({ n: 1 });
-        await dispatcher.close();
+        await ctx.close();
         await expectError(call.result, { code: 'CANCELLED' });
-        expect(
-            await callUnary(dispatcher, json<Num, Num>('echo'), { n: 3 }),
-        ).toEqual({ n: 3 });
-        const again = callInStream(dispatcher, json<Num, Num>('sum'));
+        expect(await ctx.unary(json<Num, Num>('echo'), { n: 3 })).toEqual({
+            n: 3,
+        });
+        const again = ctx.inStream(json<Num, Num>('sum'));
         await again.send({ n: 4 });
         expect(await again.end()).toEqual({ n: 4 });
     });
 
+    test('headers can come from an async function', async () => {
+        const { ctx: base, port } = await setup(transport);
+        await base.close();
+        let token = 0;
+        const ctx = new ArriClientContext({
+            baseUrl: `http://127.0.0.1:${port}`,
+            transport,
+            headers: async () => {
+                await sleep(1);
+                token++;
+                return { authorization: `Bearer ${token}` };
+            },
+        });
+        cleanup.push(() => ctx.close());
+        expect(await ctx.unary(json('whoami'), undefined)).toMatchObject({
+            authorization: 'Bearer 1',
+        });
+        // per-call headers win
+        expect(
+            await ctx.unary(json('whoami'), undefined, {
+                headers: { authorization: 'Bearer override' },
+            }),
+        ).toMatchObject({ authorization: 'Bearer override' });
+        const sum = ctx.inStream(json<Num, Num>('secure.sum'), {
+            headers: { authorization: 'Bearer ok' },
+        });
+        await sum.send({ n: 5 });
+        expect(await sum.end()).toEqual({ n: 5 });
+    });
+
+    test('the client onError hook sees every failed call', async () => {
+        const onError = vi.fn();
+        const { ctx } = await setup(transport, undefined, { onError });
+        await expectError(ctx.unary(json('users.getUser'), undefined), {
+            code: 'NOT_FOUND',
+        });
+        expect(onError).toHaveBeenCalledTimes(1);
+        expect(onError.mock.calls[0]![0]).toMatchObject({ code: 'NOT_FOUND' });
+    });
+
     test('an unreachable server is a CONNECTION_ERROR', async () => {
-        const dispatcher: RpcDispatcher =
-            transport === 'http'
-                ? new HttpDispatcher({ baseUrl: 'http://127.0.0.1:1' })
-                : new WsDispatcher({ url: 'ws://127.0.0.1:1' });
-        await expectError(
-            callUnary(dispatcher, json<Num, Num>('echo'), { n: 1 }),
-            { code: 'CONNECTION_ERROR' },
+        const ctx = new ArriClientContext({
+            baseUrl: 'http://127.0.0.1:1',
+            transport,
+        });
+        await expectError(ctx.unary(json<Num, Num>('echo'), { n: 1 }), {
+            code: 'CONNECTION_ERROR',
+        });
+    });
+});
+
+describe('app definition transports', () => {
+    test('a context built from the app definition reaches every endpoint', async () => {
+        const server = await serve(
+            { prefix: '/rpcs' },
+            { path: '/rpcs/socket' },
         );
+        cleanup.push(server.close);
+        const def = server.app.getAppDefinition();
+        expect(def.transports).toEqual({
+            http: { prefix: '/rpcs', unsupportedKinds: undefined },
+            ws: { path: '/rpcs/socket' },
+        });
+        const ctx = new ArriClientContext(
+            { baseUrl: `http://127.0.0.1:${server.port}` },
+            { transports: def.transports },
+        );
+        cleanup.push(() => ctx.close());
+        const echo = {
+            ...json<Num, Num>('echo'),
+            httpPath: def.procedures['echo']!.httpPath,
+        };
+        expect(echo.httpPath).toBe('/rpcs/echo');
+        for (const transport of ['http', 'ws']) {
+            expect(await ctx.unary(echo, { n: 3 }, { transport })).toEqual({
+                n: 3,
+            });
+            const call = ctx.inStream(json<Num, Num>('sum'), { transport });
+            await call.send({ n: 4 });
+            expect(await call.end()).toEqual({ n: 4 });
+        }
+    });
+
+    test('the WebSocket path defaults to /arri/ws', async () => {
+        const server = await serve();
+        cleanup.push(server.close);
+        expect(server.app.getAppDefinition().transports?.ws).toEqual({
+            path: '/arri/ws',
+        });
+        const ctx = new ArriClientContext({
+            baseUrl: `http://127.0.0.1:${server.port}/`,
+            transport: 'ws',
+        });
+        cleanup.push(() => ctx.close());
+        expect(await ctx.unary(json<Num, Num>('echo'), { n: 1 })).toEqual({
+            n: 1,
+        });
     });
 });
 
 describe('http dispatcher', () => {
+    test("uses the definition's httpPath when given", async () => {
+        const { ctx } = await setup('http', {
+            getRpcPath: (rpcName) => `/custom/${rpcName}`,
+        });
+        await expectError(ctx.unary(json<Num, Num>('echo'), { n: 1 }), {
+            code: 'PROCEDURE_NOT_FOUND',
+        });
+        expect(
+            await ctx.unary(
+                { ...json<Num, Num>('echo'), httpPath: '/custom/echo' },
+                { n: 1 },
+            ),
+        ).toEqual({ n: 1 });
+    });
+
+    test('with no httpPath, paths are derived under the prefix', async () => {
+        const server = await serve({ prefix: '/api' });
+        cleanup.push(server.close);
+        const ctx = new ArriClientContext(
+            { baseUrl: `http://127.0.0.1:${server.port}` },
+            { transports: { http: { prefix: '/api' } } },
+        );
+        cleanup.push(() => ctx.close());
+        expect(await ctx.unary(json<Num, Num>('echo'), { n: 1 })).toEqual({
+            n: 1,
+        });
+        // split calls use the binding endpoints under the prefix
+        const call = ctx.inStream(json<Num, Num>('sum'));
+        await call.send({ n: 2 });
+        expect(await call.end()).toEqual({ n: 2 });
+    });
+
+    test('unsupported kinds fail with UNIMPLEMENTED without a request', async () => {
+        let requests = 0;
+        const ctx = new ArriClientContext(
+            {
+                baseUrl: 'http://example.test',
+                fetch: () => {
+                    requests++;
+                    return Promise.resolve(new Response(null));
+                },
+            },
+            {
+                transports: {
+                    http: { unsupportedKinds: ['in_stream', 'duplex_stream'] },
+                },
+            },
+        );
+        const call = ctx.inStream(json<Num, Num>('sum'));
+        await expectError(call.result, { code: 'UNIMPLEMENTED' });
+        const duplex = ctx.duplexStream(json<Num, Num>('times10'));
+        await expectError(
+            (async () => {
+                for await (const _ of duplex) {
+                    // nothing
+                }
+            })(),
+            { code: 'UNIMPLEMENTED' },
+        );
+        expect(requests).toBe(0);
+    });
+
     test('an expired logical connection is replaced without failing the call', async () => {
-        const { dispatcher } = await setup('http', {
+        const { ctx } = await setup('http', {
             connectionIdleTimeoutMs: 20,
         });
-        const first = callInStream(dispatcher, json<Num, Num>('sum'));
+        const first = ctx.inStream(json<Num, Num>('sum'));
         await first.send({ n: 1 });
         expect(await first.end()).toEqual({ n: 1 });
         await sleep(60);
-        const second = callInStream(dispatcher, json<Num, Num>('sum'));
+        const second = ctx.inStream(json<Num, Num>('sum'));
         await second.send({ n: 2 });
         expect(await second.end()).toEqual({ n: 2 });
     });
 
     test('a non-Arri error response is mapped from its status', async () => {
-        const dispatcher = new HttpDispatcher({
+        const ctx = new ArriClientContext({
             baseUrl: 'http://example.test',
             fetch: () =>
                 Promise.resolve(
@@ -582,7 +742,7 @@ describe('http dispatcher', () => {
                 ),
         });
         const err = await expectError(
-            callUnary(dispatcher, json<Num, Num>('echo'), { n: 1 }),
+            ctx.unary(json<Num, Num>('echo'), { n: 1 }),
             { code: 'UNAVAILABLE', httpStatus: 502 },
         );
         expect(err.responseBody).toBe('<h1>Bad Gateway</h1>');

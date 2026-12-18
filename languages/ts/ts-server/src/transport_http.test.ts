@@ -1,9 +1,7 @@
-import { createServer, IncomingMessage, ServerResponse } from 'node:http';
-import { AddressInfo } from 'node:net';
-import { Readable } from 'node:stream';
 
 import { ArriHeaders, ClientMessage, encodeMessage } from '@arrirpc/core';
 import { a } from '@arrirpc/schema';
+import { serve as srvxServe } from 'srvx';
 
 import { RpcCall } from './context';
 import { ArriApp } from './core';
@@ -404,8 +402,8 @@ describe('routing', () => {
         const { post, adapter } = setup();
         expect(adapter.getRoutes().get('/arri/describe')).toBe('arri.describe');
         const res = await post('/arri/describe');
-        expect(res.status).toBe(501);
-        expect(await res.json()).toMatchObject({ code: 'UNIMPLEMENTED' });
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({ schemaVersion: '0.1.0' });
     });
 
     test('the /arri/ path space is reserved', async () => {
@@ -453,18 +451,31 @@ describe('routing', () => {
         expect(await res.json()).toEqual({ ok: true });
     });
 
-    test('procedures restricted to other transports are not routed', async () => {
-        const { app, post } = setup();
-        app.rpc(
-            'wsOnly',
-            defineRpc({
-                transport: ['ws'],
-                input: undefined,
-                output: undefined,
-                handler() {},
-            }),
+    test('httpPath includes the prefix', () => {
+        const { adapter } = setup({ prefix: '/api/' });
+        expect(adapter.getHttpPath('users.getUser')).toBe(
+            '/api/users/get-user',
         );
-        expect((await post('/ws-only')).status).toBe(404);
+        expect(adapter.getHttpPath('missing')).toBe(undefined);
+        expect(adapter.describe()).toEqual({
+            prefix: '/api',
+            unsupportedKinds: undefined,
+        });
+    });
+
+    test('with splitCalls off, input streams are UNIMPLEMENTED and the binding endpoints are gone', async () => {
+        const { adapter, post } = setup({ splitCalls: false });
+        expect(adapter.describe().unsupportedKinds).toEqual([
+            'in_stream',
+            'duplex_stream',
+        ]);
+        for (const path of ['/sum', '/echo']) {
+            const res = await post(path);
+            expect(await res.json()).toMatchObject({ code: 'UNIMPLEMENTED' });
+        }
+        expect((await post('/arri/connect')).status).toBe(404);
+        const res = await post('/users/get-user', { body: { id: '1' } });
+        expect(res.status).toBe(200);
     });
 });
 
@@ -1180,65 +1191,23 @@ describe('split calls', () => {
     });
 });
 
-/**
- * Bridges Node's HTTP server to `adapter.fetch`, the way srvx and similar libraries do.
- */
-function toNodeHandler(fetch: (request: Request) => Promise<Response>) {
-    return async (req: IncomingMessage, res: ServerResponse) => {
-        const controller = new AbortController();
-        res.on('close', () => {
-            if (!res.writableFinished) controller.abort();
-        });
-        const headers = new Headers();
-        for (const [key, value] of Object.entries(req.headers)) {
-            if (value === undefined) continue;
-            headers.set(key, Array.isArray(value) ? value.join(', ') : value);
-        }
-        const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
-        const request = new Request(`http://${req.headers.host}${req.url}`, {
-            method: req.method,
-            headers,
-            body: hasBody
-                ? (Readable.toWeb(req) as unknown as ReadableStream)
-                : undefined,
-            signal: controller.signal,
-            // required by Node for streaming request bodies
-            duplex: 'half',
-        } as RequestInit);
-        const response = await fetch(request);
-        res.writeHead(response.status, Object.fromEntries(response.headers));
-        res.flushHeaders();
-        if (!response.body) return res.end();
-        const reader = response.body.getReader();
-        res.on('close', () => void reader.cancel().catch(() => {}));
-        try {
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                res.write(value);
-            }
-        } catch {
-            // the client went away
-        }
-        res.end();
-    };
-}
-
 describe('over a real server', () => {
     async function serve(options?: HttpAdapterOptions) {
         const ctx = setup(options);
-        const server = createServer(
-            toNodeHandler((request) => ctx.adapter.fetch(request)),
-        );
-        await new Promise<void>((res) => server.listen(0, '127.0.0.1', res));
-        const { port } = server.address() as AddressInfo;
+        const server = srvxServe({
+            fetch: (request) => ctx.adapter.fetch(request),
+            port: 0,
+            hostname: '127.0.0.1',
+            silent: true,
+            gracefulShutdown: false,
+        });
+        await server.ready();
         const stopApp = cleanup!;
         cleanup = async () => {
             await stopApp();
-            server.closeAllConnections();
-            await new Promise((res) => server.close(res));
+            await server.close(true);
         };
-        return { ...ctx, url: `http://127.0.0.1:${port}` };
+        return { ...ctx, url: server.url!.replace(/\/$/, '') };
     }
 
     test('unary', async () => {

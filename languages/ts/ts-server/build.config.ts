@@ -15,7 +15,10 @@ const deps = Object.keys(
 
 export default defineBuildConfig({
     rootDir: __dirname,
-    entries: [{ input: './src/_index.ts', name: 'index' }],
+    entries: [
+        { input: './src/_index.ts', name: 'index' },
+        { input: './src/serve.ts', name: 'serve' },
+    ],
     rollup: {
         emitCJS: true,
         dts: {

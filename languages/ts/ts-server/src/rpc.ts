@@ -10,11 +10,12 @@ export type Rpc<TIn, TOut> =
     | DuplexStreamRpc<TIn, TOut>;
 
 export interface RpcBase<TIn, TOut> {
-    transport?: string[];
     meta?: RpcMeta;
     tags?: string[];
     description?: string;
     isDeprecated?: boolean;
+    deprecatedNote?: string;
+    deprecatedSince?: string;
     input: ASchema<TIn> | undefined;
     output: ASchema<TOut> | undefined;
 }

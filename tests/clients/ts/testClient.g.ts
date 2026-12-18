@@ -4,12 +4,14 @@
 /* eslint-disable */
 // @ts-nocheck
 import {
+    ArriClientContext,
+    type ArriClientConfig,
+    type CallOptions as ArriCallOptions,
+    type DuplexStreamCall as ArriDuplexStreamCall,
+    type DuplexStreamOptions as ArriDuplexStreamOptions,
     ArriEnumValidator,
     ArriModelValidator,
-    type ArriRequestOptions,
-    arriRequest,
-    arriSseRequest,
-    type EventSourceController,
+    type InputStreamCall as ArriInputStreamCall,
     INT8_MAX,
     INT8_MIN,
     INT16_MAX,
@@ -19,6 +21,10 @@ import {
     INT64_MAX,
     INT64_MIN,
     isObject,
+    jsonProcedureCodec,
+    type OutputStream as ArriOutputStream,
+    type OutStreamOptions as ArriOutStreamOptions,
+    type TransportDefinitions as ArriTransportDefinitions,
     parseString,
     parseBoolean,
     parseTimestamp,
@@ -34,17 +40,12 @@ import {
     parseNullableNumberBigInt,
     parseNullableNumberUnsignedBigInt,
     serializeString,
-    type SseOptions,
     UINT8_MAX,
     UINT16_MAX,
     UINT32_MAX,
     UINT64_MAX,
-    type Fetch,
-    type $Fetch,
-    createFetch,
 } from '@arrirpc/client';
 
-type HeaderMap = Record<string, string | undefined>;
 export type TestClientValidator<T> = ArriModelValidator<
     T,
     | 'new'
@@ -60,447 +61,344 @@ export type TestClientEnumValidator<T> = ArriEnumValidator<
     T,
     'new' | 'validate' | 'values' | 'fromSerialValue'
 >;
+const $$transports: ArriTransportDefinitions = {
+    http: { prefix: '/rpcs' },
+    ws: { path: '/rpcs/arri/ws' },
+};
+
 export class TestClient {
-    private readonly _baseUrl: string;
-    private readonly _fetch?: $Fetch;
-    private readonly _headers:
-        | HeaderMap
-        | (() => HeaderMap | Promise<HeaderMap>);
-    private readonly _onError?: (err: unknown) => void;
-    private readonly _options?: ArriRequestOptions;
-    tests: TestClientTestsService;
-    users: TestClientUsersService;
-    constructor(
-        config: {
-            baseUrl?: string;
-            fetch?: Fetch;
-            headers?: HeaderMap | (() => HeaderMap | Promise<HeaderMap>);
-            onError?: (err: unknown) => void;
-            options?: ArriRequestOptions;
-        } = {},
-    ) {
-        this._baseUrl = config.baseUrl ?? '';
-        if (config.fetch) {
-            this._fetch = createFetch({ fetch: config.fetch });
-        }
-        this._headers = config.headers ?? {};
-        this._onError = config.onError;
-        this._options = config.options;
-        this.tests = new TestClientTestsService(config);
-        this.users = new TestClientUsersService(config);
+    /**
+     * The app definition's settings for each transport. Pass an entry to a custom dispatcher.
+     */
+    static get transports(): ArriTransportDefinitions {
+        // a getter rather than a static field, which would stop bundlers from removing the class
+        return $$transports;
+    }
+    private readonly _ctx: ArriClientContext;
+    readonly tests: TestClientTestsService;
+    readonly users: TestClientUsersService;
+    constructor(config: ArriClientConfig | ArriClientContext = {}) {
+        this._ctx =
+            config instanceof ArriClientContext
+                ? config
+                : new ArriClientContext(config, {
+                      clientVersion: '10',
+                      transports: $$transports,
+                  });
+        this.tests = new TestClientTestsService(this._ctx);
+        this.users = new TestClientUsersService(this._ctx);
+    }
+    /**
+     * Cancel every call in progress and close connections. The client can still be used afterwards.
+     */
+    close(): Promise<void> {
+        return this._ctx.close();
     }
 }
 
 export class TestClientTestsService {
-    private readonly _baseUrl: string;
-    private readonly _fetch?: $Fetch;
-    private readonly _headers:
-        | HeaderMap
-        | (() => HeaderMap | Promise<HeaderMap>);
-    private readonly _onError?: (err: unknown) => void;
-    private readonly _options?: ArriRequestOptions;
-    nested: TestClientTestsNestedService;
-    constructor(
-        config: {
-            baseUrl?: string;
-            fetch?: Fetch;
-            headers?: HeaderMap | (() => HeaderMap | Promise<HeaderMap>);
-            onError?: (err: unknown) => void;
-            options?: ArriRequestOptions;
-        } = {},
-    ) {
-        this._baseUrl = config.baseUrl ?? '';
-        if (config.fetch) {
-            this._fetch = createFetch({ fetch: config.fetch });
-        }
-        this._headers = config.headers ?? {};
-        this._onError = config.onError;
-        this._options = config.options;
-        this.nested = new TestClientTestsNestedService(config);
+    private readonly _ctx: ArriClientContext;
+    readonly nested: TestClientTestsNestedService;
+    constructor(config: ArriClientConfig | ArriClientContext = {}) {
+        this._ctx =
+            config instanceof ArriClientContext
+                ? config
+                : new ArriClientContext(config, {
+                      clientVersion: '10',
+                      transports: $$transports,
+                  });
+        this.nested = new TestClientTestsNestedService(this._ctx);
     }
+
     /**
      * If the target language supports it. Generated code should mark this procedure as deprecated.
      * @deprecated
      */
-    async deprecatedRpc(
-        params: DeprecatedRpcParams,
-        options?: ArriRequestOptions,
+    deprecatedRpc(
+        input: DeprecatedRpcParams,
+        options?: ArriCallOptions,
     ): Promise<undefined> {
-        return arriRequest<undefined, DeprecatedRpcParams>({
-            url: `${this._baseUrl}/rpcs/tests/deprecated-rpc`,
-            method: 'post',
-            ofetch: this._fetch,
-            headers: this._headers,
-            onError: this._onError,
-            params: params,
-            responseFromJson: () => {},
-            responseFromString: () => {},
-            serializer: DeprecatedRpcParamsToJsonString,
-            clientVersion: '10',
-            options: options ?? this._options,
-        });
-    }
-    async sendDiscriminatorWithEmptyObject(
-        params: DiscriminatorWithEmptyObject,
-        options?: ArriRequestOptions,
-    ): Promise<DiscriminatorWithEmptyObject> {
-        return arriRequest<
-            DiscriminatorWithEmptyObject,
-            DiscriminatorWithEmptyObject
-        >({
-            url: `${this._baseUrl}/rpcs/tests/send-discriminator-with-empty-object`,
-            method: 'post',
-            ofetch: this._fetch,
-            headers: this._headers,
-            onError: this._onError,
-            params: params,
-            responseFromJson: DiscriminatorWithEmptyObjectFromJson,
-            responseFromString: DiscriminatorWithEmptyObjectFromJsonString,
-            serializer: DiscriminatorWithEmptyObjectToJsonString,
-            clientVersion: '10',
-            options: options ?? this._options,
-        });
-    }
-    async sendError(
-        params: SendErrorParams,
-        options?: ArriRequestOptions,
-    ): Promise<undefined> {
-        return arriRequest<undefined, SendErrorParams>({
-            url: `${this._baseUrl}/rpcs/tests/send-error`,
-            method: 'post',
-            ofetch: this._fetch,
-            headers: this._headers,
-            onError: this._onError,
-            params: params,
-            responseFromJson: () => {},
-            responseFromString: () => {},
-            serializer: SendErrorParamsToJsonString,
-            clientVersion: '10',
-            options: options ?? this._options,
-        });
-    }
-    async sendObject(
-        params: ObjectWithEveryType,
-        options?: ArriRequestOptions,
-    ): Promise<ObjectWithEveryType> {
-        return arriRequest<ObjectWithEveryType, ObjectWithEveryType>({
-            url: `${this._baseUrl}/rpcs/tests/send-object`,
-            method: 'post',
-            ofetch: this._fetch,
-            headers: this._headers,
-            onError: this._onError,
-            params: params,
-            responseFromJson: ObjectWithEveryTypeFromJson,
-            responseFromString: ObjectWithEveryTypeFromJsonString,
-            serializer: ObjectWithEveryTypeToJsonString,
-            clientVersion: '10',
-            options: options ?? this._options,
-        });
-    }
-    async sendObjectWithKebabCaseKeys(
-        params: ObjectWithKebabCaseKeys,
-        options?: ArriRequestOptions,
-    ): Promise<ObjectWithKebabCaseKeys> {
-        return arriRequest<ObjectWithKebabCaseKeys, ObjectWithKebabCaseKeys>({
-            url: `${this._baseUrl}/rpcs/tests/send-object-with-kebab-case-keys`,
-            method: 'post',
-            ofetch: this._fetch,
-            headers: this._headers,
-            onError: this._onError,
-            params: params,
-            responseFromJson: ObjectWithKebabCaseKeysFromJson,
-            responseFromString: ObjectWithKebabCaseKeysFromJsonString,
-            serializer: ObjectWithKebabCaseKeysToJsonString,
-            clientVersion: '10',
-            options: options ?? this._options,
-        });
-    }
-    async sendObjectWithNullableFields(
-        params: ObjectWithEveryNullableType,
-        options?: ArriRequestOptions,
-    ): Promise<ObjectWithEveryNullableType> {
-        return arriRequest<
-            ObjectWithEveryNullableType,
-            ObjectWithEveryNullableType
-        >({
-            url: `${this._baseUrl}/rpcs/tests/send-object-with-nullable-fields`,
-            method: 'post',
-            ofetch: this._fetch,
-            headers: this._headers,
-            onError: this._onError,
-            params: params,
-            responseFromJson: ObjectWithEveryNullableTypeFromJson,
-            responseFromString: ObjectWithEveryNullableTypeFromJsonString,
-            serializer: ObjectWithEveryNullableTypeToJsonString,
-            clientVersion: '10',
-            options: options ?? this._options,
-        });
-    }
-    async sendObjectWithPascalCaseKeys(
-        params: ObjectWithPascalCaseKeys,
-        options?: ArriRequestOptions,
-    ): Promise<ObjectWithPascalCaseKeys> {
-        return arriRequest<ObjectWithPascalCaseKeys, ObjectWithPascalCaseKeys>({
-            url: `${this._baseUrl}/rpcs/tests/send-object-with-pascal-case-keys`,
-            method: 'post',
-            ofetch: this._fetch,
-            headers: this._headers,
-            onError: this._onError,
-            params: params,
-            responseFromJson: ObjectWithPascalCaseKeysFromJson,
-            responseFromString: ObjectWithPascalCaseKeysFromJsonString,
-            serializer: ObjectWithPascalCaseKeysToJsonString,
-            clientVersion: '10',
-            options: options ?? this._options,
-        });
-    }
-    async sendObjectWithSnakeCaseKeys(
-        params: ObjectWithSnakeCaseKeys,
-        options?: ArriRequestOptions,
-    ): Promise<ObjectWithSnakeCaseKeys> {
-        return arriRequest<ObjectWithSnakeCaseKeys, ObjectWithSnakeCaseKeys>({
-            url: `${this._baseUrl}/rpcs/tests/send-object-with-snake-case-keys`,
-            method: 'post',
-            ofetch: this._fetch,
-            headers: this._headers,
-            onError: this._onError,
-            params: params,
-            responseFromJson: ObjectWithSnakeCaseKeysFromJson,
-            responseFromString: ObjectWithSnakeCaseKeysFromJsonString,
-            serializer: ObjectWithSnakeCaseKeysToJsonString,
-            clientVersion: '10',
-            options: options ?? this._options,
-        });
-    }
-    async sendPartialObject(
-        params: ObjectWithEveryOptionalType,
-        options?: ArriRequestOptions,
-    ): Promise<ObjectWithEveryOptionalType> {
-        return arriRequest<
-            ObjectWithEveryOptionalType,
-            ObjectWithEveryOptionalType
-        >({
-            url: `${this._baseUrl}/rpcs/tests/send-partial-object`,
-            method: 'post',
-            ofetch: this._fetch,
-            headers: this._headers,
-            onError: this._onError,
-            params: params,
-            responseFromJson: ObjectWithEveryOptionalTypeFromJson,
-            responseFromString: ObjectWithEveryOptionalTypeFromJsonString,
-            serializer: ObjectWithEveryOptionalTypeToJsonString,
-            clientVersion: '10',
-            options: options ?? this._options,
-        });
-    }
-    async sendRecursiveObject(
-        params: RecursiveObject,
-        options?: ArriRequestOptions,
-    ): Promise<RecursiveObject> {
-        return arriRequest<RecursiveObject, RecursiveObject>({
-            url: `${this._baseUrl}/rpcs/tests/send-recursive-object`,
-            method: 'post',
-            ofetch: this._fetch,
-            headers: this._headers,
-            onError: this._onError,
-            params: params,
-            responseFromJson: RecursiveObjectFromJson,
-            responseFromString: RecursiveObjectFromJsonString,
-            serializer: RecursiveObjectToJsonString,
-            clientVersion: '10',
-            options: options ?? this._options,
-        });
-    }
-    async sendRecursiveUnionAdjacent(
-        params: RecursiveUnionAdjacent,
-        options?: ArriRequestOptions,
-    ): Promise<RecursiveUnionAdjacent> {
-        return arriRequest<RecursiveUnionAdjacent, RecursiveUnionAdjacent>({
-            url: `${this._baseUrl}/rpcs/tests/send-recursive-union-adjacent`,
-            method: 'post',
-            ofetch: this._fetch,
-            headers: this._headers,
-            onError: this._onError,
-            params: params,
-            responseFromJson: RecursiveUnionAdjacentFromJson,
-            responseFromString: RecursiveUnionAdjacentFromJsonString,
-            serializer: RecursiveUnionAdjacentToJsonString,
-            clientVersion: '10',
-            options: options ?? this._options,
-        });
-    }
-    async sendRecursiveUnionExternal(
-        params: RecursiveUnionExternal,
-        options?: ArriRequestOptions,
-    ): Promise<RecursiveUnionExternal> {
-        return arriRequest<RecursiveUnionExternal, RecursiveUnionExternal>({
-            url: `${this._baseUrl}/rpcs/tests/send-recursive-union-external`,
-            method: 'post',
-            ofetch: this._fetch,
-            headers: this._headers,
-            onError: this._onError,
-            params: params,
-            responseFromJson: RecursiveUnionExternalFromJson,
-            responseFromString: RecursiveUnionExternalFromJsonString,
-            serializer: RecursiveUnionExternalToJsonString,
-            clientVersion: '10',
-            options: options ?? this._options,
-        });
-    }
-    async sendRecursiveUnionInternal(
-        params: RecursiveUnionInternal,
-        options?: ArriRequestOptions,
-    ): Promise<RecursiveUnionInternal> {
-        return arriRequest<RecursiveUnionInternal, RecursiveUnionInternal>({
-            url: `${this._baseUrl}/rpcs/tests/send-recursive-union-internal`,
-            method: 'post',
-            ofetch: this._fetch,
-            headers: this._headers,
-            onError: this._onError,
-            params: params,
-            responseFromJson: RecursiveUnionInternalFromJson,
-            responseFromString: RecursiveUnionInternalFromJsonString,
-            serializer: RecursiveUnionInternalToJsonString,
-            clientVersion: '10',
-            options: options ?? this._options,
-        });
+        return this._ctx.unary(
+            jsonProcedureCodec<DeprecatedRpcParams, undefined>({
+                rpcName: 'tests.deprecatedRpc',
+                httpPath: '/rpcs/tests/deprecated-rpc',
+                inputToJsonString: DeprecatedRpcParamsToJsonString,
+            }),
+            input,
+            options,
+        );
     }
     /**
-     * GET requests send params through url query params. Only internally tagged unions can be represented this way.
+     * Sends back every object it receives, as it receives it
      */
-    async sendUnionInternalGetRequest(
-        params: UnionInternalGetRequest,
-        options?: ArriRequestOptions,
+    echoObjectStream(
+        options?: ArriDuplexStreamOptions<ObjectWithEveryType>,
+    ): ArriDuplexStreamCall<ObjectWithEveryType, ObjectWithEveryType> {
+        return this._ctx.duplexStream(
+            jsonProcedureCodec<ObjectWithEveryType, ObjectWithEveryType>({
+                rpcName: 'tests.echoObjectStream',
+                httpPath: '/rpcs/tests/echo-object-stream',
+                inputToJsonString: ObjectWithEveryTypeToJsonString,
+                outputFromJsonString: ObjectWithEveryTypeFromJsonString,
+            }),
+            options,
+        );
+    }
+    sendDiscriminatorWithEmptyObject(
+        input: DiscriminatorWithEmptyObject,
+        options?: ArriCallOptions,
+    ): Promise<DiscriminatorWithEmptyObject> {
+        return this._ctx.unary(
+            jsonProcedureCodec<
+                DiscriminatorWithEmptyObject,
+                DiscriminatorWithEmptyObject
+            >({
+                rpcName: 'tests.sendDiscriminatorWithEmptyObject',
+                httpPath: '/rpcs/tests/send-discriminator-with-empty-object',
+                inputToJsonString: DiscriminatorWithEmptyObjectToJsonString,
+                outputFromJsonString:
+                    DiscriminatorWithEmptyObjectFromJsonString,
+            }),
+            input,
+            options,
+        );
+    }
+    /**
+     * Responds with an error made from the input. Use it to test how clients surface errors.
+     */
+    sendError(
+        input: SendErrorParams,
+        options?: ArriCallOptions,
+    ): Promise<undefined> {
+        return this._ctx.unary(
+            jsonProcedureCodec<SendErrorParams, undefined>({
+                rpcName: 'tests.sendError',
+                httpPath: '/rpcs/tests/send-error',
+                inputToJsonString: SendErrorParamsToJsonString,
+            }),
+            input,
+            options,
+        );
+    }
+    sendObject(
+        input: ObjectWithEveryType,
+        options?: ArriCallOptions,
+    ): Promise<ObjectWithEveryType> {
+        return this._ctx.unary(
+            jsonProcedureCodec<ObjectWithEveryType, ObjectWithEveryType>({
+                rpcName: 'tests.sendObject',
+                httpPath: '/rpcs/tests/send-object',
+                inputToJsonString: ObjectWithEveryTypeToJsonString,
+                outputFromJsonString: ObjectWithEveryTypeFromJsonString,
+            }),
+            input,
+            options,
+        );
+    }
+    sendObjectWithKebabCaseKeys(
+        input: ObjectWithKebabCaseKeys,
+        options?: ArriCallOptions,
+    ): Promise<ObjectWithKebabCaseKeys> {
+        return this._ctx.unary(
+            jsonProcedureCodec<
+                ObjectWithKebabCaseKeys,
+                ObjectWithKebabCaseKeys
+            >({
+                rpcName: 'tests.sendObjectWithKebabCaseKeys',
+                httpPath: '/rpcs/tests/send-object-with-kebab-case-keys',
+                inputToJsonString: ObjectWithKebabCaseKeysToJsonString,
+                outputFromJsonString: ObjectWithKebabCaseKeysFromJsonString,
+            }),
+            input,
+            options,
+        );
+    }
+    sendObjectWithNullableFields(
+        input: ObjectWithEveryNullableType,
+        options?: ArriCallOptions,
+    ): Promise<ObjectWithEveryNullableType> {
+        return this._ctx.unary(
+            jsonProcedureCodec<
+                ObjectWithEveryNullableType,
+                ObjectWithEveryNullableType
+            >({
+                rpcName: 'tests.sendObjectWithNullableFields',
+                httpPath: '/rpcs/tests/send-object-with-nullable-fields',
+                inputToJsonString: ObjectWithEveryNullableTypeToJsonString,
+                outputFromJsonString: ObjectWithEveryNullableTypeFromJsonString,
+            }),
+            input,
+            options,
+        );
+    }
+    sendObjectWithPascalCaseKeys(
+        input: ObjectWithPascalCaseKeys,
+        options?: ArriCallOptions,
+    ): Promise<ObjectWithPascalCaseKeys> {
+        return this._ctx.unary(
+            jsonProcedureCodec<
+                ObjectWithPascalCaseKeys,
+                ObjectWithPascalCaseKeys
+            >({
+                rpcName: 'tests.sendObjectWithPascalCaseKeys',
+                httpPath: '/rpcs/tests/send-object-with-pascal-case-keys',
+                inputToJsonString: ObjectWithPascalCaseKeysToJsonString,
+                outputFromJsonString: ObjectWithPascalCaseKeysFromJsonString,
+            }),
+            input,
+            options,
+        );
+    }
+    sendObjectWithSnakeCaseKeys(
+        input: ObjectWithSnakeCaseKeys,
+        options?: ArriCallOptions,
+    ): Promise<ObjectWithSnakeCaseKeys> {
+        return this._ctx.unary(
+            jsonProcedureCodec<
+                ObjectWithSnakeCaseKeys,
+                ObjectWithSnakeCaseKeys
+            >({
+                rpcName: 'tests.sendObjectWithSnakeCaseKeys',
+                httpPath: '/rpcs/tests/send-object-with-snake-case-keys',
+                inputToJsonString: ObjectWithSnakeCaseKeysToJsonString,
+                outputFromJsonString: ObjectWithSnakeCaseKeysFromJsonString,
+            }),
+            input,
+            options,
+        );
+    }
+    sendPartialObject(
+        input: ObjectWithEveryOptionalType,
+        options?: ArriCallOptions,
+    ): Promise<ObjectWithEveryOptionalType> {
+        return this._ctx.unary(
+            jsonProcedureCodec<
+                ObjectWithEveryOptionalType,
+                ObjectWithEveryOptionalType
+            >({
+                rpcName: 'tests.sendPartialObject',
+                httpPath: '/rpcs/tests/send-partial-object',
+                inputToJsonString: ObjectWithEveryOptionalTypeToJsonString,
+                outputFromJsonString: ObjectWithEveryOptionalTypeFromJsonString,
+            }),
+            input,
+            options,
+        );
+    }
+    sendRecursiveObject(
+        input: RecursiveObject,
+        options?: ArriCallOptions,
+    ): Promise<RecursiveObject> {
+        return this._ctx.unary(
+            jsonProcedureCodec<RecursiveObject, RecursiveObject>({
+                rpcName: 'tests.sendRecursiveObject',
+                httpPath: '/rpcs/tests/send-recursive-object',
+                inputToJsonString: RecursiveObjectToJsonString,
+                outputFromJsonString: RecursiveObjectFromJsonString,
+            }),
+            input,
+            options,
+        );
+    }
+    sendRecursiveUnionAdjacent(
+        input: RecursiveUnionAdjacent,
+        options?: ArriCallOptions,
+    ): Promise<RecursiveUnionAdjacent> {
+        return this._ctx.unary(
+            jsonProcedureCodec<RecursiveUnionAdjacent, RecursiveUnionAdjacent>({
+                rpcName: 'tests.sendRecursiveUnionAdjacent',
+                httpPath: '/rpcs/tests/send-recursive-union-adjacent',
+                inputToJsonString: RecursiveUnionAdjacentToJsonString,
+                outputFromJsonString: RecursiveUnionAdjacentFromJsonString,
+            }),
+            input,
+            options,
+        );
+    }
+    sendRecursiveUnionExternal(
+        input: RecursiveUnionExternal,
+        options?: ArriCallOptions,
+    ): Promise<RecursiveUnionExternal> {
+        return this._ctx.unary(
+            jsonProcedureCodec<RecursiveUnionExternal, RecursiveUnionExternal>({
+                rpcName: 'tests.sendRecursiveUnionExternal',
+                httpPath: '/rpcs/tests/send-recursive-union-external',
+                inputToJsonString: RecursiveUnionExternalToJsonString,
+                outputFromJsonString: RecursiveUnionExternalFromJsonString,
+            }),
+            input,
+            options,
+        );
+    }
+    sendRecursiveUnionInternal(
+        input: RecursiveUnionInternal,
+        options?: ArriCallOptions,
+    ): Promise<RecursiveUnionInternal> {
+        return this._ctx.unary(
+            jsonProcedureCodec<RecursiveUnionInternal, RecursiveUnionInternal>({
+                rpcName: 'tests.sendRecursiveUnionInternal',
+                httpPath: '/rpcs/tests/send-recursive-union-internal',
+                inputToJsonString: RecursiveUnionInternalToJsonString,
+                outputFromJsonString: RecursiveUnionInternalFromJsonString,
+            }),
+            input,
+            options,
+        );
+    }
+    /**
+     * Echoes an internally tagged union with an empty variant
+     */
+    sendUnionInternalGetRequest(
+        input: UnionInternalGetRequest,
+        options?: ArriCallOptions,
     ): Promise<UnionInternalGetRequest> {
-        return arriRequest<UnionInternalGetRequest, UnionInternalGetRequest>({
-            url: `${this._baseUrl}/rpcs/tests/send-union-internal-get-request`,
-            method: 'get',
-            ofetch: this._fetch,
-            headers: this._headers,
-            onError: this._onError,
-            params: params,
-            responseFromJson: UnionInternalGetRequestFromJson,
-            responseFromString: UnionInternalGetRequestFromJsonString,
-            serializer: UnionInternalGetRequestToUrlSearchParamsString,
-            clientVersion: '10',
-            options: options ?? this._options,
-        });
+        return this._ctx.unary(
+            jsonProcedureCodec<
+                UnionInternalGetRequest,
+                UnionInternalGetRequest
+            >({
+                rpcName: 'tests.sendUnionInternalGetRequest',
+                httpPath: '/rpcs/tests/send-union-internal-get-request',
+                inputToJsonString: UnionInternalGetRequestToJsonString,
+                outputFromJsonString: UnionInternalGetRequestFromJsonString,
+            }),
+            input,
+            options,
+        );
     }
     /**
      * Union variants with no fields, only optional fields, a mix of required, optional, and nullable fields, and nested fields.
      */
-    async sendUnionVariantShapes(
-        params: UnionVariantShapes,
-        options?: ArriRequestOptions,
+    sendUnionVariantShapes(
+        input: UnionVariantShapes,
+        options?: ArriCallOptions,
     ): Promise<UnionVariantShapes> {
-        return arriRequest<UnionVariantShapes, UnionVariantShapes>({
-            url: `${this._baseUrl}/rpcs/tests/send-union-variant-shapes`,
-            method: 'post',
-            ofetch: this._fetch,
-            headers: this._headers,
-            onError: this._onError,
-            params: params,
-            responseFromJson: UnionVariantShapesFromJson,
-            responseFromString: UnionVariantShapesFromJsonString,
-            serializer: UnionVariantShapesToJsonString,
-            clientVersion: '10',
-            options: options ?? this._options,
-        });
+        return this._ctx.unary(
+            jsonProcedureCodec<UnionVariantShapes, UnionVariantShapes>({
+                rpcName: 'tests.sendUnionVariantShapes',
+                httpPath: '/rpcs/tests/send-union-variant-shapes',
+                inputToJsonString: UnionVariantShapesToJsonString,
+                outputFromJsonString: UnionVariantShapesFromJsonString,
+            }),
+            input,
+            options,
+        );
     }
     /**
      * Union variants of every value type, nested unions, and names that are reserved words in many languages.
      */
-    async sendUnionVariantTypes(
-        params: UnionVariantTypes,
-        options?: ArriRequestOptions,
+    sendUnionVariantTypes(
+        input: UnionVariantTypes,
+        options?: ArriCallOptions,
     ): Promise<UnionVariantTypes> {
-        return arriRequest<UnionVariantTypes, UnionVariantTypes>({
-            url: `${this._baseUrl}/rpcs/tests/send-union-variant-types`,
-            method: 'post',
-            ofetch: this._fetch,
-            headers: this._headers,
-            onError: this._onError,
-            params: params,
-            responseFromJson: UnionVariantTypesFromJson,
-            responseFromString: UnionVariantTypesFromJsonString,
-            serializer: UnionVariantTypesToJsonString,
-            clientVersion: '10',
-            options: options ?? this._options,
-        });
-    }
-    streamAutoReconnect(
-        params: AutoReconnectParams,
-        options: SseOptions<AutoReconnectResponse> = {},
-    ): EventSourceController {
-        return arriSseRequest<AutoReconnectResponse, AutoReconnectParams>(
-            {
-                url: `${this._baseUrl}/rpcs/tests/stream-auto-reconnect`,
-                method: 'post',
-                ofetch: this._fetch,
-                headers: this._headers,
-                onError: this._onError,
-                params: params,
-                responseFromJson: AutoReconnectResponseFromJson,
-                responseFromString: AutoReconnectResponseFromJsonString,
-                serializer: AutoReconnectParamsToJsonString,
-                clientVersion: '10',
-            },
-            options,
-        );
-    }
-    /**
-     * This route will always return an error. The client should automatically retry with exponential backoff.
-     */
-    streamConnectionErrorTest(
-        params: StreamConnectionErrorTestParams,
-        options: SseOptions<StreamConnectionErrorTestResponse> = {},
-    ): EventSourceController {
-        return arriSseRequest<
-            StreamConnectionErrorTestResponse,
-            StreamConnectionErrorTestParams
-        >(
-            {
-                url: `${this._baseUrl}/rpcs/tests/stream-connection-error-test`,
-                method: 'post',
-                ofetch: this._fetch,
-                headers: this._headers,
-                onError: this._onError,
-                params: params,
-                responseFromJson: StreamConnectionErrorTestResponseFromJson,
-                responseFromString:
-                    StreamConnectionErrorTestResponseFromJsonString,
-                serializer: StreamConnectionErrorTestParamsToJsonString,
-                clientVersion: '10',
-            },
-            options,
-        );
-    }
-    /**
-     * Sends 5 messages quickly then starts sending messages slowly (1s) after that.
-     * When heartbeat is enabled the client should keep the connection alive regardless of the slowdown of messages.
-     * When heartbeat is disabled the client should open a new connection sometime after receiving the 5th message.
-     */
-    streamHeartbeatDetectionTest(
-        params: StreamHeartbeatDetectionTestParams,
-        options: SseOptions<StreamHeartbeatDetectionTestResponse> = {},
-    ): EventSourceController {
-        return arriSseRequest<
-            StreamHeartbeatDetectionTestResponse,
-            StreamHeartbeatDetectionTestParams
-        >(
-            {
-                url: `${this._baseUrl}/rpcs/tests/stream-heartbeat-detection-test`,
-                method: 'post',
-                ofetch: this._fetch,
-                headers: this._headers,
-                onError: this._onError,
-                params: params,
-                responseFromJson: StreamHeartbeatDetectionTestResponseFromJson,
-                responseFromString:
-                    StreamHeartbeatDetectionTestResponseFromJsonString,
-                serializer: StreamHeartbeatDetectionTestParamsToJsonString,
-                clientVersion: '10',
-            },
+        return this._ctx.unary(
+            jsonProcedureCodec<UnionVariantTypes, UnionVariantTypes>({
+                rpcName: 'tests.sendUnionVariantTypes',
+                httpPath: '/rpcs/tests/send-union-variant-types',
+                inputToJsonString: UnionVariantTypesToJsonString,
+                outputFromJsonString: UnionVariantTypesFromJsonString,
+            }),
+            input,
             options,
         );
     }
@@ -508,305 +406,142 @@ export class TestClientTestsService {
      * Test to ensure that the client can handle receiving streams of large objects. When objects are large messages will sometimes get sent in chunks. Meaning you have to handle receiving a partial message
      */
     streamLargeObjects(
-        options: SseOptions<StreamLargeObjectsResponse> = {},
-    ): EventSourceController {
-        return arriSseRequest<StreamLargeObjectsResponse, undefined>(
-            {
-                url: `${this._baseUrl}/rpcs/tests/stream-large-objects`,
-                method: 'post',
-                ofetch: this._fetch,
-                headers: this._headers,
-                onError: this._onError,
-
-                responseFromJson: StreamLargeObjectsResponseFromJson,
-                responseFromString: StreamLargeObjectsResponseFromJsonString,
-                serializer: () => {},
-                clientVersion: '10',
-            },
-            options,
-        );
-    }
-    streamMessages(
-        params: ChatMessageParams,
-        options: SseOptions<ChatMessage> = {},
-    ): EventSourceController {
-        return arriSseRequest<ChatMessage, ChatMessageParams>(
-            {
-                url: `${this._baseUrl}/rpcs/tests/stream-messages`,
-                method: 'post',
-                ofetch: this._fetch,
-                headers: this._headers,
-                onError: this._onError,
-                params: params,
-                responseFromJson: ChatMessageFromJson,
-                responseFromString: ChatMessageFromJsonString,
-                serializer: ChatMessageParamsToJsonString,
-                clientVersion: '10',
-            },
-            options,
-        );
-    }
-    streamRetryWithNewCredentials(
-        options: SseOptions<TestsStreamRetryWithNewCredentialsResponse> = {},
-    ): EventSourceController {
-        return arriSseRequest<
-            TestsStreamRetryWithNewCredentialsResponse,
-            undefined
-        >(
-            {
-                url: `${this._baseUrl}/rpcs/tests/stream-retry-with-new-credentials`,
-                method: 'post',
-                ofetch: this._fetch,
-                headers: this._headers,
-                onError: this._onError,
-
-                responseFromJson:
-                    TestsStreamRetryWithNewCredentialsResponseFromJson,
-                responseFromString:
-                    TestsStreamRetryWithNewCredentialsResponseFromJsonString,
-                serializer: () => {},
-                clientVersion: '10',
-            },
+        options?: ArriOutStreamOptions<StreamLargeObjectsResponse>,
+    ): ArriOutputStream<StreamLargeObjectsResponse> {
+        return this._ctx.outStream(
+            jsonProcedureCodec<undefined, StreamLargeObjectsResponse>({
+                rpcName: 'tests.streamLargeObjects',
+                httpPath: '/rpcs/tests/stream-large-objects',
+                outputFromJsonString: StreamLargeObjectsResponseFromJsonString,
+            }),
+            undefined,
             options,
         );
     }
     /**
-     * When the client receives the 'done' event, it should close the connection and NOT reconnect
+     * Streams random chat messages until the client cancels
+     */
+    streamMessages(
+        input: ChatMessageParams,
+        options?: ArriOutStreamOptions<ChatMessage>,
+    ): ArriOutputStream<ChatMessage> {
+        return this._ctx.outStream(
+            jsonProcedureCodec<ChatMessageParams, ChatMessage>({
+                rpcName: 'tests.streamMessages',
+                httpPath: '/rpcs/tests/stream-messages',
+                inputToJsonString: ChatMessageParamsToJsonString,
+                outputFromJsonString: ChatMessageFromJsonString,
+            }),
+            input,
+            options,
+        );
+    }
+    /**
+     * Sends ten messages, then ends the stream
      */
     streamTenEventsThenEnd(
-        options: SseOptions<ChatMessage> = {},
-    ): EventSourceController {
-        return arriSseRequest<ChatMessage, undefined>(
-            {
-                url: `${this._baseUrl}/rpcs/tests/stream-ten-events-then-end`,
-                method: 'post',
-                ofetch: this._fetch,
-                headers: this._headers,
-                onError: this._onError,
-
-                responseFromJson: ChatMessageFromJson,
-                responseFromString: ChatMessageFromJsonString,
-                serializer: () => {},
-                clientVersion: '10',
-            },
+        options?: ArriOutStreamOptions<ChatMessage>,
+    ): ArriOutputStream<ChatMessage> {
+        return this._ctx.outStream(
+            jsonProcedureCodec<undefined, ChatMessage>({
+                rpcName: 'tests.streamTenEventsThenEnd',
+                httpPath: '/rpcs/tests/stream-ten-events-then-end',
+                outputFromJsonString: ChatMessageFromJsonString,
+            }),
+            undefined,
+            options,
+        );
+    }
+    /**
+     * Collects a stream of chat messages and responds with all of them once the input ends
+     */
+    uploadChatMessages(
+        options?: ArriCallOptions,
+    ): ArriInputStreamCall<ChatMessage, UploadChatMessagesResult> {
+        return this._ctx.inStream(
+            jsonProcedureCodec<ChatMessage, UploadChatMessagesResult>({
+                rpcName: 'tests.uploadChatMessages',
+                httpPath: '/rpcs/tests/upload-chat-messages',
+                inputToJsonString: ChatMessageToJsonString,
+                outputFromJsonString: UploadChatMessagesResultFromJsonString,
+            }),
             options,
         );
     }
 }
 
 export class TestClientTestsNestedService {
-    private readonly _baseUrl: string;
-    private readonly _fetch?: $Fetch;
-    private readonly _headers:
-        | HeaderMap
-        | (() => HeaderMap | Promise<HeaderMap>);
-    private readonly _onError?: (err: unknown) => void;
-    private readonly _options?: ArriRequestOptions;
+    private readonly _ctx: ArriClientContext;
 
-    constructor(
-        config: {
-            baseUrl?: string;
-            fetch?: Fetch;
-            headers?: HeaderMap | (() => HeaderMap | Promise<HeaderMap>);
-            onError?: (err: unknown) => void;
-            options?: ArriRequestOptions;
-        } = {},
-    ) {
-        this._baseUrl = config.baseUrl ?? '';
-        if (config.fetch) {
-            this._fetch = createFetch({ fetch: config.fetch });
-        }
-        this._headers = config.headers ?? {};
-        this._onError = config.onError;
-        this._options = config.options;
+    constructor(config: ArriClientConfig | ArriClientContext = {}) {
+        this._ctx =
+            config instanceof ArriClientContext
+                ? config
+                : new ArriClientContext(config, {
+                      clientVersion: '10',
+                      transports: $$transports,
+                  });
     }
-    async emptyParamsGetRequest(
-        options?: ArriRequestOptions,
-    ): Promise<DefaultPayload> {
-        return arriRequest<DefaultPayload, undefined>({
-            url: `${this._baseUrl}/rpcs/tests/nested/empty-params-get-request`,
-            method: 'get',
-            ofetch: this._fetch,
-            headers: this._headers,
-            onError: this._onError,
 
-            responseFromJson: DefaultPayloadFromJson,
-            responseFromString: DefaultPayloadFromJsonString,
-            serializer: () => {},
-            clientVersion: '10',
-            options: options ?? this._options,
-        });
+    emptyParamsRequest(options?: ArriCallOptions): Promise<DefaultPayload> {
+        return this._ctx.unary(
+            jsonProcedureCodec<undefined, DefaultPayload>({
+                rpcName: 'tests.nested.emptyParamsRequest',
+                httpPath: '/rpcs/tests/nested/empty-params-request',
+                outputFromJsonString: DefaultPayloadFromJsonString,
+            }),
+            undefined,
+            options,
+        );
     }
-    async emptyParamsPostRequest(
-        options?: ArriRequestOptions,
-    ): Promise<DefaultPayload> {
-        return arriRequest<DefaultPayload, undefined>({
-            url: `${this._baseUrl}/rpcs/tests/nested/empty-params-post-request`,
-            method: 'post',
-            ofetch: this._fetch,
-            headers: this._headers,
-            onError: this._onError,
-
-            responseFromJson: DefaultPayloadFromJson,
-            responseFromString: DefaultPayloadFromJsonString,
-            serializer: () => {},
-            clientVersion: '10',
-            options: options ?? this._options,
-        });
-    }
-    async emptyResponseGetRequest(
-        params: DefaultPayload,
-        options?: ArriRequestOptions,
+    emptyResponseRequest(
+        input: DefaultPayload,
+        options?: ArriCallOptions,
     ): Promise<undefined> {
-        return arriRequest<undefined, DefaultPayload>({
-            url: `${this._baseUrl}/rpcs/tests/nested/empty-response-get-request`,
-            method: 'get',
-            ofetch: this._fetch,
-            headers: this._headers,
-            onError: this._onError,
-            params: params,
-            responseFromJson: () => {},
-            responseFromString: () => {},
-            serializer: DefaultPayloadToUrlSearchParamsString,
-            clientVersion: '10',
-            options: options ?? this._options,
-        });
-    }
-    async emptyResponsePostRequest(
-        params: DefaultPayload,
-        options?: ArriRequestOptions,
-    ): Promise<undefined> {
-        return arriRequest<undefined, DefaultPayload>({
-            url: `${this._baseUrl}/rpcs/tests/nested/empty-response-post-request`,
-            method: 'post',
-            ofetch: this._fetch,
-            headers: this._headers,
-            onError: this._onError,
-            params: params,
-            responseFromJson: () => {},
-            responseFromString: () => {},
-            serializer: DefaultPayloadToJsonString,
-            clientVersion: '10',
-            options: options ?? this._options,
-        });
-    }
-}
-
-export class TestClientUsersService {
-    private readonly _baseUrl: string;
-    private readonly _fetch?: $Fetch;
-    private readonly _headers:
-        | HeaderMap
-        | (() => HeaderMap | Promise<HeaderMap>);
-    private readonly _onError?: (err: unknown) => void;
-    private readonly _options?: ArriRequestOptions;
-
-    constructor(
-        config: {
-            baseUrl?: string;
-            fetch?: Fetch;
-            headers?: HeaderMap | (() => HeaderMap | Promise<HeaderMap>);
-            onError?: (err: unknown) => void;
-            options?: ArriRequestOptions;
-        } = {},
-    ) {
-        this._baseUrl = config.baseUrl ?? '';
-        if (config.fetch) {
-            this._fetch = createFetch({ fetch: config.fetch });
-        }
-        this._headers = config.headers ?? {};
-        this._onError = config.onError;
-        this._options = config.options;
-    }
-    watchUser(
-        params: UsersWatchUserParams,
-        options: SseOptions<UsersWatchUserResponse> = {},
-    ): EventSourceController {
-        return arriSseRequest<UsersWatchUserResponse, UsersWatchUserParams>(
-            {
-                url: `${this._baseUrl}/rpcs/users/watch-user`,
-                method: 'post',
-                ofetch: this._fetch,
-                headers: this._headers,
-                onError: this._onError,
-                params: params,
-                responseFromJson: UsersWatchUserResponseFromJson,
-                responseFromString: UsersWatchUserResponseFromJsonString,
-                serializer: UsersWatchUserParamsToJsonString,
-                clientVersion: '10',
-            },
+        return this._ctx.unary(
+            jsonProcedureCodec<DefaultPayload, undefined>({
+                rpcName: 'tests.nested.emptyResponseRequest',
+                httpPath: '/rpcs/tests/nested/empty-response-request',
+                inputToJsonString: DefaultPayloadToJsonString,
+            }),
+            input,
             options,
         );
     }
 }
 
-export interface ManuallyAddedModel {
-    hello: string;
+export class TestClientUsersService {
+    private readonly _ctx: ArriClientContext;
+
+    constructor(config: ArriClientConfig | ArriClientContext = {}) {
+        this._ctx =
+            config instanceof ArriClientContext
+                ? config
+                : new ArriClientContext(config, {
+                      clientVersion: '10',
+                      transports: $$transports,
+                  });
+    }
+
+    /**
+     * Sends the user ten times, then ends the stream
+     */
+    watchUser(
+        input: UsersWatchUserInput,
+        options?: ArriOutStreamOptions<UsersWatchUserOutput>,
+    ): ArriOutputStream<UsersWatchUserOutput> {
+        return this._ctx.outStream(
+            jsonProcedureCodec<UsersWatchUserInput, UsersWatchUserOutput>({
+                rpcName: 'users.watchUser',
+                httpPath: '/rpcs/users/watch-user',
+                inputToJsonString: UsersWatchUserInputToJsonString,
+                outputFromJsonString: UsersWatchUserOutputFromJsonString,
+            }),
+            input,
+            options,
+        );
+    }
 }
-export function ManuallyAddedModelNew(): ManuallyAddedModel {
-    return {
-        hello: '',
-    };
-}
-export function ManuallyAddedModelValidate(
-    input: unknown,
-): input is ManuallyAddedModel {
-    return isObject(input) && typeof input.hello === 'string';
-}
-export function ManuallyAddedModelClone(
-    input: ManuallyAddedModel,
-): ManuallyAddedModel {
-    let _hello: string;
-    _hello = input.hello;
-    return {
-        hello: _hello,
-    };
-}
-export function ManuallyAddedModelFromJson(
-    input: Record<string, unknown>,
-): ManuallyAddedModel {
-    let _hello: string;
-    _hello = parseString(input.hello);
-    return {
-        hello: _hello,
-    };
-}
-export function ManuallyAddedModelFromJsonString(
-    input: string,
-): ManuallyAddedModel {
-    return ManuallyAddedModelFromJson(JSON.parse(input));
-}
-export function ManuallyAddedModelToJsonString(
-    input: ManuallyAddedModel,
-): string {
-    let json = '{';
-    json += '"hello":';
-    json += serializeString(input.hello);
-    json += '}';
-    return json;
-}
-export function ManuallyAddedModelToUrlSearchParams(
-    input: ManuallyAddedModel,
-): URLSearchParams {
-    const params = new URLSearchParams();
-    params.set('hello', input.hello);
-    return params;
-}
-export function ManuallyAddedModelToUrlSearchParamsString(
-    input: ManuallyAddedModel,
-): string {
-    return ManuallyAddedModelToUrlSearchParams(input).toString();
-}
-export const $$ManuallyAddedModel: TestClientValidator<ManuallyAddedModel> = {
-    new: ManuallyAddedModelNew,
-    validate: ManuallyAddedModelValidate,
-    clone: ManuallyAddedModelClone,
-    fromJson: ManuallyAddedModelFromJson,
-    fromJsonString: ManuallyAddedModelFromJsonString,
-    toJsonString: ManuallyAddedModelToJsonString,
-    toUrlSearchParams: ManuallyAddedModelToUrlSearchParams,
-    toUrlSearchParamsString: ManuallyAddedModelToUrlSearchParamsString,
-};
 
 export interface DefaultPayload {
     message: string;
@@ -942,343 +677,6 @@ export const $$DeprecatedRpcParams: TestClientValidator<DeprecatedRpcParams> = {
     toJsonString: DeprecatedRpcParamsToJsonString,
     toUrlSearchParams: DeprecatedRpcParamsToUrlSearchParams,
     toUrlSearchParamsString: DeprecatedRpcParamsToUrlSearchParamsString,
-};
-
-export type DiscriminatorWithEmptyObject =
-    | DiscriminatorWithEmptyObjectEmpty
-    | DiscriminatorWithEmptyObjectNotEmpty;
-export function DiscriminatorWithEmptyObjectNew(): DiscriminatorWithEmptyObject {
-    return DiscriminatorWithEmptyObjectEmptyNew();
-}
-export function DiscriminatorWithEmptyObjectValidate(
-    input: unknown,
-): input is DiscriminatorWithEmptyObject {
-    return (
-        DiscriminatorWithEmptyObjectEmptyValidate(input) ||
-        DiscriminatorWithEmptyObjectNotEmptyValidate(input)
-    );
-}
-export function DiscriminatorWithEmptyObjectClone(
-    input: DiscriminatorWithEmptyObject,
-): DiscriminatorWithEmptyObject {
-    switch (input.type) {
-        case `EMPTY`: {
-            let __value__: DiscriminatorWithEmptyObjectEmpty;
-            __value__ = DiscriminatorWithEmptyObjectEmptyClone(input);
-            return __value__;
-        }
-
-        case `NOT_EMPTY`: {
-            let __value__: DiscriminatorWithEmptyObjectNotEmpty;
-            __value__ = DiscriminatorWithEmptyObjectNotEmptyClone(input);
-            return __value__;
-        }
-        default: {
-            input satisfies never;
-            throw new Error(`Unknown union variant: ${(input as any).type}`);
-        }
-    }
-}
-export function DiscriminatorWithEmptyObjectFromJson(
-    input: Record<string, unknown>,
-): DiscriminatorWithEmptyObject {
-    switch (input.type) {
-        case `EMPTY`: {
-            return DiscriminatorWithEmptyObjectEmptyFromJson(input);
-        }
-        case `NOT_EMPTY`: {
-            return DiscriminatorWithEmptyObjectNotEmptyFromJson(input);
-        }
-        default: {
-            return DiscriminatorWithEmptyObjectEmptyNew();
-        }
-    }
-}
-export function DiscriminatorWithEmptyObjectFromJsonString(
-    input: string,
-): DiscriminatorWithEmptyObject {
-    return DiscriminatorWithEmptyObjectFromJson(JSON.parse(input));
-}
-export function DiscriminatorWithEmptyObjectToJsonString(
-    input: DiscriminatorWithEmptyObject,
-): string {
-    switch (input.type) {
-        case `EMPTY`: {
-            return DiscriminatorWithEmptyObjectEmptyToJsonString(input);
-        }
-
-        case `NOT_EMPTY`: {
-            return DiscriminatorWithEmptyObjectNotEmptyToJsonString(input);
-        }
-
-        default: {
-            input satisfies never;
-            throw new Error(`Unknown variant type: ${(input as any).type}`);
-        }
-    }
-}
-export function DiscriminatorWithEmptyObjectToUrlSearchParams(
-    input: DiscriminatorWithEmptyObject,
-): URLSearchParams {
-    switch (input.type) {
-        case `EMPTY`: {
-            return DiscriminatorWithEmptyObjectEmptyToUrlSearchParams(input);
-        }
-        case `NOT_EMPTY`: {
-            return DiscriminatorWithEmptyObjectNotEmptyToUrlSearchParams(input);
-        }
-        default: {
-            input satisfies never;
-            throw new Error(`Unknown variant type: ${(input as any).type}`);
-        }
-    }
-}
-export function DiscriminatorWithEmptyObjectToUrlSearchParamsString(
-    input: DiscriminatorWithEmptyObject,
-): string {
-    return DiscriminatorWithEmptyObjectToUrlSearchParams(input).toString();
-}
-export const $$DiscriminatorWithEmptyObject: TestClientValidator<DiscriminatorWithEmptyObject> =
-    {
-        new: DiscriminatorWithEmptyObjectNew,
-        validate: DiscriminatorWithEmptyObjectValidate,
-        clone: DiscriminatorWithEmptyObjectClone,
-        fromJson: DiscriminatorWithEmptyObjectFromJson,
-        fromJsonString: DiscriminatorWithEmptyObjectFromJsonString,
-        toJsonString: DiscriminatorWithEmptyObjectToJsonString,
-        toUrlSearchParams: DiscriminatorWithEmptyObjectToUrlSearchParams,
-        toUrlSearchParamsString:
-            DiscriminatorWithEmptyObjectToUrlSearchParamsString,
-    };
-export interface DiscriminatorWithEmptyObjectEmpty {
-    type: `EMPTY`;
-}
-export function DiscriminatorWithEmptyObjectEmptyNew(): DiscriminatorWithEmptyObjectEmpty {
-    return {
-        type: `EMPTY`,
-    };
-}
-export function DiscriminatorWithEmptyObjectEmptyValidate(
-    input: unknown,
-): input is DiscriminatorWithEmptyObjectEmpty {
-    return isObject(input) && input.type === `EMPTY`;
-}
-export function DiscriminatorWithEmptyObjectEmptyClone(
-    input: DiscriminatorWithEmptyObjectEmpty,
-): DiscriminatorWithEmptyObjectEmpty {
-    const _type = `EMPTY`;
-    return {
-        type: _type,
-    };
-}
-export function DiscriminatorWithEmptyObjectEmptyFromJson(
-    input: Record<string, unknown>,
-): DiscriminatorWithEmptyObjectEmpty {
-    const _type = `EMPTY`;
-    return {
-        type: _type,
-    };
-}
-export function DiscriminatorWithEmptyObjectEmptyFromJsonString(
-    input: string,
-): DiscriminatorWithEmptyObjectEmpty {
-    return DiscriminatorWithEmptyObjectEmptyFromJson(JSON.parse(input));
-}
-export function DiscriminatorWithEmptyObjectEmptyToJsonString(
-    input: DiscriminatorWithEmptyObjectEmpty,
-): string {
-    let json = '{';
-    json += '"type":"EMPTY"';
-    json += '}';
-    return json;
-}
-export function DiscriminatorWithEmptyObjectEmptyToUrlSearchParams(
-    input: DiscriminatorWithEmptyObjectEmpty,
-): URLSearchParams {
-    const params = new URLSearchParams();
-    params.set('type', `EMPTY`);
-    return params;
-}
-export function DiscriminatorWithEmptyObjectEmptyToUrlSearchParamsString(
-    input: DiscriminatorWithEmptyObjectEmpty,
-): string {
-    return DiscriminatorWithEmptyObjectEmptyToUrlSearchParams(input).toString();
-}
-
-export interface DiscriminatorWithEmptyObjectNotEmpty {
-    type: `NOT_EMPTY`;
-    foo: string;
-    bar: number;
-    baz: boolean;
-}
-export function DiscriminatorWithEmptyObjectNotEmptyNew(): DiscriminatorWithEmptyObjectNotEmpty {
-    return {
-        type: `NOT_EMPTY`,
-        foo: '',
-        bar: 0,
-        baz: false,
-    };
-}
-export function DiscriminatorWithEmptyObjectNotEmptyValidate(
-    input: unknown,
-): input is DiscriminatorWithEmptyObjectNotEmpty {
-    return (
-        isObject(input) &&
-        input.type === `NOT_EMPTY` &&
-        typeof input.foo === 'string' &&
-        typeof input.bar === 'number' &&
-        typeof input.baz === 'boolean'
-    );
-}
-export function DiscriminatorWithEmptyObjectNotEmptyClone(
-    input: DiscriminatorWithEmptyObjectNotEmpty,
-): DiscriminatorWithEmptyObjectNotEmpty {
-    const _type = `NOT_EMPTY`;
-    let _foo: string;
-    _foo = input.foo;
-    let _bar: number;
-    _bar = input.bar;
-    let _baz: boolean;
-    _baz = input.baz;
-    return {
-        type: _type,
-        foo: _foo,
-        bar: _bar,
-        baz: _baz,
-    };
-}
-export function DiscriminatorWithEmptyObjectNotEmptyFromJson(
-    input: Record<string, unknown>,
-): DiscriminatorWithEmptyObjectNotEmpty {
-    const _type = `NOT_EMPTY`;
-    let _foo: string;
-    _foo = parseString(input.foo);
-    let _bar: number;
-    _bar = parseNumberFloat(input.bar);
-    let _baz: boolean;
-    _baz = parseBoolean(input.baz);
-    return {
-        type: _type,
-        foo: _foo,
-        bar: _bar,
-        baz: _baz,
-    };
-}
-export function DiscriminatorWithEmptyObjectNotEmptyFromJsonString(
-    input: string,
-): DiscriminatorWithEmptyObjectNotEmpty {
-    return DiscriminatorWithEmptyObjectNotEmptyFromJson(JSON.parse(input));
-}
-export function DiscriminatorWithEmptyObjectNotEmptyToJsonString(
-    input: DiscriminatorWithEmptyObjectNotEmpty,
-): string {
-    let json = '{';
-    json += '"type":"NOT_EMPTY"';
-    json += ',"foo":';
-    json += serializeString(input.foo);
-    json += ',"bar":';
-    json += `${input.bar}`;
-    json += ',"baz":';
-    json += `${input.baz}`;
-    json += '}';
-    return json;
-}
-export function DiscriminatorWithEmptyObjectNotEmptyToUrlSearchParams(
-    input: DiscriminatorWithEmptyObjectNotEmpty,
-): URLSearchParams {
-    const params = new URLSearchParams();
-    params.set('type', `NOT_EMPTY`);
-    params.set('foo', input.foo);
-    params.set('bar', `${input.bar}`);
-    params.set('baz', `${input.baz}`);
-    return params;
-}
-export function DiscriminatorWithEmptyObjectNotEmptyToUrlSearchParamsString(
-    input: DiscriminatorWithEmptyObjectNotEmpty,
-): string {
-    return DiscriminatorWithEmptyObjectNotEmptyToUrlSearchParams(
-        input,
-    ).toString();
-}
-
-export interface SendErrorParams {
-    code: number;
-    message: string;
-}
-export function SendErrorParamsNew(): SendErrorParams {
-    return {
-        code: 0,
-        message: '',
-    };
-}
-export function SendErrorParamsValidate(
-    input: unknown,
-): input is SendErrorParams {
-    return (
-        isObject(input) &&
-        typeof input.code === 'number' &&
-        Number.isInteger(input.code) &&
-        input.code >= 0 &&
-        input.code <= UINT16_MAX &&
-        typeof input.message === 'string'
-    );
-}
-export function SendErrorParamsClone(input: SendErrorParams): SendErrorParams {
-    let _code: number;
-    _code = input.code;
-    let _message: string;
-    _message = input.message;
-    return {
-        code: _code,
-        message: _message,
-    };
-}
-export function SendErrorParamsFromJson(
-    input: Record<string, unknown>,
-): SendErrorParams {
-    let _code: number;
-    _code = parseNumberInt(input.code, 0, UINT16_MAX);
-    let _message: string;
-    _message = parseString(input.message);
-    return {
-        code: _code,
-        message: _message,
-    };
-}
-export function SendErrorParamsFromJsonString(input: string): SendErrorParams {
-    return SendErrorParamsFromJson(JSON.parse(input));
-}
-export function SendErrorParamsToJsonString(input: SendErrorParams): string {
-    let json = '{';
-    json += '"code":';
-    json += `${input.code}`;
-    json += ',"message":';
-    json += serializeString(input.message);
-    json += '}';
-    return json;
-}
-export function SendErrorParamsToUrlSearchParams(
-    input: SendErrorParams,
-): URLSearchParams {
-    const params = new URLSearchParams();
-    params.set('code', `${input.code}`);
-    params.set('message', input.message);
-    return params;
-}
-export function SendErrorParamsToUrlSearchParamsString(
-    input: SendErrorParams,
-): string {
-    return SendErrorParamsToUrlSearchParams(input).toString();
-}
-export const $$SendErrorParams: TestClientValidator<SendErrorParams> = {
-    new: SendErrorParamsNew,
-    validate: SendErrorParamsValidate,
-    clone: SendErrorParamsClone,
-    fromJson: SendErrorParamsFromJson,
-    fromJsonString: SendErrorParamsFromJsonString,
-    toJsonString: SendErrorParamsToJsonString,
-    toUrlSearchParams: SendErrorParamsToUrlSearchParams,
-    toUrlSearchParamsString: SendErrorParamsToUrlSearchParamsString,
 };
 
 export interface ObjectWithEveryType {
@@ -3260,6 +2658,361 @@ export const $$ObjectWithEveryTypeNestedArrayElementElement: TestClientValidator
         toUrlSearchParamsString:
             ObjectWithEveryTypeNestedArrayElementElementToUrlSearchParamsString,
     };
+
+export type DiscriminatorWithEmptyObject =
+    | DiscriminatorWithEmptyObjectEmpty
+    | DiscriminatorWithEmptyObjectNotEmpty;
+export function DiscriminatorWithEmptyObjectNew(): DiscriminatorWithEmptyObject {
+    return DiscriminatorWithEmptyObjectEmptyNew();
+}
+export function DiscriminatorWithEmptyObjectValidate(
+    input: unknown,
+): input is DiscriminatorWithEmptyObject {
+    return (
+        DiscriminatorWithEmptyObjectEmptyValidate(input) ||
+        DiscriminatorWithEmptyObjectNotEmptyValidate(input)
+    );
+}
+export function DiscriminatorWithEmptyObjectClone(
+    input: DiscriminatorWithEmptyObject,
+): DiscriminatorWithEmptyObject {
+    switch (input.type) {
+        case `EMPTY`: {
+            let __value__: DiscriminatorWithEmptyObjectEmpty;
+            __value__ = DiscriminatorWithEmptyObjectEmptyClone(input);
+            return __value__;
+        }
+
+        case `NOT_EMPTY`: {
+            let __value__: DiscriminatorWithEmptyObjectNotEmpty;
+            __value__ = DiscriminatorWithEmptyObjectNotEmptyClone(input);
+            return __value__;
+        }
+        default: {
+            input satisfies never;
+            throw new Error(`Unknown union variant: ${(input as any).type}`);
+        }
+    }
+}
+export function DiscriminatorWithEmptyObjectFromJson(
+    input: Record<string, unknown>,
+): DiscriminatorWithEmptyObject {
+    switch (input.type) {
+        case `EMPTY`: {
+            return DiscriminatorWithEmptyObjectEmptyFromJson(input);
+        }
+        case `NOT_EMPTY`: {
+            return DiscriminatorWithEmptyObjectNotEmptyFromJson(input);
+        }
+        default: {
+            return DiscriminatorWithEmptyObjectEmptyNew();
+        }
+    }
+}
+export function DiscriminatorWithEmptyObjectFromJsonString(
+    input: string,
+): DiscriminatorWithEmptyObject {
+    return DiscriminatorWithEmptyObjectFromJson(JSON.parse(input));
+}
+export function DiscriminatorWithEmptyObjectToJsonString(
+    input: DiscriminatorWithEmptyObject,
+): string {
+    switch (input.type) {
+        case `EMPTY`: {
+            return DiscriminatorWithEmptyObjectEmptyToJsonString(input);
+        }
+
+        case `NOT_EMPTY`: {
+            return DiscriminatorWithEmptyObjectNotEmptyToJsonString(input);
+        }
+
+        default: {
+            input satisfies never;
+            throw new Error(`Unknown variant type: ${(input as any).type}`);
+        }
+    }
+}
+export function DiscriminatorWithEmptyObjectToUrlSearchParams(
+    input: DiscriminatorWithEmptyObject,
+): URLSearchParams {
+    switch (input.type) {
+        case `EMPTY`: {
+            return DiscriminatorWithEmptyObjectEmptyToUrlSearchParams(input);
+        }
+        case `NOT_EMPTY`: {
+            return DiscriminatorWithEmptyObjectNotEmptyToUrlSearchParams(input);
+        }
+        default: {
+            input satisfies never;
+            throw new Error(`Unknown variant type: ${(input as any).type}`);
+        }
+    }
+}
+export function DiscriminatorWithEmptyObjectToUrlSearchParamsString(
+    input: DiscriminatorWithEmptyObject,
+): string {
+    return DiscriminatorWithEmptyObjectToUrlSearchParams(input).toString();
+}
+export const $$DiscriminatorWithEmptyObject: TestClientValidator<DiscriminatorWithEmptyObject> =
+    {
+        new: DiscriminatorWithEmptyObjectNew,
+        validate: DiscriminatorWithEmptyObjectValidate,
+        clone: DiscriminatorWithEmptyObjectClone,
+        fromJson: DiscriminatorWithEmptyObjectFromJson,
+        fromJsonString: DiscriminatorWithEmptyObjectFromJsonString,
+        toJsonString: DiscriminatorWithEmptyObjectToJsonString,
+        toUrlSearchParams: DiscriminatorWithEmptyObjectToUrlSearchParams,
+        toUrlSearchParamsString:
+            DiscriminatorWithEmptyObjectToUrlSearchParamsString,
+    };
+export interface DiscriminatorWithEmptyObjectEmpty {
+    type: `EMPTY`;
+}
+export function DiscriminatorWithEmptyObjectEmptyNew(): DiscriminatorWithEmptyObjectEmpty {
+    return {
+        type: `EMPTY`,
+    };
+}
+export function DiscriminatorWithEmptyObjectEmptyValidate(
+    input: unknown,
+): input is DiscriminatorWithEmptyObjectEmpty {
+    return isObject(input) && input.type === `EMPTY`;
+}
+export function DiscriminatorWithEmptyObjectEmptyClone(
+    input: DiscriminatorWithEmptyObjectEmpty,
+): DiscriminatorWithEmptyObjectEmpty {
+    const _type = `EMPTY`;
+    return {
+        type: _type,
+    };
+}
+export function DiscriminatorWithEmptyObjectEmptyFromJson(
+    input: Record<string, unknown>,
+): DiscriminatorWithEmptyObjectEmpty {
+    const _type = `EMPTY`;
+    return {
+        type: _type,
+    };
+}
+export function DiscriminatorWithEmptyObjectEmptyFromJsonString(
+    input: string,
+): DiscriminatorWithEmptyObjectEmpty {
+    return DiscriminatorWithEmptyObjectEmptyFromJson(JSON.parse(input));
+}
+export function DiscriminatorWithEmptyObjectEmptyToJsonString(
+    input: DiscriminatorWithEmptyObjectEmpty,
+): string {
+    let json = '{';
+    json += '"type":"EMPTY"';
+    json += '}';
+    return json;
+}
+export function DiscriminatorWithEmptyObjectEmptyToUrlSearchParams(
+    input: DiscriminatorWithEmptyObjectEmpty,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('type', `EMPTY`);
+    return params;
+}
+export function DiscriminatorWithEmptyObjectEmptyToUrlSearchParamsString(
+    input: DiscriminatorWithEmptyObjectEmpty,
+): string {
+    return DiscriminatorWithEmptyObjectEmptyToUrlSearchParams(input).toString();
+}
+
+export interface DiscriminatorWithEmptyObjectNotEmpty {
+    type: `NOT_EMPTY`;
+    foo: string;
+    bar: number;
+    baz: boolean;
+}
+export function DiscriminatorWithEmptyObjectNotEmptyNew(): DiscriminatorWithEmptyObjectNotEmpty {
+    return {
+        type: `NOT_EMPTY`,
+        foo: '',
+        bar: 0,
+        baz: false,
+    };
+}
+export function DiscriminatorWithEmptyObjectNotEmptyValidate(
+    input: unknown,
+): input is DiscriminatorWithEmptyObjectNotEmpty {
+    return (
+        isObject(input) &&
+        input.type === `NOT_EMPTY` &&
+        typeof input.foo === 'string' &&
+        typeof input.bar === 'number' &&
+        typeof input.baz === 'boolean'
+    );
+}
+export function DiscriminatorWithEmptyObjectNotEmptyClone(
+    input: DiscriminatorWithEmptyObjectNotEmpty,
+): DiscriminatorWithEmptyObjectNotEmpty {
+    const _type = `NOT_EMPTY`;
+    let _foo: string;
+    _foo = input.foo;
+    let _bar: number;
+    _bar = input.bar;
+    let _baz: boolean;
+    _baz = input.baz;
+    return {
+        type: _type,
+        foo: _foo,
+        bar: _bar,
+        baz: _baz,
+    };
+}
+export function DiscriminatorWithEmptyObjectNotEmptyFromJson(
+    input: Record<string, unknown>,
+): DiscriminatorWithEmptyObjectNotEmpty {
+    const _type = `NOT_EMPTY`;
+    let _foo: string;
+    _foo = parseString(input.foo);
+    let _bar: number;
+    _bar = parseNumberFloat(input.bar);
+    let _baz: boolean;
+    _baz = parseBoolean(input.baz);
+    return {
+        type: _type,
+        foo: _foo,
+        bar: _bar,
+        baz: _baz,
+    };
+}
+export function DiscriminatorWithEmptyObjectNotEmptyFromJsonString(
+    input: string,
+): DiscriminatorWithEmptyObjectNotEmpty {
+    return DiscriminatorWithEmptyObjectNotEmptyFromJson(JSON.parse(input));
+}
+export function DiscriminatorWithEmptyObjectNotEmptyToJsonString(
+    input: DiscriminatorWithEmptyObjectNotEmpty,
+): string {
+    let json = '{';
+    json += '"type":"NOT_EMPTY"';
+    json += ',"foo":';
+    json += serializeString(input.foo);
+    json += ',"bar":';
+    json += `${input.bar}`;
+    json += ',"baz":';
+    json += `${input.baz}`;
+    json += '}';
+    return json;
+}
+export function DiscriminatorWithEmptyObjectNotEmptyToUrlSearchParams(
+    input: DiscriminatorWithEmptyObjectNotEmpty,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('type', `NOT_EMPTY`);
+    params.set('foo', input.foo);
+    params.set('bar', `${input.bar}`);
+    params.set('baz', `${input.baz}`);
+    return params;
+}
+export function DiscriminatorWithEmptyObjectNotEmptyToUrlSearchParamsString(
+    input: DiscriminatorWithEmptyObjectNotEmpty,
+): string {
+    return DiscriminatorWithEmptyObjectNotEmptyToUrlSearchParams(
+        input,
+    ).toString();
+}
+
+export interface SendErrorParams {
+    code: string;
+    message: string;
+    data?: any;
+}
+export function SendErrorParamsNew(): SendErrorParams {
+    return {
+        code: '',
+        message: '',
+    };
+}
+export function SendErrorParamsValidate(
+    input: unknown,
+): input is SendErrorParams {
+    return (
+        isObject(input) &&
+        typeof input.code === 'string' &&
+        typeof input.message === 'string' &&
+        (true || typeof input.data === 'undefined')
+    );
+}
+export function SendErrorParamsClone(input: SendErrorParams): SendErrorParams {
+    let _code: string;
+    _code = input.code;
+    let _message: string;
+    _message = input.message;
+    let _data: any | undefined;
+    if (typeof input.data !== 'undefined') {
+        _data = input.data;
+    }
+    return {
+        code: _code,
+        message: _message,
+        data: _data,
+    };
+}
+export function SendErrorParamsFromJson(
+    input: Record<string, unknown>,
+): SendErrorParams {
+    let _code: string;
+    _code = parseString(input.code);
+    let _message: string;
+    _message = parseString(input.message);
+    let _data: any | undefined;
+    if (typeof input.data !== 'undefined') {
+        _data = input.data;
+    }
+    return {
+        code: _code,
+        message: _message,
+        data: _data,
+    };
+}
+export function SendErrorParamsFromJsonString(input: string): SendErrorParams {
+    return SendErrorParamsFromJson(JSON.parse(input));
+}
+export function SendErrorParamsToJsonString(input: SendErrorParams): string {
+    let json = '{';
+    json += '"code":';
+    json += serializeString(input.code);
+    json += ',"message":';
+    json += serializeString(input.message);
+    if (typeof input.data !== 'undefined') {
+        json += `,"data":`;
+        json += JSON.stringify(input.data);
+    }
+    json += '}';
+    return json;
+}
+export function SendErrorParamsToUrlSearchParams(
+    input: SendErrorParams,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('code', input.code);
+    params.set('message', input.message);
+    if (typeof input.data !== 'undefined') {
+        console.warn(
+            "[WARNING] Cannot serialize any's to query string. Skipping property at /SendErrorParams/data.",
+        );
+    }
+    return params;
+}
+export function SendErrorParamsToUrlSearchParamsString(
+    input: SendErrorParams,
+): string {
+    return SendErrorParamsToUrlSearchParams(input).toString();
+}
+export const $$SendErrorParams: TestClientValidator<SendErrorParams> = {
+    new: SendErrorParamsNew,
+    validate: SendErrorParamsValidate,
+    clone: SendErrorParamsClone,
+    fromJson: SendErrorParamsFromJson,
+    fromJsonString: SendErrorParamsFromJsonString,
+    toJsonString: SendErrorParamsToJsonString,
+    toUrlSearchParams: SendErrorParamsToUrlSearchParams,
+    toUrlSearchParamsString: SendErrorParamsToUrlSearchParamsString,
+};
 
 export interface ObjectWithKebabCaseKeys {
     createdAt: Date;
@@ -17973,470 +17726,6 @@ export const $$UnionVariantTypesInternalDefaultExternalUnion: TestClientValidato
             UnionVariantTypesInternalDefaultExternalUnionToUrlSearchParamsString,
     };
 
-export interface AutoReconnectParams {
-    messageCount: number;
-}
-export function AutoReconnectParamsNew(): AutoReconnectParams {
-    return {
-        messageCount: 0,
-    };
-}
-export function AutoReconnectParamsValidate(
-    input: unknown,
-): input is AutoReconnectParams {
-    return (
-        isObject(input) &&
-        typeof input.messageCount === 'number' &&
-        Number.isInteger(input.messageCount) &&
-        input.messageCount >= 0 &&
-        input.messageCount <= UINT8_MAX
-    );
-}
-export function AutoReconnectParamsClone(
-    input: AutoReconnectParams,
-): AutoReconnectParams {
-    let _messageCount: number;
-    _messageCount = input.messageCount;
-    return {
-        messageCount: _messageCount,
-    };
-}
-export function AutoReconnectParamsFromJson(
-    input: Record<string, unknown>,
-): AutoReconnectParams {
-    let _messageCount: number;
-    _messageCount = parseNumberInt(input.messageCount, 0, UINT8_MAX);
-    return {
-        messageCount: _messageCount,
-    };
-}
-export function AutoReconnectParamsFromJsonString(
-    input: string,
-): AutoReconnectParams {
-    return AutoReconnectParamsFromJson(JSON.parse(input));
-}
-export function AutoReconnectParamsToJsonString(
-    input: AutoReconnectParams,
-): string {
-    let json = '{';
-    json += '"messageCount":';
-    json += `${input.messageCount}`;
-    json += '}';
-    return json;
-}
-export function AutoReconnectParamsToUrlSearchParams(
-    input: AutoReconnectParams,
-): URLSearchParams {
-    const params = new URLSearchParams();
-    params.set('messageCount', `${input.messageCount}`);
-    return params;
-}
-export function AutoReconnectParamsToUrlSearchParamsString(
-    input: AutoReconnectParams,
-): string {
-    return AutoReconnectParamsToUrlSearchParams(input).toString();
-}
-export const $$AutoReconnectParams: TestClientValidator<AutoReconnectParams> = {
-    new: AutoReconnectParamsNew,
-    validate: AutoReconnectParamsValidate,
-    clone: AutoReconnectParamsClone,
-    fromJson: AutoReconnectParamsFromJson,
-    fromJsonString: AutoReconnectParamsFromJsonString,
-    toJsonString: AutoReconnectParamsToJsonString,
-    toUrlSearchParams: AutoReconnectParamsToUrlSearchParams,
-    toUrlSearchParamsString: AutoReconnectParamsToUrlSearchParamsString,
-};
-
-export interface AutoReconnectResponse {
-    count: number;
-    message: string;
-}
-export function AutoReconnectResponseNew(): AutoReconnectResponse {
-    return {
-        count: 0,
-        message: '',
-    };
-}
-export function AutoReconnectResponseValidate(
-    input: unknown,
-): input is AutoReconnectResponse {
-    return (
-        isObject(input) &&
-        typeof input.count === 'number' &&
-        Number.isInteger(input.count) &&
-        input.count >= 0 &&
-        input.count <= UINT8_MAX &&
-        typeof input.message === 'string'
-    );
-}
-export function AutoReconnectResponseClone(
-    input: AutoReconnectResponse,
-): AutoReconnectResponse {
-    let _count: number;
-    _count = input.count;
-    let _message: string;
-    _message = input.message;
-    return {
-        count: _count,
-        message: _message,
-    };
-}
-export function AutoReconnectResponseFromJson(
-    input: Record<string, unknown>,
-): AutoReconnectResponse {
-    let _count: number;
-    _count = parseNumberInt(input.count, 0, UINT8_MAX);
-    let _message: string;
-    _message = parseString(input.message);
-    return {
-        count: _count,
-        message: _message,
-    };
-}
-export function AutoReconnectResponseFromJsonString(
-    input: string,
-): AutoReconnectResponse {
-    return AutoReconnectResponseFromJson(JSON.parse(input));
-}
-export function AutoReconnectResponseToJsonString(
-    input: AutoReconnectResponse,
-): string {
-    let json = '{';
-    json += '"count":';
-    json += `${input.count}`;
-    json += ',"message":';
-    json += serializeString(input.message);
-    json += '}';
-    return json;
-}
-export function AutoReconnectResponseToUrlSearchParams(
-    input: AutoReconnectResponse,
-): URLSearchParams {
-    const params = new URLSearchParams();
-    params.set('count', `${input.count}`);
-    params.set('message', input.message);
-    return params;
-}
-export function AutoReconnectResponseToUrlSearchParamsString(
-    input: AutoReconnectResponse,
-): string {
-    return AutoReconnectResponseToUrlSearchParams(input).toString();
-}
-export const $$AutoReconnectResponse: TestClientValidator<AutoReconnectResponse> =
-    {
-        new: AutoReconnectResponseNew,
-        validate: AutoReconnectResponseValidate,
-        clone: AutoReconnectResponseClone,
-        fromJson: AutoReconnectResponseFromJson,
-        fromJsonString: AutoReconnectResponseFromJsonString,
-        toJsonString: AutoReconnectResponseToJsonString,
-        toUrlSearchParams: AutoReconnectResponseToUrlSearchParams,
-        toUrlSearchParamsString: AutoReconnectResponseToUrlSearchParamsString,
-    };
-
-export interface StreamConnectionErrorTestParams {
-    statusCode: number;
-    statusMessage: string;
-}
-export function StreamConnectionErrorTestParamsNew(): StreamConnectionErrorTestParams {
-    return {
-        statusCode: 0,
-        statusMessage: '',
-    };
-}
-export function StreamConnectionErrorTestParamsValidate(
-    input: unknown,
-): input is StreamConnectionErrorTestParams {
-    return (
-        isObject(input) &&
-        typeof input.statusCode === 'number' &&
-        Number.isInteger(input.statusCode) &&
-        input.statusCode >= INT32_MIN &&
-        input.statusCode <= INT32_MAX &&
-        typeof input.statusMessage === 'string'
-    );
-}
-export function StreamConnectionErrorTestParamsClone(
-    input: StreamConnectionErrorTestParams,
-): StreamConnectionErrorTestParams {
-    let _statusCode: number;
-    _statusCode = input.statusCode;
-    let _statusMessage: string;
-    _statusMessage = input.statusMessage;
-    return {
-        statusCode: _statusCode,
-        statusMessage: _statusMessage,
-    };
-}
-export function StreamConnectionErrorTestParamsFromJson(
-    input: Record<string, unknown>,
-): StreamConnectionErrorTestParams {
-    let _statusCode: number;
-    _statusCode = parseNumberInt(input.statusCode, INT32_MIN, INT32_MAX);
-    let _statusMessage: string;
-    _statusMessage = parseString(input.statusMessage);
-    return {
-        statusCode: _statusCode,
-        statusMessage: _statusMessage,
-    };
-}
-export function StreamConnectionErrorTestParamsFromJsonString(
-    input: string,
-): StreamConnectionErrorTestParams {
-    return StreamConnectionErrorTestParamsFromJson(JSON.parse(input));
-}
-export function StreamConnectionErrorTestParamsToJsonString(
-    input: StreamConnectionErrorTestParams,
-): string {
-    let json = '{';
-    json += '"statusCode":';
-    json += `${input.statusCode}`;
-    json += ',"statusMessage":';
-    json += serializeString(input.statusMessage);
-    json += '}';
-    return json;
-}
-export function StreamConnectionErrorTestParamsToUrlSearchParams(
-    input: StreamConnectionErrorTestParams,
-): URLSearchParams {
-    const params = new URLSearchParams();
-    params.set('statusCode', `${input.statusCode}`);
-    params.set('statusMessage', input.statusMessage);
-    return params;
-}
-export function StreamConnectionErrorTestParamsToUrlSearchParamsString(
-    input: StreamConnectionErrorTestParams,
-): string {
-    return StreamConnectionErrorTestParamsToUrlSearchParams(input).toString();
-}
-export const $$StreamConnectionErrorTestParams: TestClientValidator<StreamConnectionErrorTestParams> =
-    {
-        new: StreamConnectionErrorTestParamsNew,
-        validate: StreamConnectionErrorTestParamsValidate,
-        clone: StreamConnectionErrorTestParamsClone,
-        fromJson: StreamConnectionErrorTestParamsFromJson,
-        fromJsonString: StreamConnectionErrorTestParamsFromJsonString,
-        toJsonString: StreamConnectionErrorTestParamsToJsonString,
-        toUrlSearchParams: StreamConnectionErrorTestParamsToUrlSearchParams,
-        toUrlSearchParamsString:
-            StreamConnectionErrorTestParamsToUrlSearchParamsString,
-    };
-
-export interface StreamConnectionErrorTestResponse {
-    message: string;
-}
-export function StreamConnectionErrorTestResponseNew(): StreamConnectionErrorTestResponse {
-    return {
-        message: '',
-    };
-}
-export function StreamConnectionErrorTestResponseValidate(
-    input: unknown,
-): input is StreamConnectionErrorTestResponse {
-    return isObject(input) && typeof input.message === 'string';
-}
-export function StreamConnectionErrorTestResponseClone(
-    input: StreamConnectionErrorTestResponse,
-): StreamConnectionErrorTestResponse {
-    let _message: string;
-    _message = input.message;
-    return {
-        message: _message,
-    };
-}
-export function StreamConnectionErrorTestResponseFromJson(
-    input: Record<string, unknown>,
-): StreamConnectionErrorTestResponse {
-    let _message: string;
-    _message = parseString(input.message);
-    return {
-        message: _message,
-    };
-}
-export function StreamConnectionErrorTestResponseFromJsonString(
-    input: string,
-): StreamConnectionErrorTestResponse {
-    return StreamConnectionErrorTestResponseFromJson(JSON.parse(input));
-}
-export function StreamConnectionErrorTestResponseToJsonString(
-    input: StreamConnectionErrorTestResponse,
-): string {
-    let json = '{';
-    json += '"message":';
-    json += serializeString(input.message);
-    json += '}';
-    return json;
-}
-export function StreamConnectionErrorTestResponseToUrlSearchParams(
-    input: StreamConnectionErrorTestResponse,
-): URLSearchParams {
-    const params = new URLSearchParams();
-    params.set('message', input.message);
-    return params;
-}
-export function StreamConnectionErrorTestResponseToUrlSearchParamsString(
-    input: StreamConnectionErrorTestResponse,
-): string {
-    return StreamConnectionErrorTestResponseToUrlSearchParams(input).toString();
-}
-export const $$StreamConnectionErrorTestResponse: TestClientValidator<StreamConnectionErrorTestResponse> =
-    {
-        new: StreamConnectionErrorTestResponseNew,
-        validate: StreamConnectionErrorTestResponseValidate,
-        clone: StreamConnectionErrorTestResponseClone,
-        fromJson: StreamConnectionErrorTestResponseFromJson,
-        fromJsonString: StreamConnectionErrorTestResponseFromJsonString,
-        toJsonString: StreamConnectionErrorTestResponseToJsonString,
-        toUrlSearchParams: StreamConnectionErrorTestResponseToUrlSearchParams,
-        toUrlSearchParamsString:
-            StreamConnectionErrorTestResponseToUrlSearchParamsString,
-    };
-
-export interface StreamHeartbeatDetectionTestParams {
-    heartbeatEnabled: boolean;
-}
-export function StreamHeartbeatDetectionTestParamsNew(): StreamHeartbeatDetectionTestParams {
-    return {
-        heartbeatEnabled: false,
-    };
-}
-export function StreamHeartbeatDetectionTestParamsValidate(
-    input: unknown,
-): input is StreamHeartbeatDetectionTestParams {
-    return isObject(input) && typeof input.heartbeatEnabled === 'boolean';
-}
-export function StreamHeartbeatDetectionTestParamsClone(
-    input: StreamHeartbeatDetectionTestParams,
-): StreamHeartbeatDetectionTestParams {
-    let _heartbeatEnabled: boolean;
-    _heartbeatEnabled = input.heartbeatEnabled;
-    return {
-        heartbeatEnabled: _heartbeatEnabled,
-    };
-}
-export function StreamHeartbeatDetectionTestParamsFromJson(
-    input: Record<string, unknown>,
-): StreamHeartbeatDetectionTestParams {
-    let _heartbeatEnabled: boolean;
-    _heartbeatEnabled = parseBoolean(input.heartbeatEnabled);
-    return {
-        heartbeatEnabled: _heartbeatEnabled,
-    };
-}
-export function StreamHeartbeatDetectionTestParamsFromJsonString(
-    input: string,
-): StreamHeartbeatDetectionTestParams {
-    return StreamHeartbeatDetectionTestParamsFromJson(JSON.parse(input));
-}
-export function StreamHeartbeatDetectionTestParamsToJsonString(
-    input: StreamHeartbeatDetectionTestParams,
-): string {
-    let json = '{';
-    json += '"heartbeatEnabled":';
-    json += `${input.heartbeatEnabled}`;
-    json += '}';
-    return json;
-}
-export function StreamHeartbeatDetectionTestParamsToUrlSearchParams(
-    input: StreamHeartbeatDetectionTestParams,
-): URLSearchParams {
-    const params = new URLSearchParams();
-    params.set('heartbeatEnabled', `${input.heartbeatEnabled}`);
-    return params;
-}
-export function StreamHeartbeatDetectionTestParamsToUrlSearchParamsString(
-    input: StreamHeartbeatDetectionTestParams,
-): string {
-    return StreamHeartbeatDetectionTestParamsToUrlSearchParams(
-        input,
-    ).toString();
-}
-export const $$StreamHeartbeatDetectionTestParams: TestClientValidator<StreamHeartbeatDetectionTestParams> =
-    {
-        new: StreamHeartbeatDetectionTestParamsNew,
-        validate: StreamHeartbeatDetectionTestParamsValidate,
-        clone: StreamHeartbeatDetectionTestParamsClone,
-        fromJson: StreamHeartbeatDetectionTestParamsFromJson,
-        fromJsonString: StreamHeartbeatDetectionTestParamsFromJsonString,
-        toJsonString: StreamHeartbeatDetectionTestParamsToJsonString,
-        toUrlSearchParams: StreamHeartbeatDetectionTestParamsToUrlSearchParams,
-        toUrlSearchParamsString:
-            StreamHeartbeatDetectionTestParamsToUrlSearchParamsString,
-    };
-
-export interface StreamHeartbeatDetectionTestResponse {
-    message: string;
-}
-export function StreamHeartbeatDetectionTestResponseNew(): StreamHeartbeatDetectionTestResponse {
-    return {
-        message: '',
-    };
-}
-export function StreamHeartbeatDetectionTestResponseValidate(
-    input: unknown,
-): input is StreamHeartbeatDetectionTestResponse {
-    return isObject(input) && typeof input.message === 'string';
-}
-export function StreamHeartbeatDetectionTestResponseClone(
-    input: StreamHeartbeatDetectionTestResponse,
-): StreamHeartbeatDetectionTestResponse {
-    let _message: string;
-    _message = input.message;
-    return {
-        message: _message,
-    };
-}
-export function StreamHeartbeatDetectionTestResponseFromJson(
-    input: Record<string, unknown>,
-): StreamHeartbeatDetectionTestResponse {
-    let _message: string;
-    _message = parseString(input.message);
-    return {
-        message: _message,
-    };
-}
-export function StreamHeartbeatDetectionTestResponseFromJsonString(
-    input: string,
-): StreamHeartbeatDetectionTestResponse {
-    return StreamHeartbeatDetectionTestResponseFromJson(JSON.parse(input));
-}
-export function StreamHeartbeatDetectionTestResponseToJsonString(
-    input: StreamHeartbeatDetectionTestResponse,
-): string {
-    let json = '{';
-    json += '"message":';
-    json += serializeString(input.message);
-    json += '}';
-    return json;
-}
-export function StreamHeartbeatDetectionTestResponseToUrlSearchParams(
-    input: StreamHeartbeatDetectionTestResponse,
-): URLSearchParams {
-    const params = new URLSearchParams();
-    params.set('message', input.message);
-    return params;
-}
-export function StreamHeartbeatDetectionTestResponseToUrlSearchParamsString(
-    input: StreamHeartbeatDetectionTestResponse,
-): string {
-    return StreamHeartbeatDetectionTestResponseToUrlSearchParams(
-        input,
-    ).toString();
-}
-export const $$StreamHeartbeatDetectionTestResponse: TestClientValidator<StreamHeartbeatDetectionTestResponse> =
-    {
-        new: StreamHeartbeatDetectionTestResponseNew,
-        validate: StreamHeartbeatDetectionTestResponseValidate,
-        clone: StreamHeartbeatDetectionTestResponseClone,
-        fromJson: StreamHeartbeatDetectionTestResponseFromJson,
-        fromJsonString: StreamHeartbeatDetectionTestResponseFromJsonString,
-        toJsonString: StreamHeartbeatDetectionTestResponseToJsonString,
-        toUrlSearchParams:
-            StreamHeartbeatDetectionTestResponseToUrlSearchParams,
-        toUrlSearchParamsString:
-            StreamHeartbeatDetectionTestResponseToUrlSearchParamsString,
-    };
-
 export interface StreamLargeObjectsResponse {
     numbers: number[];
     objects: StreamLargeObjectsResponseObjectsElement[];
@@ -19206,120 +18495,159 @@ export function ChatMessageUrlToUrlSearchParamsString(
     return ChatMessageUrlToUrlSearchParams(input).toString();
 }
 
-export interface TestsStreamRetryWithNewCredentialsResponse {
-    message: string;
+export interface UploadChatMessagesResult {
+    count: number;
+    messages: ChatMessage[];
 }
-export function TestsStreamRetryWithNewCredentialsResponseNew(): TestsStreamRetryWithNewCredentialsResponse {
+export function UploadChatMessagesResultNew(): UploadChatMessagesResult {
     return {
-        message: '',
+        count: 0,
+        messages: [],
     };
 }
-export function TestsStreamRetryWithNewCredentialsResponseValidate(
+export function UploadChatMessagesResultValidate(
     input: unknown,
-): input is TestsStreamRetryWithNewCredentialsResponse {
-    return isObject(input) && typeof input.message === 'string';
-}
-export function TestsStreamRetryWithNewCredentialsResponseClone(
-    input: TestsStreamRetryWithNewCredentialsResponse,
-): TestsStreamRetryWithNewCredentialsResponse {
-    let _message: string;
-    _message = input.message;
-    return {
-        message: _message,
-    };
-}
-export function TestsStreamRetryWithNewCredentialsResponseFromJson(
-    input: Record<string, unknown>,
-): TestsStreamRetryWithNewCredentialsResponse {
-    let _message: string;
-    _message = parseString(input.message);
-    return {
-        message: _message,
-    };
-}
-export function TestsStreamRetryWithNewCredentialsResponseFromJsonString(
-    input: string,
-): TestsStreamRetryWithNewCredentialsResponse {
-    return TestsStreamRetryWithNewCredentialsResponseFromJson(
-        JSON.parse(input),
+): input is UploadChatMessagesResult {
+    return (
+        isObject(input) &&
+        typeof input.count === 'number' &&
+        Number.isInteger(input.count) &&
+        input.count >= 0 &&
+        input.count <= UINT32_MAX &&
+        Array.isArray(input.messages) &&
+        input.messages.every((_element) => ChatMessageValidate(_element))
     );
 }
-export function TestsStreamRetryWithNewCredentialsResponseToJsonString(
-    input: TestsStreamRetryWithNewCredentialsResponse,
+export function UploadChatMessagesResultClone(
+    input: UploadChatMessagesResult,
+): UploadChatMessagesResult {
+    let _count: number;
+    _count = input.count;
+    let _messages: ChatMessage[];
+    _messages = [];
+    for (const _messagesEl of input.messages) {
+        let _messagesElValue: ChatMessage;
+        _messagesElValue = ChatMessageClone(_messagesEl);
+        _messages.push(_messagesElValue);
+    }
+    return {
+        count: _count,
+        messages: _messages,
+    };
+}
+export function UploadChatMessagesResultFromJson(
+    input: Record<string, unknown>,
+): UploadChatMessagesResult {
+    let _count: number;
+    _count = parseNumberInt(input.count, 0, UINT32_MAX);
+    let _messages: ChatMessage[];
+    if (Array.isArray(input.messages)) {
+        _messages = [];
+        for (const _messagesEl of input.messages) {
+            let _messagesElValue: ChatMessage;
+            if (isObject(_messagesEl)) {
+                _messagesElValue = ChatMessageFromJson(_messagesEl);
+            } else {
+                _messagesElValue = ChatMessageNew();
+            }
+            _messages.push(_messagesElValue);
+        }
+    } else {
+        _messages = [];
+    }
+    return {
+        count: _count,
+        messages: _messages,
+    };
+}
+export function UploadChatMessagesResultFromJsonString(
+    input: string,
+): UploadChatMessagesResult {
+    return UploadChatMessagesResultFromJson(JSON.parse(input));
+}
+export function UploadChatMessagesResultToJsonString(
+    input: UploadChatMessagesResult,
 ): string {
     let json = '{';
-    json += '"message":';
-    json += serializeString(input.message);
+    json += '"count":';
+    json += `${input.count}`;
+    json += ',"messages":';
+    json += '[';
+    for (let i = 0; i < input.messages.length; i++) {
+        if (i !== 0) json += ',';
+        const _inputMessagesEl = input.messages[i]!;
+        json += ChatMessageToJsonString(_inputMessagesEl);
+    }
+    json += ']';
     json += '}';
     return json;
 }
-export function TestsStreamRetryWithNewCredentialsResponseToUrlSearchParams(
-    input: TestsStreamRetryWithNewCredentialsResponse,
+export function UploadChatMessagesResultToUrlSearchParams(
+    input: UploadChatMessagesResult,
 ): URLSearchParams {
     const params = new URLSearchParams();
-    params.set('message', input.message);
+    params.set('count', `${input.count}`);
+    console.warn(
+        '[WARNING] Cannot serialize arrays to query string. Skipping property at /UploadChatMessagesResult/messages.',
+    );
     return params;
 }
-export function TestsStreamRetryWithNewCredentialsResponseToUrlSearchParamsString(
-    input: TestsStreamRetryWithNewCredentialsResponse,
+export function UploadChatMessagesResultToUrlSearchParamsString(
+    input: UploadChatMessagesResult,
 ): string {
-    return TestsStreamRetryWithNewCredentialsResponseToUrlSearchParams(
-        input,
-    ).toString();
+    return UploadChatMessagesResultToUrlSearchParams(input).toString();
 }
-export const $$TestsStreamRetryWithNewCredentialsResponse: TestClientValidator<TestsStreamRetryWithNewCredentialsResponse> =
+export const $$UploadChatMessagesResult: TestClientValidator<UploadChatMessagesResult> =
     {
-        new: TestsStreamRetryWithNewCredentialsResponseNew,
-        validate: TestsStreamRetryWithNewCredentialsResponseValidate,
-        clone: TestsStreamRetryWithNewCredentialsResponseClone,
-        fromJson: TestsStreamRetryWithNewCredentialsResponseFromJson,
-        fromJsonString:
-            TestsStreamRetryWithNewCredentialsResponseFromJsonString,
-        toJsonString: TestsStreamRetryWithNewCredentialsResponseToJsonString,
-        toUrlSearchParams:
-            TestsStreamRetryWithNewCredentialsResponseToUrlSearchParams,
+        new: UploadChatMessagesResultNew,
+        validate: UploadChatMessagesResultValidate,
+        clone: UploadChatMessagesResultClone,
+        fromJson: UploadChatMessagesResultFromJson,
+        fromJsonString: UploadChatMessagesResultFromJsonString,
+        toJsonString: UploadChatMessagesResultToJsonString,
+        toUrlSearchParams: UploadChatMessagesResultToUrlSearchParams,
         toUrlSearchParamsString:
-            TestsStreamRetryWithNewCredentialsResponseToUrlSearchParamsString,
+            UploadChatMessagesResultToUrlSearchParamsString,
     };
 
-export interface UsersWatchUserParams {
+export interface UsersWatchUserInput {
     userId: string;
 }
-export function UsersWatchUserParamsNew(): UsersWatchUserParams {
+export function UsersWatchUserInputNew(): UsersWatchUserInput {
     return {
         userId: '',
     };
 }
-export function UsersWatchUserParamsValidate(
+export function UsersWatchUserInputValidate(
     input: unknown,
-): input is UsersWatchUserParams {
+): input is UsersWatchUserInput {
     return isObject(input) && typeof input.userId === 'string';
 }
-export function UsersWatchUserParamsClone(
-    input: UsersWatchUserParams,
-): UsersWatchUserParams {
+export function UsersWatchUserInputClone(
+    input: UsersWatchUserInput,
+): UsersWatchUserInput {
     let _userId: string;
     _userId = input.userId;
     return {
         userId: _userId,
     };
 }
-export function UsersWatchUserParamsFromJson(
+export function UsersWatchUserInputFromJson(
     input: Record<string, unknown>,
-): UsersWatchUserParams {
+): UsersWatchUserInput {
     let _userId: string;
     _userId = parseString(input.userId);
     return {
         userId: _userId,
     };
 }
-export function UsersWatchUserParamsFromJsonString(
+export function UsersWatchUserInputFromJsonString(
     input: string,
-): UsersWatchUserParams {
-    return UsersWatchUserParamsFromJson(JSON.parse(input));
+): UsersWatchUserInput {
+    return UsersWatchUserInputFromJson(JSON.parse(input));
 }
-export function UsersWatchUserParamsToJsonString(
-    input: UsersWatchUserParams,
+export function UsersWatchUserInputToJsonString(
+    input: UsersWatchUserInput,
 ): string {
     let json = '{';
     json += '"userId":';
@@ -19327,33 +18655,32 @@ export function UsersWatchUserParamsToJsonString(
     json += '}';
     return json;
 }
-export function UsersWatchUserParamsToUrlSearchParams(
-    input: UsersWatchUserParams,
+export function UsersWatchUserInputToUrlSearchParams(
+    input: UsersWatchUserInput,
 ): URLSearchParams {
     const params = new URLSearchParams();
     params.set('userId', input.userId);
     return params;
 }
-export function UsersWatchUserParamsToUrlSearchParamsString(
-    input: UsersWatchUserParams,
+export function UsersWatchUserInputToUrlSearchParamsString(
+    input: UsersWatchUserInput,
 ): string {
-    return UsersWatchUserParamsToUrlSearchParams(input).toString();
+    return UsersWatchUserInputToUrlSearchParams(input).toString();
 }
-export const $$UsersWatchUserParams: TestClientValidator<UsersWatchUserParams> =
-    {
-        new: UsersWatchUserParamsNew,
-        validate: UsersWatchUserParamsValidate,
-        clone: UsersWatchUserParamsClone,
-        fromJson: UsersWatchUserParamsFromJson,
-        fromJsonString: UsersWatchUserParamsFromJsonString,
-        toJsonString: UsersWatchUserParamsToJsonString,
-        toUrlSearchParams: UsersWatchUserParamsToUrlSearchParams,
-        toUrlSearchParamsString: UsersWatchUserParamsToUrlSearchParamsString,
-    };
+export const $$UsersWatchUserInput: TestClientValidator<UsersWatchUserInput> = {
+    new: UsersWatchUserInputNew,
+    validate: UsersWatchUserInputValidate,
+    clone: UsersWatchUserInputClone,
+    fromJson: UsersWatchUserInputFromJson,
+    fromJsonString: UsersWatchUserInputFromJsonString,
+    toJsonString: UsersWatchUserInputToJsonString,
+    toUrlSearchParams: UsersWatchUserInputToUrlSearchParams,
+    toUrlSearchParamsString: UsersWatchUserInputToUrlSearchParamsString,
+};
 
-export interface UsersWatchUserResponse {
+export interface UsersWatchUserOutput {
     id: string;
-    role: UsersWatchUserResponseRole;
+    role: UsersWatchUserOutputRole;
     /**
      * A profile picture
      */
@@ -19361,16 +18688,16 @@ export interface UsersWatchUserResponse {
     createdAt: Date;
     numFollowers: number;
     settings: UserSettings;
-    recentNotifications: UsersWatchUserResponseRecentNotificationsElement[];
-    bookmarks: Record<string, UsersWatchUserResponseBookmarksValue>;
+    recentNotifications: UsersWatchUserOutputRecentNotificationsElement[];
+    bookmarks: Record<string, UsersWatchUserOutputBookmarksValue>;
     metadata: Record<string, any>;
     randomList: any[];
     bio?: string;
 }
-export function UsersWatchUserResponseNew(): UsersWatchUserResponse {
+export function UsersWatchUserOutputNew(): UsersWatchUserOutput {
     return {
         id: '',
-        role: UsersWatchUserResponseRoleNew(),
+        role: UsersWatchUserOutputRoleNew(),
         photo: null,
         createdAt: new Date(0),
         numFollowers: 0,
@@ -19381,13 +18708,13 @@ export function UsersWatchUserResponseNew(): UsersWatchUserResponse {
         randomList: [],
     };
 }
-export function UsersWatchUserResponseValidate(
+export function UsersWatchUserOutputValidate(
     input: unknown,
-): input is UsersWatchUserResponse {
+): input is UsersWatchUserOutput {
     return (
         isObject(input) &&
         typeof input.id === 'string' &&
-        UsersWatchUserResponseRoleValidate(input.role) &&
+        UsersWatchUserOutputRoleValidate(input.role) &&
         (UserPhotoValidate(input.photo) || input.photo === null) &&
         input.createdAt instanceof Date &&
         !Number.isNaN(input.createdAt.getTime()) &&
@@ -19398,11 +18725,11 @@ export function UsersWatchUserResponseValidate(
         UserSettingsValidate(input.settings) &&
         Array.isArray(input.recentNotifications) &&
         input.recentNotifications.every((_element) =>
-            UsersWatchUserResponseRecentNotificationsElementValidate(_element),
+            UsersWatchUserOutputRecentNotificationsElementValidate(_element),
         ) &&
         isObject(input.bookmarks) &&
         Object.values(input.bookmarks).every((_value) =>
-            UsersWatchUserResponseBookmarksValueValidate(_value),
+            UsersWatchUserOutputBookmarksValueValidate(_value),
         ) &&
         isObject(input.metadata) &&
         Object.values(input.metadata).every((_value) => true) &&
@@ -19411,12 +18738,12 @@ export function UsersWatchUserResponseValidate(
         (typeof input.bio === 'string' || typeof input.bio === 'undefined')
     );
 }
-export function UsersWatchUserResponseClone(
-    input: UsersWatchUserResponse,
-): UsersWatchUserResponse {
+export function UsersWatchUserOutputClone(
+    input: UsersWatchUserOutput,
+): UsersWatchUserOutput {
     let _id: string;
     _id = input.id;
-    let _role: UsersWatchUserResponseRole;
+    let _role: UsersWatchUserOutputRole;
     _role = input.role;
     let _photo: UserPhoto | null;
     if (input.photo !== null) {
@@ -19430,21 +18757,21 @@ export function UsersWatchUserResponseClone(
     _numFollowers = input.numFollowers;
     let _settings: UserSettings;
     _settings = UserSettingsClone(input.settings);
-    let _recentNotifications: UsersWatchUserResponseRecentNotificationsElement[];
+    let _recentNotifications: UsersWatchUserOutputRecentNotificationsElement[];
     _recentNotifications = [];
     for (const _recentNotificationsEl of input.recentNotifications) {
-        let _recentNotificationsElValue: UsersWatchUserResponseRecentNotificationsElement;
+        let _recentNotificationsElValue: UsersWatchUserOutputRecentNotificationsElement;
         _recentNotificationsElValue =
-            UsersWatchUserResponseRecentNotificationsElementClone(
+            UsersWatchUserOutputRecentNotificationsElementClone(
                 _recentNotificationsEl,
             );
         _recentNotifications.push(_recentNotificationsElValue);
     }
-    let _bookmarks: Record<string, UsersWatchUserResponseBookmarksValue>;
+    let _bookmarks: Record<string, UsersWatchUserOutputBookmarksValue>;
     _bookmarks = {};
     for (const [_key, _value] of Object.entries(input.bookmarks)) {
-        let _bookmarksValue: UsersWatchUserResponseBookmarksValue;
-        _bookmarksValue = UsersWatchUserResponseBookmarksValueClone(_value);
+        let _bookmarksValue: UsersWatchUserOutputBookmarksValue;
+        _bookmarksValue = UsersWatchUserOutputBookmarksValueClone(_value);
         _bookmarks[_key] = _bookmarksValue;
     }
     let _metadata: Record<string, any>;
@@ -19479,16 +18806,16 @@ export function UsersWatchUserResponseClone(
         bio: _bio,
     };
 }
-export function UsersWatchUserResponseFromJson(
+export function UsersWatchUserOutputFromJson(
     input: Record<string, unknown>,
-): UsersWatchUserResponse {
+): UsersWatchUserOutput {
     let _id: string;
     _id = parseString(input.id);
-    let _role: UsersWatchUserResponseRole;
+    let _role: UsersWatchUserOutputRole;
     if (typeof input.role === 'string') {
-        _role = UsersWatchUserResponseRoleFromSerialValue(input.role);
+        _role = UsersWatchUserOutputRoleFromSerialValue(input.role);
     } else {
-        _role = UsersWatchUserResponseRoleNew();
+        _role = UsersWatchUserOutputRoleNew();
     }
     let _photo: UserPhoto | null;
     if (isObject(input.photo)) {
@@ -19506,35 +18833,35 @@ export function UsersWatchUserResponseFromJson(
     } else {
         _settings = UserSettingsNew();
     }
-    let _recentNotifications: UsersWatchUserResponseRecentNotificationsElement[];
+    let _recentNotifications: UsersWatchUserOutputRecentNotificationsElement[];
     if (Array.isArray(input.recentNotifications)) {
         _recentNotifications = [];
         for (const _recentNotificationsEl of input.recentNotifications) {
-            let _recentNotificationsElValue: UsersWatchUserResponseRecentNotificationsElement;
+            let _recentNotificationsElValue: UsersWatchUserOutputRecentNotificationsElement;
             if (isObject(_recentNotificationsEl)) {
                 _recentNotificationsElValue =
-                    UsersWatchUserResponseRecentNotificationsElementFromJson(
+                    UsersWatchUserOutputRecentNotificationsElementFromJson(
                         _recentNotificationsEl,
                     );
             } else {
                 _recentNotificationsElValue =
-                    UsersWatchUserResponseRecentNotificationsElementNew();
+                    UsersWatchUserOutputRecentNotificationsElementNew();
             }
             _recentNotifications.push(_recentNotificationsElValue);
         }
     } else {
         _recentNotifications = [];
     }
-    let _bookmarks: Record<string, UsersWatchUserResponseBookmarksValue>;
+    let _bookmarks: Record<string, UsersWatchUserOutputBookmarksValue>;
     if (isObject(input.bookmarks)) {
         _bookmarks = {};
         for (const [_key, _value] of Object.entries(input.bookmarks)) {
-            let _bookmarksValue: UsersWatchUserResponseBookmarksValue;
+            let _bookmarksValue: UsersWatchUserOutputBookmarksValue;
             if (isObject(_value)) {
                 _bookmarksValue =
-                    UsersWatchUserResponseBookmarksValueFromJson(_value);
+                    UsersWatchUserOutputBookmarksValueFromJson(_value);
             } else {
-                _bookmarksValue = UsersWatchUserResponseBookmarksValueNew();
+                _bookmarksValue = UsersWatchUserOutputBookmarksValueNew();
             }
             _bookmarks[_key] = _bookmarksValue;
         }
@@ -19581,13 +18908,13 @@ export function UsersWatchUserResponseFromJson(
         bio: _bio,
     };
 }
-export function UsersWatchUserResponseFromJsonString(
+export function UsersWatchUserOutputFromJsonString(
     input: string,
-): UsersWatchUserResponse {
-    return UsersWatchUserResponseFromJson(JSON.parse(input));
+): UsersWatchUserOutput {
+    return UsersWatchUserOutputFromJson(JSON.parse(input));
 }
-export function UsersWatchUserResponseToJsonString(
-    input: UsersWatchUserResponse,
+export function UsersWatchUserOutputToJsonString(
+    input: UsersWatchUserOutput,
 ): string {
     let json = '{';
     json += '"id":';
@@ -19611,7 +18938,7 @@ export function UsersWatchUserResponseToJsonString(
     for (let i = 0; i < input.recentNotifications.length; i++) {
         if (i !== 0) json += ',';
         const _inputRecentNotificationsEl = input.recentNotifications[i]!;
-        json += UsersWatchUserResponseRecentNotificationsElementToJsonString(
+        json += UsersWatchUserOutputRecentNotificationsElementToJsonString(
             _inputRecentNotificationsEl,
         );
     }
@@ -19624,7 +18951,7 @@ export function UsersWatchUserResponseToJsonString(
             json += ',';
         }
         json += `${serializeString(_key)}:`;
-        json += UsersWatchUserResponseBookmarksValueToJsonString(_value);
+        json += UsersWatchUserOutputBookmarksValueToJsonString(_value);
         _bookmarksPropertyCount++;
     }
     json += '}';
@@ -19657,90 +18984,90 @@ export function UsersWatchUserResponseToJsonString(
     json += '}';
     return json;
 }
-export function UsersWatchUserResponseToUrlSearchParams(
-    input: UsersWatchUserResponse,
+export function UsersWatchUserOutputToUrlSearchParams(
+    input: UsersWatchUserOutput,
 ): URLSearchParams {
     const params = new URLSearchParams();
     params.set('id', input.id);
     params.set('role', input.role);
     console.warn(
-        '[WARNING] Cannot serialize nested objects to query string. Skipping property at /UsersWatchUserResponse/photo.',
+        '[WARNING] Cannot serialize nested objects to query string. Skipping property at /UsersWatchUserOutput/photo.',
     );
     params.set('createdAt', input.createdAt.toISOString());
     params.set('numFollowers', `${input.numFollowers}`);
     console.warn(
-        '[WARNING] Cannot serialize nested objects to query string. Skipping property at /UsersWatchUserResponse/settings.',
+        '[WARNING] Cannot serialize nested objects to query string. Skipping property at /UsersWatchUserOutput/settings.',
     );
     console.warn(
-        '[WARNING] Cannot serialize arrays to query string. Skipping property at /UsersWatchUserResponse/recentNotifications.',
+        '[WARNING] Cannot serialize arrays to query string. Skipping property at /UsersWatchUserOutput/recentNotifications.',
     );
     console.warn(
-        '[WARNING] Cannot serialize nested objects to query string. Skipping property at /UsersWatchUserResponse/bookmarks.',
+        '[WARNING] Cannot serialize nested objects to query string. Skipping property at /UsersWatchUserOutput/bookmarks.',
     );
     console.warn(
-        '[WARNING] Cannot serialize nested objects to query string. Skipping property at /UsersWatchUserResponse/metadata.',
+        '[WARNING] Cannot serialize nested objects to query string. Skipping property at /UsersWatchUserOutput/metadata.',
     );
     console.warn(
-        '[WARNING] Cannot serialize arrays to query string. Skipping property at /UsersWatchUserResponse/randomList.',
+        '[WARNING] Cannot serialize arrays to query string. Skipping property at /UsersWatchUserOutput/randomList.',
     );
     if (typeof input.bio !== 'undefined') {
         params.set('bio', input.bio);
     }
     return params;
 }
-export function UsersWatchUserResponseToUrlSearchParamsString(
-    input: UsersWatchUserResponse,
+export function UsersWatchUserOutputToUrlSearchParamsString(
+    input: UsersWatchUserOutput,
 ): string {
-    return UsersWatchUserResponseToUrlSearchParams(input).toString();
+    return UsersWatchUserOutputToUrlSearchParams(input).toString();
 }
-export const $$UsersWatchUserResponse: TestClientValidator<UsersWatchUserResponse> =
+export const $$UsersWatchUserOutput: TestClientValidator<UsersWatchUserOutput> =
     {
-        new: UsersWatchUserResponseNew,
-        validate: UsersWatchUserResponseValidate,
-        clone: UsersWatchUserResponseClone,
-        fromJson: UsersWatchUserResponseFromJson,
-        fromJsonString: UsersWatchUserResponseFromJsonString,
-        toJsonString: UsersWatchUserResponseToJsonString,
-        toUrlSearchParams: UsersWatchUserResponseToUrlSearchParams,
-        toUrlSearchParamsString: UsersWatchUserResponseToUrlSearchParamsString,
+        new: UsersWatchUserOutputNew,
+        validate: UsersWatchUserOutputValidate,
+        clone: UsersWatchUserOutputClone,
+        fromJson: UsersWatchUserOutputFromJson,
+        fromJsonString: UsersWatchUserOutputFromJsonString,
+        toJsonString: UsersWatchUserOutputToJsonString,
+        toUrlSearchParams: UsersWatchUserOutputToUrlSearchParams,
+        toUrlSearchParamsString: UsersWatchUserOutputToUrlSearchParamsString,
     };
-export type UsersWatchUserResponseRole = 'standard' | 'admin';
-export const UsersWatchUserResponseRole = {
+export type UsersWatchUserOutputRole = 'standard' | 'admin';
+export const UsersWatchUserOutputRole = {
     Standard: 'standard',
     Admin: 'admin',
 } as const;
-export const UsersWatchUserResponseRoleValues = ['standard', 'admin'] as const;
-export function UsersWatchUserResponseRoleNew(): UsersWatchUserResponseRole {
-    return UsersWatchUserResponseRoleValues[0];
+export const UsersWatchUserOutputRoleValues = ['standard', 'admin'] as const;
+export function UsersWatchUserOutputRoleNew(): UsersWatchUserOutputRole {
+    return UsersWatchUserOutputRoleValues[0];
 }
-export function UsersWatchUserResponseRoleValidate(
+export function UsersWatchUserOutputRoleValidate(
     input: unknown,
-): input is UsersWatchUserResponseRole {
+): input is UsersWatchUserOutputRole {
     return (
         typeof input === 'string' &&
-        UsersWatchUserResponseRoleValues.includes(input as any)
+        UsersWatchUserOutputRoleValues.includes(input as any)
     );
 }
-export function UsersWatchUserResponseRoleFromSerialValue(
+export function UsersWatchUserOutputRoleFromSerialValue(
     input: string,
-): UsersWatchUserResponseRole {
-    if (UsersWatchUserResponseRoleValues.includes(input as any)) {
-        return input as UsersWatchUserResponseRole;
+): UsersWatchUserOutputRole {
+    if (UsersWatchUserOutputRoleValues.includes(input as any)) {
+        return input as UsersWatchUserOutputRole;
     }
-    if (UsersWatchUserResponseRoleValues.includes(input.toLowerCase() as any)) {
-        return input.toLowerCase() as UsersWatchUserResponseRole;
+    if (UsersWatchUserOutputRoleValues.includes(input.toLowerCase() as any)) {
+        return input.toLowerCase() as UsersWatchUserOutputRole;
     }
-    if (UsersWatchUserResponseRoleValues.includes(input.toUpperCase() as any)) {
-        return input.toUpperCase() as UsersWatchUserResponseRole;
+    if (UsersWatchUserOutputRoleValues.includes(input.toUpperCase() as any)) {
+        return input.toUpperCase() as UsersWatchUserOutputRole;
     }
     return 'standard';
 }
-export const $$UsersWatchUserResponseRole: TestClientEnumValidator<UsersWatchUserResponseRole> =
+export const $$UsersWatchUserOutputRole: TestClientEnumValidator<UsersWatchUserOutputRole> =
     {
-        new: UsersWatchUserResponseRoleNew,
-        validate: UsersWatchUserResponseRoleValidate,
-        values: UsersWatchUserResponseRoleValues,
-        fromSerialValue: UsersWatchUserResponseRoleFromSerialValue,
+        new: UsersWatchUserOutputRoleNew,
+        validate: UsersWatchUserOutputRoleValidate,
+        values: UsersWatchUserOutputRoleValues,
+        fromSerialValue: UsersWatchUserOutputRoleFromSerialValue,
     };
 /**
  * A profile picture
@@ -19980,41 +19307,37 @@ export const $$UserSettingsPreferredTheme: TestClientEnumValidator<UserSettingsP
         values: UserSettingsPreferredThemeValues,
         fromSerialValue: UserSettingsPreferredThemeFromSerialValue,
     };
-export type UsersWatchUserResponseRecentNotificationsElement =
-    | UsersWatchUserResponseRecentNotificationsElementPostLike
-    | UsersWatchUserResponseRecentNotificationsElementPostComment;
-export function UsersWatchUserResponseRecentNotificationsElementNew(): UsersWatchUserResponseRecentNotificationsElement {
-    return UsersWatchUserResponseRecentNotificationsElementPostLikeNew();
+export type UsersWatchUserOutputRecentNotificationsElement =
+    | UsersWatchUserOutputRecentNotificationsElementPostLike
+    | UsersWatchUserOutputRecentNotificationsElementPostComment;
+export function UsersWatchUserOutputRecentNotificationsElementNew(): UsersWatchUserOutputRecentNotificationsElement {
+    return UsersWatchUserOutputRecentNotificationsElementPostLikeNew();
 }
-export function UsersWatchUserResponseRecentNotificationsElementValidate(
+export function UsersWatchUserOutputRecentNotificationsElementValidate(
     input: unknown,
-): input is UsersWatchUserResponseRecentNotificationsElement {
+): input is UsersWatchUserOutputRecentNotificationsElement {
     return (
-        UsersWatchUserResponseRecentNotificationsElementPostLikeValidate(
-            input,
-        ) ||
-        UsersWatchUserResponseRecentNotificationsElementPostCommentValidate(
-            input,
-        )
+        UsersWatchUserOutputRecentNotificationsElementPostLikeValidate(input) ||
+        UsersWatchUserOutputRecentNotificationsElementPostCommentValidate(input)
     );
 }
-export function UsersWatchUserResponseRecentNotificationsElementClone(
-    input: UsersWatchUserResponseRecentNotificationsElement,
-): UsersWatchUserResponseRecentNotificationsElement {
+export function UsersWatchUserOutputRecentNotificationsElementClone(
+    input: UsersWatchUserOutputRecentNotificationsElement,
+): UsersWatchUserOutputRecentNotificationsElement {
     switch (input.notificationType) {
         case `POST_LIKE`: {
-            let __value__: UsersWatchUserResponseRecentNotificationsElementPostLike;
+            let __value__: UsersWatchUserOutputRecentNotificationsElementPostLike;
             __value__ =
-                UsersWatchUserResponseRecentNotificationsElementPostLikeClone(
+                UsersWatchUserOutputRecentNotificationsElementPostLikeClone(
                     input,
                 );
             return __value__;
         }
 
         case `POST_COMMENT`: {
-            let __value__: UsersWatchUserResponseRecentNotificationsElementPostComment;
+            let __value__: UsersWatchUserOutputRecentNotificationsElementPostComment;
             __value__ =
-                UsersWatchUserResponseRecentNotificationsElementPostCommentClone(
+                UsersWatchUserOutputRecentNotificationsElementPostCommentClone(
                     input,
                 );
             return __value__;
@@ -20027,44 +19350,44 @@ export function UsersWatchUserResponseRecentNotificationsElementClone(
         }
     }
 }
-export function UsersWatchUserResponseRecentNotificationsElementFromJson(
+export function UsersWatchUserOutputRecentNotificationsElementFromJson(
     input: Record<string, unknown>,
-): UsersWatchUserResponseRecentNotificationsElement {
+): UsersWatchUserOutputRecentNotificationsElement {
     switch (input.notificationType) {
         case `POST_LIKE`: {
-            return UsersWatchUserResponseRecentNotificationsElementPostLikeFromJson(
+            return UsersWatchUserOutputRecentNotificationsElementPostLikeFromJson(
                 input,
             );
         }
         case `POST_COMMENT`: {
-            return UsersWatchUserResponseRecentNotificationsElementPostCommentFromJson(
+            return UsersWatchUserOutputRecentNotificationsElementPostCommentFromJson(
                 input,
             );
         }
         default: {
-            return UsersWatchUserResponseRecentNotificationsElementPostLikeNew();
+            return UsersWatchUserOutputRecentNotificationsElementPostLikeNew();
         }
     }
 }
-export function UsersWatchUserResponseRecentNotificationsElementFromJsonString(
+export function UsersWatchUserOutputRecentNotificationsElementFromJsonString(
     input: string,
-): UsersWatchUserResponseRecentNotificationsElement {
-    return UsersWatchUserResponseRecentNotificationsElementFromJson(
+): UsersWatchUserOutputRecentNotificationsElement {
+    return UsersWatchUserOutputRecentNotificationsElementFromJson(
         JSON.parse(input),
     );
 }
-export function UsersWatchUserResponseRecentNotificationsElementToJsonString(
-    input: UsersWatchUserResponseRecentNotificationsElement,
+export function UsersWatchUserOutputRecentNotificationsElementToJsonString(
+    input: UsersWatchUserOutputRecentNotificationsElement,
 ): string {
     switch (input.notificationType) {
         case `POST_LIKE`: {
-            return UsersWatchUserResponseRecentNotificationsElementPostLikeToJsonString(
+            return UsersWatchUserOutputRecentNotificationsElementPostLikeToJsonString(
                 input,
             );
         }
 
         case `POST_COMMENT`: {
-            return UsersWatchUserResponseRecentNotificationsElementPostCommentToJsonString(
+            return UsersWatchUserOutputRecentNotificationsElementPostCommentToJsonString(
                 input,
             );
         }
@@ -20077,17 +19400,17 @@ export function UsersWatchUserResponseRecentNotificationsElementToJsonString(
         }
     }
 }
-export function UsersWatchUserResponseRecentNotificationsElementToUrlSearchParams(
-    input: UsersWatchUserResponseRecentNotificationsElement,
+export function UsersWatchUserOutputRecentNotificationsElementToUrlSearchParams(
+    input: UsersWatchUserOutputRecentNotificationsElement,
 ): URLSearchParams {
     switch (input.notificationType) {
         case `POST_LIKE`: {
-            return UsersWatchUserResponseRecentNotificationsElementPostLikeToUrlSearchParams(
+            return UsersWatchUserOutputRecentNotificationsElementPostLikeToUrlSearchParams(
                 input,
             );
         }
         case `POST_COMMENT`: {
-            return UsersWatchUserResponseRecentNotificationsElementPostCommentToUrlSearchParams(
+            return UsersWatchUserOutputRecentNotificationsElementPostCommentToUrlSearchParams(
                 input,
             );
         }
@@ -20099,43 +19422,43 @@ export function UsersWatchUserResponseRecentNotificationsElementToUrlSearchParam
         }
     }
 }
-export function UsersWatchUserResponseRecentNotificationsElementToUrlSearchParamsString(
-    input: UsersWatchUserResponseRecentNotificationsElement,
+export function UsersWatchUserOutputRecentNotificationsElementToUrlSearchParamsString(
+    input: UsersWatchUserOutputRecentNotificationsElement,
 ): string {
-    return UsersWatchUserResponseRecentNotificationsElementToUrlSearchParams(
+    return UsersWatchUserOutputRecentNotificationsElementToUrlSearchParams(
         input,
     ).toString();
 }
-export const $$UsersWatchUserResponseRecentNotificationsElement: TestClientValidator<UsersWatchUserResponseRecentNotificationsElement> =
+export const $$UsersWatchUserOutputRecentNotificationsElement: TestClientValidator<UsersWatchUserOutputRecentNotificationsElement> =
     {
-        new: UsersWatchUserResponseRecentNotificationsElementNew,
-        validate: UsersWatchUserResponseRecentNotificationsElementValidate,
-        clone: UsersWatchUserResponseRecentNotificationsElementClone,
-        fromJson: UsersWatchUserResponseRecentNotificationsElementFromJson,
+        new: UsersWatchUserOutputRecentNotificationsElementNew,
+        validate: UsersWatchUserOutputRecentNotificationsElementValidate,
+        clone: UsersWatchUserOutputRecentNotificationsElementClone,
+        fromJson: UsersWatchUserOutputRecentNotificationsElementFromJson,
         fromJsonString:
-            UsersWatchUserResponseRecentNotificationsElementFromJsonString,
+            UsersWatchUserOutputRecentNotificationsElementFromJsonString,
         toJsonString:
-            UsersWatchUserResponseRecentNotificationsElementToJsonString,
+            UsersWatchUserOutputRecentNotificationsElementToJsonString,
         toUrlSearchParams:
-            UsersWatchUserResponseRecentNotificationsElementToUrlSearchParams,
+            UsersWatchUserOutputRecentNotificationsElementToUrlSearchParams,
         toUrlSearchParamsString:
-            UsersWatchUserResponseRecentNotificationsElementToUrlSearchParamsString,
+            UsersWatchUserOutputRecentNotificationsElementToUrlSearchParamsString,
     };
-export interface UsersWatchUserResponseRecentNotificationsElementPostLike {
+export interface UsersWatchUserOutputRecentNotificationsElementPostLike {
     notificationType: `POST_LIKE`;
     postId: string;
     userId: string;
 }
-export function UsersWatchUserResponseRecentNotificationsElementPostLikeNew(): UsersWatchUserResponseRecentNotificationsElementPostLike {
+export function UsersWatchUserOutputRecentNotificationsElementPostLikeNew(): UsersWatchUserOutputRecentNotificationsElementPostLike {
     return {
         notificationType: `POST_LIKE`,
         postId: '',
         userId: '',
     };
 }
-export function UsersWatchUserResponseRecentNotificationsElementPostLikeValidate(
+export function UsersWatchUserOutputRecentNotificationsElementPostLikeValidate(
     input: unknown,
-): input is UsersWatchUserResponseRecentNotificationsElementPostLike {
+): input is UsersWatchUserOutputRecentNotificationsElementPostLike {
     return (
         isObject(input) &&
         input.notificationType === `POST_LIKE` &&
@@ -20143,9 +19466,9 @@ export function UsersWatchUserResponseRecentNotificationsElementPostLikeValidate
         typeof input.userId === 'string'
     );
 }
-export function UsersWatchUserResponseRecentNotificationsElementPostLikeClone(
-    input: UsersWatchUserResponseRecentNotificationsElementPostLike,
-): UsersWatchUserResponseRecentNotificationsElementPostLike {
+export function UsersWatchUserOutputRecentNotificationsElementPostLikeClone(
+    input: UsersWatchUserOutputRecentNotificationsElementPostLike,
+): UsersWatchUserOutputRecentNotificationsElementPostLike {
     const _notificationType = `POST_LIKE`;
     let _postId: string;
     _postId = input.postId;
@@ -20157,9 +19480,9 @@ export function UsersWatchUserResponseRecentNotificationsElementPostLikeClone(
         userId: _userId,
     };
 }
-export function UsersWatchUserResponseRecentNotificationsElementPostLikeFromJson(
+export function UsersWatchUserOutputRecentNotificationsElementPostLikeFromJson(
     input: Record<string, unknown>,
-): UsersWatchUserResponseRecentNotificationsElementPostLike {
+): UsersWatchUserOutputRecentNotificationsElementPostLike {
     const _notificationType = `POST_LIKE`;
     let _postId: string;
     _postId = parseString(input.postId);
@@ -20171,15 +19494,15 @@ export function UsersWatchUserResponseRecentNotificationsElementPostLikeFromJson
         userId: _userId,
     };
 }
-export function UsersWatchUserResponseRecentNotificationsElementPostLikeFromJsonString(
+export function UsersWatchUserOutputRecentNotificationsElementPostLikeFromJsonString(
     input: string,
-): UsersWatchUserResponseRecentNotificationsElementPostLike {
-    return UsersWatchUserResponseRecentNotificationsElementPostLikeFromJson(
+): UsersWatchUserOutputRecentNotificationsElementPostLike {
+    return UsersWatchUserOutputRecentNotificationsElementPostLikeFromJson(
         JSON.parse(input),
     );
 }
-export function UsersWatchUserResponseRecentNotificationsElementPostLikeToJsonString(
-    input: UsersWatchUserResponseRecentNotificationsElementPostLike,
+export function UsersWatchUserOutputRecentNotificationsElementPostLikeToJsonString(
+    input: UsersWatchUserOutputRecentNotificationsElementPostLike,
 ): string {
     let json = '{';
     json += '"notificationType":"POST_LIKE"';
@@ -20190,8 +19513,8 @@ export function UsersWatchUserResponseRecentNotificationsElementPostLikeToJsonSt
     json += '}';
     return json;
 }
-export function UsersWatchUserResponseRecentNotificationsElementPostLikeToUrlSearchParams(
-    input: UsersWatchUserResponseRecentNotificationsElementPostLike,
+export function UsersWatchUserOutputRecentNotificationsElementPostLikeToUrlSearchParams(
+    input: UsersWatchUserOutputRecentNotificationsElementPostLike,
 ): URLSearchParams {
     const params = new URLSearchParams();
     params.set('notificationType', `POST_LIKE`);
@@ -20199,21 +19522,21 @@ export function UsersWatchUserResponseRecentNotificationsElementPostLikeToUrlSea
     params.set('userId', input.userId);
     return params;
 }
-export function UsersWatchUserResponseRecentNotificationsElementPostLikeToUrlSearchParamsString(
-    input: UsersWatchUserResponseRecentNotificationsElementPostLike,
+export function UsersWatchUserOutputRecentNotificationsElementPostLikeToUrlSearchParamsString(
+    input: UsersWatchUserOutputRecentNotificationsElementPostLike,
 ): string {
-    return UsersWatchUserResponseRecentNotificationsElementPostLikeToUrlSearchParams(
+    return UsersWatchUserOutputRecentNotificationsElementPostLikeToUrlSearchParams(
         input,
     ).toString();
 }
 
-export interface UsersWatchUserResponseRecentNotificationsElementPostComment {
+export interface UsersWatchUserOutputRecentNotificationsElementPostComment {
     notificationType: `POST_COMMENT`;
     postId: string;
     userId: string;
     commentText: string;
 }
-export function UsersWatchUserResponseRecentNotificationsElementPostCommentNew(): UsersWatchUserResponseRecentNotificationsElementPostComment {
+export function UsersWatchUserOutputRecentNotificationsElementPostCommentNew(): UsersWatchUserOutputRecentNotificationsElementPostComment {
     return {
         notificationType: `POST_COMMENT`,
         postId: '',
@@ -20221,9 +19544,9 @@ export function UsersWatchUserResponseRecentNotificationsElementPostCommentNew()
         commentText: '',
     };
 }
-export function UsersWatchUserResponseRecentNotificationsElementPostCommentValidate(
+export function UsersWatchUserOutputRecentNotificationsElementPostCommentValidate(
     input: unknown,
-): input is UsersWatchUserResponseRecentNotificationsElementPostComment {
+): input is UsersWatchUserOutputRecentNotificationsElementPostComment {
     return (
         isObject(input) &&
         input.notificationType === `POST_COMMENT` &&
@@ -20232,9 +19555,9 @@ export function UsersWatchUserResponseRecentNotificationsElementPostCommentValid
         typeof input.commentText === 'string'
     );
 }
-export function UsersWatchUserResponseRecentNotificationsElementPostCommentClone(
-    input: UsersWatchUserResponseRecentNotificationsElementPostComment,
-): UsersWatchUserResponseRecentNotificationsElementPostComment {
+export function UsersWatchUserOutputRecentNotificationsElementPostCommentClone(
+    input: UsersWatchUserOutputRecentNotificationsElementPostComment,
+): UsersWatchUserOutputRecentNotificationsElementPostComment {
     const _notificationType = `POST_COMMENT`;
     let _postId: string;
     _postId = input.postId;
@@ -20249,9 +19572,9 @@ export function UsersWatchUserResponseRecentNotificationsElementPostCommentClone
         commentText: _commentText,
     };
 }
-export function UsersWatchUserResponseRecentNotificationsElementPostCommentFromJson(
+export function UsersWatchUserOutputRecentNotificationsElementPostCommentFromJson(
     input: Record<string, unknown>,
-): UsersWatchUserResponseRecentNotificationsElementPostComment {
+): UsersWatchUserOutputRecentNotificationsElementPostComment {
     const _notificationType = `POST_COMMENT`;
     let _postId: string;
     _postId = parseString(input.postId);
@@ -20266,15 +19589,15 @@ export function UsersWatchUserResponseRecentNotificationsElementPostCommentFromJ
         commentText: _commentText,
     };
 }
-export function UsersWatchUserResponseRecentNotificationsElementPostCommentFromJsonString(
+export function UsersWatchUserOutputRecentNotificationsElementPostCommentFromJsonString(
     input: string,
-): UsersWatchUserResponseRecentNotificationsElementPostComment {
-    return UsersWatchUserResponseRecentNotificationsElementPostCommentFromJson(
+): UsersWatchUserOutputRecentNotificationsElementPostComment {
+    return UsersWatchUserOutputRecentNotificationsElementPostCommentFromJson(
         JSON.parse(input),
     );
 }
-export function UsersWatchUserResponseRecentNotificationsElementPostCommentToJsonString(
-    input: UsersWatchUserResponseRecentNotificationsElementPostComment,
+export function UsersWatchUserOutputRecentNotificationsElementPostCommentToJsonString(
+    input: UsersWatchUserOutputRecentNotificationsElementPostComment,
 ): string {
     let json = '{';
     json += '"notificationType":"POST_COMMENT"';
@@ -20287,8 +19610,8 @@ export function UsersWatchUserResponseRecentNotificationsElementPostCommentToJso
     json += '}';
     return json;
 }
-export function UsersWatchUserResponseRecentNotificationsElementPostCommentToUrlSearchParams(
-    input: UsersWatchUserResponseRecentNotificationsElementPostComment,
+export function UsersWatchUserOutputRecentNotificationsElementPostCommentToUrlSearchParams(
+    input: UsersWatchUserOutputRecentNotificationsElementPostComment,
 ): URLSearchParams {
     const params = new URLSearchParams();
     params.set('notificationType', `POST_COMMENT`);
@@ -20297,36 +19620,36 @@ export function UsersWatchUserResponseRecentNotificationsElementPostCommentToUrl
     params.set('commentText', input.commentText);
     return params;
 }
-export function UsersWatchUserResponseRecentNotificationsElementPostCommentToUrlSearchParamsString(
-    input: UsersWatchUserResponseRecentNotificationsElementPostComment,
+export function UsersWatchUserOutputRecentNotificationsElementPostCommentToUrlSearchParamsString(
+    input: UsersWatchUserOutputRecentNotificationsElementPostComment,
 ): string {
-    return UsersWatchUserResponseRecentNotificationsElementPostCommentToUrlSearchParams(
+    return UsersWatchUserOutputRecentNotificationsElementPostCommentToUrlSearchParams(
         input,
     ).toString();
 }
 
-export interface UsersWatchUserResponseBookmarksValue {
+export interface UsersWatchUserOutputBookmarksValue {
     postId: string;
     userId: string;
 }
-export function UsersWatchUserResponseBookmarksValueNew(): UsersWatchUserResponseBookmarksValue {
+export function UsersWatchUserOutputBookmarksValueNew(): UsersWatchUserOutputBookmarksValue {
     return {
         postId: '',
         userId: '',
     };
 }
-export function UsersWatchUserResponseBookmarksValueValidate(
+export function UsersWatchUserOutputBookmarksValueValidate(
     input: unknown,
-): input is UsersWatchUserResponseBookmarksValue {
+): input is UsersWatchUserOutputBookmarksValue {
     return (
         isObject(input) &&
         typeof input.postId === 'string' &&
         typeof input.userId === 'string'
     );
 }
-export function UsersWatchUserResponseBookmarksValueClone(
-    input: UsersWatchUserResponseBookmarksValue,
-): UsersWatchUserResponseBookmarksValue {
+export function UsersWatchUserOutputBookmarksValueClone(
+    input: UsersWatchUserOutputBookmarksValue,
+): UsersWatchUserOutputBookmarksValue {
     let _postId: string;
     _postId = input.postId;
     let _userId: string;
@@ -20336,9 +19659,9 @@ export function UsersWatchUserResponseBookmarksValueClone(
         userId: _userId,
     };
 }
-export function UsersWatchUserResponseBookmarksValueFromJson(
+export function UsersWatchUserOutputBookmarksValueFromJson(
     input: Record<string, unknown>,
-): UsersWatchUserResponseBookmarksValue {
+): UsersWatchUserOutputBookmarksValue {
     let _postId: string;
     _postId = parseString(input.postId);
     let _userId: string;
@@ -20348,13 +19671,13 @@ export function UsersWatchUserResponseBookmarksValueFromJson(
         userId: _userId,
     };
 }
-export function UsersWatchUserResponseBookmarksValueFromJsonString(
+export function UsersWatchUserOutputBookmarksValueFromJsonString(
     input: string,
-): UsersWatchUserResponseBookmarksValue {
-    return UsersWatchUserResponseBookmarksValueFromJson(JSON.parse(input));
+): UsersWatchUserOutputBookmarksValue {
+    return UsersWatchUserOutputBookmarksValueFromJson(JSON.parse(input));
 }
-export function UsersWatchUserResponseBookmarksValueToJsonString(
-    input: UsersWatchUserResponseBookmarksValue,
+export function UsersWatchUserOutputBookmarksValueToJsonString(
+    input: UsersWatchUserOutputBookmarksValue,
 ): string {
     let json = '{';
     json += '"postId":';
@@ -20364,31 +19687,98 @@ export function UsersWatchUserResponseBookmarksValueToJsonString(
     json += '}';
     return json;
 }
-export function UsersWatchUserResponseBookmarksValueToUrlSearchParams(
-    input: UsersWatchUserResponseBookmarksValue,
+export function UsersWatchUserOutputBookmarksValueToUrlSearchParams(
+    input: UsersWatchUserOutputBookmarksValue,
 ): URLSearchParams {
     const params = new URLSearchParams();
     params.set('postId', input.postId);
     params.set('userId', input.userId);
     return params;
 }
-export function UsersWatchUserResponseBookmarksValueToUrlSearchParamsString(
-    input: UsersWatchUserResponseBookmarksValue,
+export function UsersWatchUserOutputBookmarksValueToUrlSearchParamsString(
+    input: UsersWatchUserOutputBookmarksValue,
 ): string {
-    return UsersWatchUserResponseBookmarksValueToUrlSearchParams(
+    return UsersWatchUserOutputBookmarksValueToUrlSearchParams(
         input,
     ).toString();
 }
-export const $$UsersWatchUserResponseBookmarksValue: TestClientValidator<UsersWatchUserResponseBookmarksValue> =
+export const $$UsersWatchUserOutputBookmarksValue: TestClientValidator<UsersWatchUserOutputBookmarksValue> =
     {
-        new: UsersWatchUserResponseBookmarksValueNew,
-        validate: UsersWatchUserResponseBookmarksValueValidate,
-        clone: UsersWatchUserResponseBookmarksValueClone,
-        fromJson: UsersWatchUserResponseBookmarksValueFromJson,
-        fromJsonString: UsersWatchUserResponseBookmarksValueFromJsonString,
-        toJsonString: UsersWatchUserResponseBookmarksValueToJsonString,
-        toUrlSearchParams:
-            UsersWatchUserResponseBookmarksValueToUrlSearchParams,
+        new: UsersWatchUserOutputBookmarksValueNew,
+        validate: UsersWatchUserOutputBookmarksValueValidate,
+        clone: UsersWatchUserOutputBookmarksValueClone,
+        fromJson: UsersWatchUserOutputBookmarksValueFromJson,
+        fromJsonString: UsersWatchUserOutputBookmarksValueFromJsonString,
+        toJsonString: UsersWatchUserOutputBookmarksValueToJsonString,
+        toUrlSearchParams: UsersWatchUserOutputBookmarksValueToUrlSearchParams,
         toUrlSearchParamsString:
-            UsersWatchUserResponseBookmarksValueToUrlSearchParamsString,
+            UsersWatchUserOutputBookmarksValueToUrlSearchParamsString,
     };
+
+export interface ManuallyAddedModel {
+    hello: string;
+}
+export function ManuallyAddedModelNew(): ManuallyAddedModel {
+    return {
+        hello: '',
+    };
+}
+export function ManuallyAddedModelValidate(
+    input: unknown,
+): input is ManuallyAddedModel {
+    return isObject(input) && typeof input.hello === 'string';
+}
+export function ManuallyAddedModelClone(
+    input: ManuallyAddedModel,
+): ManuallyAddedModel {
+    let _hello: string;
+    _hello = input.hello;
+    return {
+        hello: _hello,
+    };
+}
+export function ManuallyAddedModelFromJson(
+    input: Record<string, unknown>,
+): ManuallyAddedModel {
+    let _hello: string;
+    _hello = parseString(input.hello);
+    return {
+        hello: _hello,
+    };
+}
+export function ManuallyAddedModelFromJsonString(
+    input: string,
+): ManuallyAddedModel {
+    return ManuallyAddedModelFromJson(JSON.parse(input));
+}
+export function ManuallyAddedModelToJsonString(
+    input: ManuallyAddedModel,
+): string {
+    let json = '{';
+    json += '"hello":';
+    json += serializeString(input.hello);
+    json += '}';
+    return json;
+}
+export function ManuallyAddedModelToUrlSearchParams(
+    input: ManuallyAddedModel,
+): URLSearchParams {
+    const params = new URLSearchParams();
+    params.set('hello', input.hello);
+    return params;
+}
+export function ManuallyAddedModelToUrlSearchParamsString(
+    input: ManuallyAddedModel,
+): string {
+    return ManuallyAddedModelToUrlSearchParams(input).toString();
+}
+export const $$ManuallyAddedModel: TestClientValidator<ManuallyAddedModel> = {
+    new: ManuallyAddedModelNew,
+    validate: ManuallyAddedModelValidate,
+    clone: ManuallyAddedModelClone,
+    fromJson: ManuallyAddedModelFromJson,
+    fromJsonString: ManuallyAddedModelFromJsonString,
+    toJsonString: ManuallyAddedModelToJsonString,
+    toUrlSearchParams: ManuallyAddedModelToUrlSearchParams,
+    toUrlSearchParamsString: ManuallyAddedModelToUrlSearchParamsString,
+};

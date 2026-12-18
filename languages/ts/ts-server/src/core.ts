@@ -3,6 +3,14 @@ import {
     isValidRpcName,
     RESERVED_RPC_NAME_PREFIX,
 } from '@arrirpc/core';
+import { ASchema } from '@arrirpc/schema';
+import {
+    type AppDefinition,
+    type Schema,
+    SCHEMA_VERSION,
+    type TransportDefinitions,
+} from '@arrirpc/type-defs';
+import { pascalCase } from 'scule';
 import { randomUUID } from 'uncrypto';
 
 import { createBuiltInRpcs } from './builtins';
@@ -18,8 +26,13 @@ import { Rpc } from './rpc';
 import { PreparedRpc, ValidatorMode } from './schemas';
 import { ArriService } from './service';
 import { Connection, ConnectionSink, TransportAdapter } from './transport';
+import { HttpAdapter } from './transport_http';
 
 export interface ArriAppOptions {
+    /**
+     * Included in the app definition. `info.version` becomes the generated clients' version.
+     */
+    info?: AppDefinition['info'];
     /**
      * Additional codecs. JSON is always supported.
      */
@@ -58,6 +71,8 @@ export class ArriApp {
     /** Spec-defined `arri.*` procedures. Served like any other, but not listed by {@link getRpcs}. */
     private readonly builtInProcedures = new Map<string, PreparedRpc>();
     private readonly validatorMode: ValidatorMode;
+    private readonly info: AppDefinition['info'];
+    private readonly extraDefinitions = new Map<string, ASchema>();
     private readonly middlewares: Middleware[] = [];
     private readonly transports: TransportAdapter[] = [];
     private readonly connections = new Set<ArriConnection>();
@@ -69,7 +84,10 @@ export class ArriApp {
 
     constructor(options: ArriAppOptions = {}) {
         this.validatorMode = options.validatorMode ?? 'auto';
-        for (const [name, rpc] of createBuiltInRpcs()) {
+        this.info = options.info;
+        for (const [name, rpc] of createBuiltInRpcs({
+            getAppDefinition: () => this.getAppDefinition(),
+        })) {
             // app middleware applies to built-ins too, so e.g. auth can restrict arri.describe
             this.builtInProcedures.set(
                 name,
@@ -165,6 +183,75 @@ export class ArriApp {
             result.set(name, procedure.rpc);
         }
         return result;
+    }
+
+    /**
+     * Add types to the app definition that no procedure references, so generated clients include
+     * them too
+     */
+    registerDefinitions(definitions: Record<string, ASchema>): void {
+        for (const [name, schema] of Object.entries(definitions)) {
+            this.extraDefinitions.set(name, schema);
+        }
+    }
+
+    /**
+     * Describes every registered procedure and the types they use. This is what client generators
+     * read and what `arri.describe` returns. Built-in `arri.*` procedures are not included.
+     *
+     * Each procedure's `httpPath` comes from the app's first {@link HttpAdapter}. It's relative to the
+     * adapter's prefix, so clients use a base URL that includes the prefix. Without an HTTP adapter
+     * it's left out.
+     */
+    getAppDefinition(): AppDefinition {
+        const definitions: Record<string, Schema> = {};
+        const procedures: AppDefinition['procedures'] = {};
+        const http = this.transports.find(
+            (t): t is HttpAdapter => t instanceof HttpAdapter,
+        );
+        for (const [name, { rpc }] of this.procedures) {
+            const input = rpc.input
+                ? definitionName(name, 'input', rpc.input)
+                : undefined;
+            const output = rpc.output
+                ? definitionName(name, 'output', rpc.output)
+                : undefined;
+            if (input) definitions[input] = rpc.input as Schema;
+            if (output) definitions[output] = rpc.output as Schema;
+            procedures[name] = {
+                kind: rpc.type,
+                input,
+                output,
+                description: rpc.description,
+                isDeprecated: rpc.isDeprecated,
+                deprecatedNote: rpc.deprecatedNote,
+                deprecatedSince: rpc.deprecatedSince,
+                httpPath: http?.getHttpPath(name),
+            };
+        }
+        for (const [name, schema] of this.extraDefinitions) {
+            definitions[name] = schema as Schema;
+        }
+        const transports: TransportDefinitions = {};
+        for (const transport of this.transports) {
+            // like httpPath, the first adapter with a name wins
+            if (transport.name in transports) continue;
+            transports[transport.name] = transport.describe?.() ?? {};
+        }
+        return {
+            schemaVersion: SCHEMA_VERSION,
+            info: this.info,
+            transports,
+            procedures,
+            definitions,
+        };
+    }
+
+    /**
+     * The registered transport adapters, in registration order
+     */
+    getTransports(): readonly TransportAdapter[] {
+        return [...this.transports];
     }
 
     /**
@@ -306,4 +393,21 @@ async function withTimeout(promise: Promise<unknown>, timeoutMs: number) {
     } finally {
         clearTimeout(timer);
     }
+}
+
+/**
+ * A schema's name in the app definition: its `id`, or one derived from the procedure name
+ * (`users.getUser` → `UsersGetUserInput`)
+ */
+function definitionName(
+    rpcName: string,
+    kind: 'input' | 'output',
+    schema: ASchema,
+): string {
+    return (
+        schema.metadata?.id ??
+        pascalCase(`${rpcName.split('.').join('_')}_${kind}`, {
+            normalize: true,
+        })
+    );
 }

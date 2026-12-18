@@ -5,6 +5,8 @@ import {
     StreamStartMessage,
 } from '@arrirpc/core';
 
+import { ArriClientError } from './errors';
+
 export type RpcKind = 'unary' | 'out_stream' | 'in_stream' | 'duplex_stream';
 
 /**
@@ -14,6 +16,11 @@ export type RpcKind = 'unary' | 'out_stream' | 'in_stream' | 'duplex_stream';
 export interface CallRequest {
     rpcName: string;
     kind: RpcKind;
+    /**
+     * HTTP: the procedure's path from the app definition, prefix included, relative to the base URL.
+     * When left out the HTTP dispatcher derives one from `rpcName`.
+     */
+    httpPath?: string;
     /**
      * The INVOCATION body: the encoded input of a unary or output stream call. Calls with a stream
      * input send their items with {@link DispatchedCall.send} instead.
@@ -86,6 +93,22 @@ export interface RpcDispatcher {
      * afterwards; it reconnects on the next call.
      */
     close(): Promise<void>;
+}
+
+/**
+ * A call that failed before anything was sent, e.g. because the transport can't carry it
+ */
+export function failedCall(error: ArriClientError): DispatchedCall {
+    return {
+        responses: {
+            [Symbol.asyncIterator]: () => ({
+                next: () => Promise.reject(error),
+            }),
+        },
+        send: () => Promise.reject(error),
+        end: () => Promise.resolve(),
+        cancel() {},
+    };
 }
 
 export function isInputStream(kind: RpcKind): boolean {

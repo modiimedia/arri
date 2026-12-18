@@ -13,6 +13,7 @@ import {
     Result,
     ServerMessage,
 } from '@arrirpc/core';
+import type { HttpTransportDefinition } from '@arrirpc/type-defs';
 import { kebabCase } from 'scule';
 
 import { ArriError } from './errors';
@@ -62,6 +63,16 @@ export interface HttpAdapterOptions {
      * `users.getUser` → `/users/get-user`.
      */
     getRpcPath?: (rpcName: string) => string;
+    /**
+     * Serve input and duplex streams, which take split calls (a logical connection spread over
+     * several requests). Defaults to true.
+     *
+     * Split calls only work when every request of a logical connection reaches the same server
+     * instance. Behind a load balancer without sticky sessions, set this to false: calls of those
+     * kinds then fail with `UNIMPLEMENTED`, and the app definition tells clients so they can use
+     * another transport.
+     */
+    splitCalls?: boolean;
     /**
      * Runs whenever a connection opens, with the request that opened it: once per request for
      * ordinary calls, and once per logical connection for split calls (on the connect request).
@@ -154,6 +165,7 @@ export class HttpAdapter implements TransportAdapter {
     private host: TransportHost | undefined;
     private readonly prefix: string;
     private readonly getRpcPath: (rpcName: string) => string;
+    private readonly splitCalls: boolean;
     private readonly maxBodyBytes: number;
     private routes: Map<string, string> | undefined;
     private readonly logicalConnections = new Map<string, LogicalConnection>();
@@ -162,6 +174,7 @@ export class HttpAdapter implements TransportAdapter {
         this.name = options.name ?? 'http';
         this.prefix = normalizePrefix(options.prefix ?? '');
         this.getRpcPath = options.getRpcPath ?? defaultRpcPath;
+        this.splitCalls = options.splitCalls ?? true;
         this.maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
         this.paths = {
             connect: `${this.prefix}/arri/connect`,
@@ -248,13 +261,15 @@ export class HttpAdapter implements TransportAdapter {
                 }),
             );
         }
-        switch (pathname) {
-            case this.paths.connect:
-                return this.handleConnect(request, this.host);
-            case this.paths.messages:
-                return this.handleMessages(request);
-            case this.paths.disconnect:
-                return this.handleDisconnect(request);
+        if (this.splitCalls) {
+            switch (pathname) {
+                case this.paths.connect:
+                    return this.handleConnect(request, this.host);
+                case this.paths.messages:
+                    return this.handleMessages(request);
+                case this.paths.disconnect:
+                    return this.handleDisconnect(request);
+            }
         }
         const rpcName = this.resolveRoute(pathname);
         if (rpcName === undefined) return undefined;
@@ -287,6 +302,16 @@ export class HttpAdapter implements TransportAdapter {
             const logical = this.logicalConnections.get(connectionId);
             if (!logical) return unknownConnectionResponse();
             return logical.invoke(request, invocation);
+        }
+        if (
+            !this.splitCalls &&
+            (rpc.type === 'in_stream' || rpc.type === 'duplex_stream')
+        ) {
+            return errorResponse(
+                new ArriError('UNIMPLEMENTED', {
+                    message: `"${rpcName}" takes a stream of inputs, which this server doesn't serve over HTTP`,
+                }),
+            );
         }
         if (rpc.type === 'in_stream' || rpc.type === 'duplex_stream') {
             return errorResponse(
@@ -464,14 +489,31 @@ export class HttpAdapter implements TransportAdapter {
         return this.routes.get(pathname);
     }
 
+    /**
+     * A procedure's path, including the prefix, as it appears in the app definition's `httpPath`.
+     * `undefined` if no such procedure is registered.
+     */
+    getHttpPath(rpcName: string): string | undefined {
+        if (!this.host?.getRpc(rpcName)) return undefined;
+        return normalizePathname(`${this.prefix}${this.getRpcPath(rpcName)}`);
+    }
+
+    describe(): HttpTransportDefinition {
+        return {
+            prefix: this.prefix,
+            unsupportedKinds: this.splitCalls
+                ? undefined
+                : ['in_stream', 'duplex_stream'],
+        };
+    }
+
     private buildRoutes(): Map<string, string> {
         const routes = new Map<string, string>();
         if (!this.host) return routes;
         // the path space of the reserved `arri.` rpc names. Built-in procedures and this binding's own
         // endpoints live here
         const reserved = `${this.prefix}/arri/`;
-        for (const [rpcName, rpc] of this.host.getRpcs()) {
-            if (rpc.transport && !rpc.transport.includes(this.name)) continue;
+        for (const rpcName of this.host.getRpcs().keys()) {
             const path = normalizePathname(
                 `${this.prefix}${this.getRpcPath(rpcName)}`,
             );
@@ -493,9 +535,10 @@ export class HttpAdapter implements TransportAdapter {
 
     private isKnownPath(pathname: string): boolean {
         return (
-            pathname === this.paths.connect ||
-            pathname === this.paths.messages ||
-            pathname === this.paths.disconnect ||
+            (this.splitCalls &&
+                (pathname === this.paths.connect ||
+                    pathname === this.paths.messages ||
+                    pathname === this.paths.disconnect)) ||
             this.getRoutes().has(pathname)
         );
     }

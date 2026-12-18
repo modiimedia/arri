@@ -22,11 +22,18 @@ import { MaybePromise } from './utils';
  */
 export interface TransportAdapter {
     /**
-     * A label for this transport. Exposed to handlers as `call.transport` and used by `Rpc.transport`
-     * to restrict which transports a procedure is available on. It is not an identity, so two instances
+     * A label for this transport. Exposed to handlers as `call.transport`, and the key of this
+     * transport's entry in the app definition's `transports`. It is not an identity, so two instances
      * of the same adapter may share a name.
      */
     readonly name: string;
+
+    /**
+     * This transport's entry in the app definition's `transports`: whatever its clients need to know,
+     * such as paths. Must be JSON. Code generators copy it into clients unchanged, and the client's
+     * dispatcher for this transport reads it.
+     */
+    describe?(): Record<string, unknown> | undefined;
 
     /**
      * Called once, when the adapter is registered with an app. The adapter can accept connections from

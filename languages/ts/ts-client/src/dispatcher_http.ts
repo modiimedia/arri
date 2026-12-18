@@ -12,9 +12,11 @@ import {
     CallRequest,
     CallResponse,
     DispatchedCall,
+    failedCall,
     isInputStream,
     isOutputStream,
     RpcDispatcher,
+    RpcKind,
 } from './dispatcher';
 import {
     ArriClientError,
@@ -54,10 +56,23 @@ const PROTECTED_HTTP_HEADERS: ReadonlySet<string> = new Set([
 
 export interface HttpDispatcherOptions {
     /**
-     * The server's base URL, including any prefix the server's HTTP adapter uses
-     * (e.g. `https://api.example.com/rpc`)
+     * The server's origin, plus any path a proxy in front of the server adds (e.g.
+     * `https://api.example.com`). Procedure paths from the app definition (`httpPath`) are relative
+     * to it.
      */
     baseUrl: string;
+    /**
+     * The server's HTTP adapter prefix, from the app definition's `transports.http.prefix`. The
+     * binding's endpoints live under it (`{prefix}/arri/connect`, ...), and so do procedure paths
+     * derived from the name when a call has no `httpPath`. Defaults to `""`.
+     */
+    prefix?: string;
+    /**
+     * Procedure kinds the server doesn't serve over HTTP, from the app definition's
+     * `transports.http.unsupportedKinds`. Calls of these kinds fail with `UNIMPLEMENTED` without
+     * sending a request.
+     */
+    unsupportedKinds?: readonly RpcKind[];
     /**
      * Defaults to the global `fetch`
      */
@@ -95,6 +110,8 @@ export class HttpDispatcher implements RpcDispatcher {
     private readonly baseUrl: string;
     private readonly fetch: typeof fetch;
     private readonly getRpcPath: (rpcName: string) => string;
+    private readonly prefix: string;
+    private readonly unsupportedKinds: ReadonlySet<RpcKind>;
     private readonly activeCalls = new Set<{ cancel(reason?: string): void }>();
     private logicalConnection: Promise<string> | undefined;
     /** Never reused, as split calls require */
@@ -105,9 +122,18 @@ export class HttpDispatcher implements RpcDispatcher {
         this.baseUrl = options.baseUrl.replace(/\/+$/, '');
         this.fetch = options.fetch ?? ((...args) => fetch(...args));
         this.getRpcPath = options.getRpcPath ?? defaultRpcPath;
+        this.prefix = (options.prefix ?? '').replace(/\/+$/, '');
+        this.unsupportedKinds = new Set(options.unsupportedKinds);
     }
 
     dispatch(request: CallRequest): DispatchedCall {
+        if (this.unsupportedKinds.has(request.kind)) {
+            return failedCall(
+                new ArriClientError('UNIMPLEMENTED', {
+                    message: `The server doesn't serve ${request.kind} procedures over HTTP`,
+                }),
+            );
+        }
         return isInputStream(request.kind)
             ? this.dispatchSplitCall(request)
             : this.dispatchSingleCall(request);
@@ -122,7 +148,7 @@ export class HttpDispatcher implements RpcDispatcher {
         if (!connection) return;
         try {
             const connectionId = await connection;
-            await this.fetch(this.url('/arri/disconnect'), {
+            await this.fetch(this.bindingUrl('/arri/disconnect'), {
                 method: 'POST',
                 headers: { [CONNECTION_ID_HEADER]: connectionId },
             });
@@ -158,7 +184,7 @@ export class HttpDispatcher implements RpcDispatcher {
                 request.contentType ?? DEFAULT_CONTENT_TYPE,
             );
         }
-        void this.fetch(this.url(this.getRpcPath(request.rpcName)), {
+        void this.fetch(this.rpcUrl(request), {
             method: 'POST',
             headers,
             body: asBody(request.body),
@@ -195,11 +221,14 @@ export class HttpDispatcher implements RpcDispatcher {
             const headers = this.callHeaders(request);
             headers.set(CONNECTION_ID_HEADER, connectionId!);
             if (seq !== undefined) headers.set(SEQUENCE_HEADER, String(seq));
-            const response = await this.fetch(this.url('/arri/messages'), {
-                method: 'POST',
-                headers,
-                body: asBody(encodeMessage(msg)),
-            });
+            const response = await this.fetch(
+                this.bindingUrl('/arri/messages'),
+                {
+                    method: 'POST',
+                    headers,
+                    body: asBody(encodeMessage(msg)),
+                },
+            );
             if (response.status !== 204) throw await readError(response);
         };
 
@@ -234,10 +263,11 @@ export class HttpDispatcher implements RpcDispatcher {
             headers.set('req-id', reqId);
             const attempt = new AbortController();
             linkSignal(attempt, controller.signal, () => attempt.abort());
-            const output = this.fetch(
-                this.url(this.getRpcPath(request.rpcName)),
-                { method: 'POST', headers, signal: attempt.signal },
-            );
+            const output = this.fetch(this.rpcUrl(request), {
+                method: 'POST',
+                headers,
+                signal: attempt.signal,
+            });
             // don't wait for the output request: its response may not come until the call ends
             output.catch(() => {});
             try {
@@ -318,10 +348,13 @@ export class HttpDispatcher implements RpcDispatcher {
 
     private connect(request: CallRequest): Promise<string> {
         this.logicalConnection ??= (async () => {
-            const response = await this.fetch(this.url('/arri/connect'), {
-                method: 'POST',
-                headers: this.callHeaders(request),
-            });
+            const response = await this.fetch(
+                this.bindingUrl('/arri/connect'),
+                {
+                    method: 'POST',
+                    headers: this.callHeaders(request),
+                },
+            );
             if (!response.ok) throw await readError(response);
             const body = (await response.json()) as { connectionId?: unknown };
             if (typeof body.connectionId !== 'string') {
@@ -435,6 +468,18 @@ export class HttpDispatcher implements RpcDispatcher {
             headers.set('accept', accept);
         }
         return headers;
+    }
+
+    private rpcUrl(request: CallRequest) {
+        return this.url(
+            request.httpPath ??
+                `${this.prefix}${this.getRpcPath(request.rpcName)}`,
+        );
+    }
+
+    /** One of the binding's own endpoints, e.g. `/arri/connect` */
+    private bindingUrl(path: string) {
+        return this.url(`${this.prefix}${path}`);
     }
 
     private url(path: string) {
