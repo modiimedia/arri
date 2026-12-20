@@ -478,7 +478,7 @@ describe('routing', () => {
     });
 });
 
-describe('cors', () => {
+describe('browser origins', () => {
     const origin = 'https://app.example.com';
 
     function preflight(
@@ -498,19 +498,52 @@ describe('cors', () => {
         );
     }
 
-    test('off by default', async () => {
+    test('by default only the server origin and non-browser clients can call', async () => {
         const { adapter, post } = setup();
-        expect((await preflight(adapter, '/users/get-user')).status).toBe(405);
+        // no Origin header: not a browser
+        expect(
+            (await post('/users/get-user', { body: { id: '1' } })).status,
+        ).toBe(200);
+        // the server's own origin, whatever the scheme
+        for (const self of ['http://localhost', 'https://localhost']) {
+            const res = await post('/users/get-user', {
+                body: { id: '1' },
+                headers: { origin: self },
+            });
+            expect(res.status).toBe(200);
+        }
+        // another origin. Sent without a preflight (text/plain), so leaving out CORS headers
+        // wouldn't stop the handler from running
         const res = await post('/users/get-user', {
-            body: { id: '1' },
-            headers: { origin },
+            rawBody: JSON.stringify({ id: '1' }),
+            headers: { origin, 'content-type': 'text/plain' },
         });
+        expect(res.status).toBe(403);
+        expect(await res.json()).toMatchObject({ code: 'PERMISSION_DENIED' });
         expect(res.headers.get('access-control-allow-origin')).toBe(null);
+        const pre = await preflight(adapter, '/users/get-user');
+        expect(pre.status).toBe(204);
+        expect(pre.headers.get('access-control-allow-origin')).toBe(null);
     });
 
-    test('preflight requests to Arri routes are answered', async () => {
+    test('rejected origins only apply to Arri routes', async () => {
+        const { adapter, post } = setup();
+        const res = await post('/somewhere-else', { headers: { origin } });
+        expect(await res.json()).toMatchObject({ code: 'PROCEDURE_NOT_FOUND' });
+        expect(
+            await adapter.handleRequest(
+                new Request('http://localhost/somewhere-else', {
+                    method: 'POST',
+                    headers: { origin },
+                }),
+            ),
+        ).toBe(undefined);
+    });
+
+    test('preflight requests from allowed origins are answered', async () => {
         const { adapter } = setup({
-            cors: { allowedOrigins: [origin], maxAgeSeconds: 60 },
+            allowedOrigins: [origin],
+            cors: { maxAgeSeconds: 60 },
         });
         for (const path of ['/users/get-user', adapter.paths.connect]) {
             const res = await preflight(adapter, path, {
@@ -532,35 +565,43 @@ describe('cors', () => {
         }
         // other paths are left to whatever the adapter is mounted in
         expect((await preflight(adapter, '/somewhere-else')).status).toBe(404);
+        // so are OPTIONS requests that aren't from browsers
         expect(
             await adapter.handleRequest(
-                new Request('http://localhost/somewhere-else', {
+                new Request('http://localhost/users/get-user', {
                     method: 'OPTIONS',
                 }),
             ),
         ).toBe(undefined);
     });
 
-    test('origins that are not allowed get no CORS headers', async () => {
-        const { adapter, post } = setup({
-            cors: { allowedOrigins: [/\.example\.com$/] },
-        });
-        const denied = await preflight(adapter, '/users/get-user', {
-            origin: 'https://evil.test',
-        });
-        expect(denied.status).toBe(204);
-        expect(denied.headers.get('access-control-allow-origin')).toBe(null);
-        const res = await post('/users/get-user', {
-            body: { id: '1' },
-            headers: { origin: 'https://evil.test' },
-        });
-        expect(res.headers.get('access-control-allow-origin')).toBe(null);
-        expect(res.headers.get('vary')).toContain('origin');
+    test('origins can be matched by a RegExp or a function', async () => {
+        for (const allowedOrigins of [
+            [/\.example\.com$/],
+            (o: string) => o.endsWith('.example.com'),
+        ]) {
+            const { post } = setup({ allowedOrigins });
+            const allowed = await post('/users/get-user', {
+                body: { id: '1' },
+                headers: { origin },
+            });
+            expect(allowed.status).toBe(200);
+            expect(allowed.headers.get('access-control-allow-origin')).toBe(
+                origin,
+            );
+            const denied = await post('/users/get-user', {
+                body: { id: '1' },
+                headers: { origin: 'https://evil.test' },
+            });
+            expect(denied.status).toBe(403);
+            expect(denied.headers.get('vary')).toContain('origin');
+        }
     });
 
     test('responses carry CORS headers, including errors and streams', async () => {
         const { adapter, post } = setup({
-            cors: { allowedOrigins: '*', exposedHeaders: ['x-request-id'] },
+            allowedOrigins: '*',
+            cors: { exposedHeaders: ['x-request-id'] },
         });
         const responses = [
             await post('/users/get-user', {
@@ -597,8 +638,8 @@ describe('cors', () => {
 
     test('with credentials, the origin is sent back instead of *', async () => {
         const { adapter, post } = setup({
+            allowedOrigins: '*',
             cors: {
-                allowedOrigins: '*',
                 allowCredentials: true,
                 allowedHeaders: ['X-Api-Key'],
             },
@@ -622,19 +663,6 @@ describe('cors', () => {
         expect(res.headers.get('access-control-allow-credentials')).toBe(
             'true',
         );
-    });
-
-    test('origins can be matched by a function', async () => {
-        const { post } = setup({
-            cors: {
-                allowedOrigins: (o) => o.endsWith('.example.com'),
-            },
-        });
-        const res = await post('/users/get-user', {
-            body: { id: '1' },
-            headers: { origin },
-        });
-        expect(res.headers.get('access-control-allow-origin')).toBe(origin);
     });
 
     test('an empty prefix is left out of the app definition', () => {

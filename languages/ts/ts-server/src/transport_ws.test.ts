@@ -551,9 +551,15 @@ describe('handshake', () => {
         });
     }
 
-    test('every origin may connect by default', async () => {
+    test('by default only the server origin and non-browser clients can connect', async () => {
         const server = await setup();
-        expect(await upgradeStatus(server.url, 'https://evil.test')).toBe(101);
+        const { host } = new URL(server.url);
+        expect(await upgradeStatus(server.url, `http://${host}`)).toBe(101);
+        // the scheme isn't compared, since TLS is often terminated by a proxy
+        expect(await upgradeStatus(server.url, `https://${host}`)).toBe(101);
+        expect(await upgradeStatus(server.url)).toBe(101);
+        expect(await upgradeStatus(server.url, 'https://evil.test')).toBe(403);
+        expect(await upgradeStatus(server.url, 'null')).toBe(403);
     });
 
     test('allowedOrigins rejects upgrades from other origins', async () => {

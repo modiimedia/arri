@@ -26,10 +26,8 @@ const http = new HttpAdapter({
     heartbeatIntervalMs: HEARTBEAT_INTERVAL_MS,
     // short, so the integration tests can check that clients replace an expired logical connection
     connectionIdleTimeoutMs: 1000,
-    cors: {
-        allowedOrigins: [ALLOWED_ORIGIN],
-        exposedHeaders: ['x-request-id'],
-    },
+    allowedOrigins: [ALLOWED_ORIGIN],
+    cors: { exposedHeaders: ['x-request-id'] },
 });
 
 // both transports live under /rpcs. Clients learn the paths from the app definition, so their base

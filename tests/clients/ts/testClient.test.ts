@@ -1367,15 +1367,33 @@ describe('browser origins', () => {
         );
     });
 
-    test('[http] other origins get no CORS headers', async () => {
+    test('[http] calls from other origins are rejected', async () => {
         const res = await preflight(otherOrigin);
         expect(res.headers.get('access-control-allow-origin')).toBe(null);
+        // text/plain, so a browser would send it without a preflight
         const call = await fetch(`${baseUrl}/rpcs/tests/send-object`, {
             method: 'POST',
-            headers: { ...headers, origin: otherOrigin },
+            headers: {
+                ...headers,
+                origin: otherOrigin,
+                'content-type': 'text/plain',
+            },
             body: '{}',
         });
+        expect(call.status).toBe(403);
+        expect((await call.json()).code).toBe('PERMISSION_DENIED');
         expect(call.headers.get('access-control-allow-origin')).toBe(null);
+    });
+
+    test("[http] calls from the server's own origin are accepted", async () => {
+        const res = await fetch(
+            `${baseUrl}/rpcs/tests/nested/empty-params-request`,
+            {
+                method: 'POST',
+                headers: { ...headers, origin: baseUrl },
+            },
+        );
+        expect(res.status).toBe(200);
     });
 
     test('[http] responses to allowed origins carry CORS headers, errors included', async () => {
@@ -1432,6 +1450,8 @@ describe('browser origins', () => {
     test('[ws] only allowed origins can open a socket', async () => {
         expect(await upgradeStatus(allowedOrigin)).toBe(101);
         expect(await upgradeStatus(otherOrigin)).toBe(403);
+        // the server's own origin
+        expect(await upgradeStatus(baseUrl)).toBe(101);
         // requests without an Origin don't come from browsers
         expect(await upgradeStatus()).toBe(101);
     });

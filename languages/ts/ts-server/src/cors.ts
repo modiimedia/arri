@@ -1,5 +1,5 @@
 /**
- * Which browser origins may call the server:
+ * Browser origins that may call the server, in addition to its own:
  *
  * - `'*'`: any origin
  * - a string: one exact origin, e.g. `https://example.com`
@@ -28,11 +28,39 @@ export function isOriginAllowed(
     );
 }
 
+/**
+ * Whether a request came from the server's own origin. Compares the host and port only, not the
+ * scheme, because proxies that terminate TLS pass `https` requests on as `http`.
+ */
+export function isSameOrigin(request: Request, origin: string): boolean {
+    try {
+        return new URL(origin).host === new URL(request.url).host;
+    } catch {
+        // e.g. `Origin: null`, sent by sandboxed pages and file:// URLs
+        return false;
+    }
+}
+
+/**
+ * Whether a request may reach the server. Requests without an `Origin` header don't come from
+ * browsers, and requests from the server's own origin are always accepted.
+ */
+export function isRequestOriginAllowed(
+    request: Request,
+    allowedOrigins: AllowedOrigins | undefined,
+): boolean {
+    const origin = request.headers.get('origin');
+    if (origin === null) return true;
+    if (isSameOrigin(request, origin)) return true;
+    return (
+        allowedOrigins !== undefined && isOriginAllowed(allowedOrigins, origin)
+    );
+}
+
+/**
+ * How the HTTP adapter responds to browsers on the origins in `allowedOrigins`
+ */
 export interface CorsOptions {
-    /**
-     * Which browser origins may call the server. See {@link AllowedOrigins}.
-     */
-    allowedOrigins: AllowedOrigins;
     /**
      * Let browsers send credentials (cookies and HTTP authentication) with cross-origin calls. The
      * request's origin is then sent back instead of `*`, since browsers reject `*` with credentials.
@@ -78,7 +106,10 @@ export class Cors {
     private readonly exposedHeaders: string;
     private readonly maxAge: string;
 
-    constructor(private readonly options: CorsOptions) {
+    constructor(
+        private readonly allowedOrigins: AllowedOrigins | undefined,
+        private readonly options: CorsOptions = {},
+    ) {
         this.allowCredentials = options.allowCredentials ?? false;
         this.exposedHeaders = unique([
             ...ARRI_RESPONSE_HEADERS,
@@ -89,7 +120,7 @@ export class Cors {
 
     /**
      * The response to a preflight request. When the origin isn't allowed it carries no CORS headers,
-     * so the browser blocks the call.
+     * so the browser doesn't send the call.
      */
     preflight(request: Request): Response {
         const headers = new Headers({ vary: 'origin' });
@@ -130,10 +161,10 @@ export class Cors {
 
     private allowOrigin(request: Request): string | undefined {
         const origin = request.headers.get('origin');
-        if (!origin || !isOriginAllowed(this.options.allowedOrigins, origin)) {
+        if (!origin || !isRequestOriginAllowed(request, this.allowedOrigins)) {
             return undefined;
         }
-        if (this.options.allowedOrigins === '*' && !this.allowCredentials) {
+        if (this.allowedOrigins === '*' && !this.allowCredentials) {
             return '*';
         }
         return origin;

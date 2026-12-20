@@ -49,14 +49,12 @@ Headers on the upgrade request are not Arri headers. They are available to the s
 
 ## Origin Checks
 
-Browsers don't apply CORS to WebSockets. Any page can open a socket to any server, and the browser sends the user's cookies with the upgrade request. If calls are authenticated by cookies, another site could make calls as the user (cross-site WebSocket hijacking).
+Browsers don't apply CORS to WebSockets. Any page can open a socket to any server, and the browser sends the user's cookies with the upgrade request. If calls are authenticated by cookies, another site could make calls as the user (cross-site WebSocket hijacking). So servers check the origin themselves, following the same rules as the [HTTP binding](/specifications/arri_rpc_http.md#browser-origins):
 
-Servers may restrict which origins can connect:
-
-- An upgrade request whose `Origin` header names an origin the server doesn't allow is rejected with `403`.
-- Requests without an `Origin` header don't come from browsers, and are accepted.
-
-Servers accept every origin by default.
+- By default, only pages on the server's own origin may connect. Servers may allow other origins.
+- Requests without an `Origin` header don't come from browsers and are accepted.
+- A request is from the server's own origin when the host and port of its `Origin` match the host it was sent to. The scheme isn't compared.
+- An upgrade request from any other origin that the server doesn't allow is rejected with `403`.
 
 ## Message Framing
 

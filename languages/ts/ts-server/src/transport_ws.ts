@@ -6,7 +6,7 @@ import {
 import type { WsTransportDefinition } from '@arrirpc/type-defs';
 import type { Hooks, Message, Peer } from 'crossws';
 
-import { type AllowedOrigins, isOriginAllowed } from './cors';
+import { type AllowedOrigins, isRequestOriginAllowed } from './cors';
 import { Connection, TransportAdapter, TransportHost } from './transport';
 import {
     DEFAULT_HEARTBEAT_INTERVAL_MS,
@@ -42,12 +42,12 @@ export interface WebSocketAdapterOptions {
      */
     path?: string;
     /**
-     * Which browser origins may open a socket. Browsers don't apply CORS to WebSockets: any page can
-     * open one to any server, and the browser sends the user's cookies with it. Set this when calls
-     * are authenticated by cookies, so other sites can't make calls as the user.
+     * Browser origins that may open a socket, in addition to the server's own. Defaults to none.
      *
-     * Upgrade requests from other origins are rejected with a 403. Requests without an `Origin`
-     * header don't come from browsers, so they're always accepted. Defaults to every origin.
+     * Browsers don't apply CORS to WebSockets: any page can open one to any server, and the browser
+     * sends the user's cookies with it. So the adapter checks the origin itself, and rejects upgrade
+     * requests from other origins with a 403. Requests without an `Origin` header don't come from
+     * browsers, so they're always accepted.
      *
      * @example
      * new WebSocketAdapter({ allowedOrigins: ['https://example.com'] })
@@ -175,14 +175,9 @@ export class WebSocketAdapter implements TransportAdapter {
                 { status: 404 },
             );
         }
-        const origin = request.headers.get('origin');
-        if (
-            origin &&
-            this.options.allowedOrigins !== undefined &&
-            !isOriginAllowed(this.options.allowedOrigins, origin)
-        ) {
+        if (!isRequestOriginAllowed(request, this.options.allowedOrigins)) {
             return new Response(
-                `WebSocket connections from ${origin} are not allowed`,
+                `WebSocket connections from ${request.headers.get('origin')} are not allowed`,
                 { status: 403 },
             );
         }

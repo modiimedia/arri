@@ -16,7 +16,12 @@ import {
 import type { HttpTransportDefinition } from '@arrirpc/type-defs';
 import { kebabCase } from 'scule';
 
-import { Cors, type CorsOptions } from './cors';
+import {
+    type AllowedOrigins,
+    Cors,
+    type CorsOptions,
+    isRequestOriginAllowed,
+} from './cors';
 import { ArriError } from './errors';
 import { Rpc } from './rpc';
 import { Connection, TransportAdapter, TransportHost } from './transport';
@@ -90,14 +95,23 @@ export interface HttpAdapterOptions {
      */
     onConnectionOpen?: (event: HttpConnectionOpenEvent) => MaybePromise<void>;
     /**
-     * Lets browser pages on other origins call the server. Off by default, so browsers only allow
-     * calls from the server's own origin.
+     * Browser origins that may call the server, in addition to its own. Defaults to none.
      *
-     * The adapter answers preflight (`OPTIONS`) requests to its routes and adds CORS headers to every
-     * response from them, including errors.
+     * Calls from other origins are rejected with `PERMISSION_DENIED`. Browsers send some calls
+     * without asking the server first (a CORS preflight), so leaving out CORS headers alone would
+     * not stop them. Requests without an `Origin` header don't come from browsers, so they're always
+     * accepted.
+     *
+     * For allowed origins, the adapter answers preflight (`OPTIONS`) requests to its routes and adds
+     * CORS headers to every response from them, including errors. See {@link cors} to configure
+     * those headers.
      *
      * @example
-     * new HttpAdapter({ cors: { allowedOrigins: ['https://example.com'] } })
+     * new HttpAdapter({ allowedOrigins: ['https://example.com'] })
+     */
+    allowedOrigins?: AllowedOrigins;
+    /**
+     * The CORS headers sent to browsers on {@link allowedOrigins}
      */
     cors?: CorsOptions;
     /**
@@ -187,7 +201,7 @@ export class HttpAdapter implements TransportAdapter {
     private readonly splitCalls: boolean;
     private readonly heartbeatIntervalMs: number;
     private readonly maxBodyBytes: number;
-    private readonly cors: Cors | undefined;
+    private readonly cors: Cors;
     private routes: Map<string, string> | undefined;
     private readonly logicalConnections = new Map<string, LogicalConnection>();
 
@@ -199,7 +213,7 @@ export class HttpAdapter implements TransportAdapter {
         this.heartbeatIntervalMs =
             options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
         this.maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
-        this.cors = options.cors ? new Cors(options.cors) : undefined;
+        this.cors = new Cors(options.allowedOrigins, options.cors);
         this.paths = {
             connect: `${this.prefix}/arri/connect`,
             messages: `${this.prefix}/arri/messages`,
@@ -278,22 +292,36 @@ export class HttpAdapter implements TransportAdapter {
     /**
      * Handles a request if it is for an Arri route. Returns `undefined` otherwise, so the adapter can
      * be mounted inside another router. Only `POST` requests are handled, plus CORS preflight
-     * (`OPTIONS`) requests when {@link HttpAdapterOptions.cors} is set.
+     * (`OPTIONS`) requests from browsers.
      */
     async handleRequest(request: Request): Promise<Response | undefined> {
         if (request.method === 'OPTIONS') {
-            if (!this.cors) return undefined;
+            if (!request.headers.has('origin')) return undefined;
             const pathname = normalizePathname(new URL(request.url).pathname);
             return this.isKnownPath(pathname)
                 ? this.cors.preflight(request)
                 : undefined;
+        }
+        if (
+            request.method === 'POST' &&
+            !isRequestOriginAllowed(request, this.options.allowedOrigins) &&
+            this.isKnownPath(normalizePathname(new URL(request.url).pathname))
+        ) {
+            return this.withCors(
+                request,
+                errorResponse(
+                    new ArriError('PERMISSION_DENIED', {
+                        message: `Calls from ${request.headers.get('origin')} are not allowed`,
+                    }),
+                ),
+            );
         }
         const response = await this.routeRequest(request);
         return response && this.withCors(request, response);
     }
 
     private withCors(request: Request, response: Response): Response {
-        return this.cors ? this.cors.apply(request, response) : response;
+        return this.cors.apply(request, response);
     }
 
     private async routeRequest(

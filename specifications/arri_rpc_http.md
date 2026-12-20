@@ -18,7 +18,7 @@ This document defines how [Arri RPC](/specifications/arri_rpc.md) messages are c
 - [Errors](#errors)
     - [Error Codes to HTTP Status Codes](#error-codes-to-http-status-codes)
     - [HTTP Status Codes to Error Codes](#http-status-codes-to-error-codes)
-- [Browsers and CORS](#browsers-and-cors)
+- [Browser Origins](#browser-origins)
 - [Protected Headers](#protected-headers)
 - [Binding Headers](#binding-headers)
 - [Open Questions](#open-questions)
@@ -302,19 +302,24 @@ Clients may receive error responses that did not come from an Arri server (for e
 
 The original status code and response body should be made available to application code for debugging.
 
-## Browsers and CORS
+## Browser Origins
 
-Browsers only let a page call a server on another origin if the server allows it with [CORS](https://fetch.spec.whatwg.org/#http-cors-protocol). Every Arri call is a `POST` with a JSON content type or custom headers, so browsers send a preflight `OPTIONS` request first.
+By default, a server only accepts calls from browser pages on its own origin. Servers may allow other origins.
 
-A server that allows other origins:
+Leaving out [CORS](https://fetch.spec.whatwg.org/#http-cors-protocol) headers isn't enough to keep other origins out. It stops a page from reading the response, but not from sending the call. Browsers send a `POST` with a `text/plain` body and no custom headers without a preflight, and servers read `text/plain` bodies as JSON, so the procedure would still run. Servers therefore check the origin themselves:
+
+- Requests without an `Origin` header don't come from browsers and are accepted.
+- A request is from the server's own origin when the host and port of its `Origin` match the host it was sent to. The scheme isn't compared, because proxies that terminate TLS pass `https` requests on as `http`.
+- A call from any other origin that the server doesn't allow fails with `PERMISSION_DENIED`, before it reaches the procedure.
+
+For origins it allows, a server:
 
 - answers `OPTIONS` requests to its procedure paths and binding endpoints with `204` and the CORS headers, allowing the method `POST`
 - adds `Access-Control-Allow-Origin` (and `Access-Control-Expose-Headers`) to every response from those paths, including errors, so the page can read error bodies
 - allows the request headers clients send: `content-type`, `accept`, `client-version`, `last-event-id`, `arri-connection-id`, `arri-seq`, and the application's custom headers
 - exposes the response headers clients read: `arri-connection-id`, `heartbeat-interval`, and any custom headers procedures respond with
-- sends no CORS headers to origins it doesn't allow, so the browser blocks the call
 
-Which origins are allowed is configured by the server. Servers allow none by default.
+Preflight requests from origins it doesn't allow get a response without CORS headers, so the browser doesn't send the call.
 
 ## Protected Headers
 
