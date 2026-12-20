@@ -18,6 +18,7 @@ This document defines how [Arri RPC](/specifications/arri_rpc.md) messages are c
 - [Errors](#errors)
     - [Error Codes to HTTP Status Codes](#error-codes-to-http-status-codes)
     - [HTTP Status Codes to Error Codes](#http-status-codes-to-error-codes)
+- [Browsers and CORS](#browsers-and-cors)
 - [Protected Headers](#protected-headers)
 - [Binding Headers](#binding-headers)
 - [Open Questions](#open-questions)
@@ -300,6 +301,20 @@ Clients may receive error responses that did not come from an Arri server (for e
 | other       | `UNKNOWN`                  |
 
 The original status code and response body should be made available to application code for debugging.
+
+## Browsers and CORS
+
+Browsers only let a page call a server on another origin if the server allows it with [CORS](https://fetch.spec.whatwg.org/#http-cors-protocol). Every Arri call is a `POST` with a JSON content type or custom headers, so browsers send a preflight `OPTIONS` request first.
+
+A server that allows other origins:
+
+- answers `OPTIONS` requests to its procedure paths and binding endpoints with `204` and the CORS headers, allowing the method `POST`
+- adds `Access-Control-Allow-Origin` (and `Access-Control-Expose-Headers`) to every response from those paths, including errors, so the page can read error bodies
+- allows the request headers clients send: `content-type`, `accept`, `client-version`, `last-event-id`, `arri-connection-id`, `arri-seq`, and the application's custom headers
+- exposes the response headers clients read: `arri-connection-id`, `heartbeat-interval`, and any custom headers procedures respond with
+- sends no CORS headers to origins it doesn't allow, so the browser blocks the call
+
+Which origins are allowed is configured by the server. Servers allow none by default.
 
 ## Protected Headers
 

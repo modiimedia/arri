@@ -18,11 +18,18 @@ const app = new ArriApp({
 // short heartbeats so the integration tests can check that idle streams stay open
 const HEARTBEAT_INTERVAL_MS = 500;
 
+// the only browser origin allowed to call the server. Used by the CORS and WebSocket origin tests
+const ALLOWED_ORIGIN = 'https://allowed.arri.test';
+
 const http = new HttpAdapter({
     prefix: '/rpcs',
     heartbeatIntervalMs: HEARTBEAT_INTERVAL_MS,
     // short, so the integration tests can check that clients replace an expired logical connection
     connectionIdleTimeoutMs: 1000,
+    cors: {
+        allowedOrigins: [ALLOWED_ORIGIN],
+        exposedHeaders: ['x-request-id'],
+    },
 });
 
 // both transports live under /rpcs. Clients learn the paths from the app definition, so their base
@@ -32,6 +39,7 @@ app.transport(
     new WebSocketAdapter({
         path: '/rpcs/arri/ws',
         heartbeatIntervalMs: HEARTBEAT_INTERVAL_MS,
+        allowedOrigins: [ALLOWED_ORIGIN],
     }),
 );
 

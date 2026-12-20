@@ -6,6 +6,7 @@ import {
 import type { WsTransportDefinition } from '@arrirpc/type-defs';
 import type { Hooks, Message, Peer } from 'crossws';
 
+import { type AllowedOrigins, isOriginAllowed } from './cors';
 import { Connection, TransportAdapter, TransportHost } from './transport';
 import {
     DEFAULT_HEARTBEAT_INTERVAL_MS,
@@ -40,6 +41,18 @@ export interface WebSocketAdapterOptions {
      * with a 404. Published in the app definition so clients find it. Defaults to `/arri/ws`.
      */
     path?: string;
+    /**
+     * Which browser origins may open a socket. Browsers don't apply CORS to WebSockets: any page can
+     * open one to any server, and the browser sends the user's cookies with it. Set this when calls
+     * are authenticated by cookies, so other sites can't make calls as the user.
+     *
+     * Upgrade requests from other origins are rejected with a 403. Requests without an `Origin`
+     * header don't come from browsers, so they're always accepted. Defaults to every origin.
+     *
+     * @example
+     * new WebSocketAdapter({ allowedOrigins: ['https://example.com'] })
+     */
+    allowedOrigins?: AllowedOrigins;
     /**
      * Runs for every upgrade request before the connection opens. Return a `Response` to reject the
      * upgrade (e.g. a 401 when credentials are missing).
@@ -160,6 +173,17 @@ export class WebSocketAdapter implements TransportAdapter {
             return new Response(
                 `WebSocket upgrades are accepted at ${this.path}`,
                 { status: 404 },
+            );
+        }
+        const origin = request.headers.get('origin');
+        if (
+            origin &&
+            this.options.allowedOrigins !== undefined &&
+            !isOriginAllowed(this.options.allowedOrigins, origin)
+        ) {
+            return new Response(
+                `WebSocket connections from ${origin} are not allowed`,
+                { status: 403 },
             );
         }
         const offeredProtocols = parseProtocolHeader(

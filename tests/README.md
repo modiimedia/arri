@@ -31,6 +31,7 @@ The TypeScript server ([servers/ts](./servers/ts)) and client ([clients/ts/testC
     - [Errors Partway Through a Stream](#errors-partway-through-a-stream)
     - [Concurrency](#concurrency)
     - [Transport-Specific Scenarios](#transport-specific-scenarios)
+    - [Browser Origins](#browser-origins)
     - [App Definition](#app-definition)
 - [Client Unit Test Scenarios](#client-unit-test-scenarios)
 - [Writing New Scenarios](#writing-new-scenarios)
@@ -51,14 +52,16 @@ Nothing else may be listening on port 2020, including a running `arri dev`, or t
 
 ### Configuration
 
-| Setting                              | Value                                  | Why                                                                                              |
-| ------------------------------------ | -------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| App version (`info.version`)         | `10`                                   | Clients send it as `client-version`, and the [headers](#headers) tests check it.                 |
-| HTTP prefix                          | `/rpcs`                                | Checks that clients take paths from the app definition instead of building them.                 |
-| WebSocket path                       | `/rpcs/arri/ws`                        | Same as above, for the WebSocket endpoint.                                                       |
-| Heartbeat interval (both transports) | `500` ms                               | Clients treat 2 silent intervals (1000ms) as a dead connection. Keeps the idle-stream test fast. |
-| HTTP logical connection idle timeout | `1000` ms                              | Lets a test wait for a logical connection to expire.                                             |
-| Extra definition                     | `ManuallyAddedModel { hello: string }` | A type registered without any procedure using it. Must appear in the app definition.             |
+| Setting                                  | Value                                  | Why                                                                                              |
+| ---------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| App version (`info.version`)             | `10`                                   | Clients send it as `client-version`, and the [headers](#headers) tests check it.                 |
+| HTTP prefix                              | `/rpcs`                                | Checks that clients take paths from the app definition instead of building them.                 |
+| WebSocket path                           | `/rpcs/arri/ws`                        | Same as above, for the WebSocket endpoint.                                                       |
+| Heartbeat interval (both transports)     | `500` ms                               | Clients treat 2 silent intervals (1000ms) as a dead connection. Keeps the idle-stream test fast. |
+| Allowed browser origin (both transports) | `https://allowed.arri.test`            | The only origin the CORS and WebSocket [origin](#browser-origins) tests allow.                   |
+| CORS exposed headers                     | `x-request-id`                         | Checks that configured headers are exposed along with Arri's own.                                |
+| HTTP logical connection idle timeout     | `1000` ms                              | Lets a test wait for a logical connection to expire.                                             |
+| Extra definition                         | `ManuallyAddedModel { hello: string }` | A type registered without any procedure using it. Must appear in the app definition.             |
 
 Every call goes through middleware that requires a non-empty `x-test-header` header and otherwise fails with `UNAUTHENTICATED` (`Missing test auth header 'x-test-header'`). It runs before the handler, so a stream that fails it never starts.
 
@@ -285,6 +288,17 @@ These run once, not per transport.
 | a transport can be chosen per call   | A client with HTTP as its default makes one `tests.sendObject` call over its default and another with the call option `transport: "ws"`, at the same time. Both round trip.                                                              |
 | [HTTP] an expired logical connection | Send 1 message to `tests.uploadChatMessages` (a split call, which opens a logical connection) and end. Wait 1500ms, past the server's 1000ms idle timeout, then do it again. Both results have `count` 1.                                |
 | [HTTP] invalid request body          | Without the generated client, `POST /rpcs/tests/send-object` with `x-test-header`, `content-type: application/json` and no body. The response is `400` with a JSON body whose `code` is `INVALID_INPUT` and whose `message` is a string. |
+
+### Browser Origins
+
+These run once, with raw HTTP requests, since no client lets you set `Origin`. Requests that aren't preflights send `x-test-header` unless stated.
+
+| Scenario                                     | Steps and expectations                                                                                                                                                                                                                                                                      |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [HTTP] preflight from an allowed origin      | `OPTIONS /rpcs/tests/send-object` with `Origin: https://allowed.arri.test`, `Access-Control-Request-Method: POST` and `Access-Control-Request-Headers: content-type, x-test-header`. The response is `204`, allows that origin and `POST`, and its allowed headers include `x-test-header`. |
+| [HTTP] other origins                         | The same preflight from `https://other.arri.test` gets no `Access-Control-Allow-Origin`, and neither does a `POST` from that origin.                                                                                                                                                        |
+| [HTTP] errors carry CORS headers             | `POST /rpcs/tests/send-object` from the allowed origin, without `x-test-header`. The response is `401`, allows the origin, and exposes `heartbeat-interval` and `x-request-id`.                                                                                                             |
+| [WebSocket] only allowed origins can connect | Raw upgrade requests to `/rpcs/arri/ws`: from the allowed origin the upgrade succeeds (`101`), from another origin it's rejected with `403`, and without an `Origin` it succeeds.                                                                                                           |
 
 ### App Definition
 

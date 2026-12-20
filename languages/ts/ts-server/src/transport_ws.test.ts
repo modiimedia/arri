@@ -1,4 +1,4 @@
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import { AddressInfo } from 'node:net';
 
 import {
@@ -517,6 +517,55 @@ describe('handshake', () => {
         );
         await server.connect(undefined, '?token=secret');
         expect(server.app.connectionCount).toBe(1);
+    });
+
+    /**
+     * Sends a raw upgrade request, since WebSocket clients don't let you set the Origin header.
+     * Resolves with 101 when the upgrade is accepted, or the status it was rejected with.
+     */
+    function upgradeStatus(url: string, origin?: string): Promise<number> {
+        const { hostname, port, pathname } = new URL(url);
+        return new Promise((resolve, reject) => {
+            const req = request({
+                hostname,
+                port,
+                path: pathname,
+                headers: {
+                    connection: 'Upgrade',
+                    upgrade: 'websocket',
+                    'sec-websocket-version': '13',
+                    'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+                    ...(origin ? { origin } : {}),
+                },
+            });
+            req.on('upgrade', (res, socket) => {
+                socket.destroy();
+                resolve(res.statusCode ?? 0);
+            });
+            req.on('response', (res) => {
+                res.resume();
+                resolve(res.statusCode ?? 0);
+            });
+            req.on('error', reject);
+            req.end();
+        });
+    }
+
+    test('every origin may connect by default', async () => {
+        const server = await setup();
+        expect(await upgradeStatus(server.url, 'https://evil.test')).toBe(101);
+    });
+
+    test('allowedOrigins rejects upgrades from other origins', async () => {
+        const server = await setup({
+            allowedOrigins: ['https://app.example.com'],
+        });
+        expect(await upgradeStatus(server.url, 'https://app.example.com')).toBe(
+            101,
+        );
+        expect(await upgradeStatus(server.url, 'https://evil.test')).toBe(403);
+        // requests without an Origin don't come from browsers
+        expect(await upgradeStatus(server.url)).toBe(101);
     });
 
     test('upgrades are only accepted at the adapter path', async () => {

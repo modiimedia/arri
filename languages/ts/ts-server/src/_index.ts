@@ -12,6 +12,7 @@ export {
     type ArriAppState,
     type StopOptions,
 } from './core';
+export { type AllowedOrigins, type CorsOptions, isOriginAllowed } from './cors';
 export { ArriError, defineError } from './errors';
 export {
     defineMiddleware,

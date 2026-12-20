@@ -10,6 +10,7 @@ This document defines how [Arri RPC](/specifications/arri_rpc.md) messages are c
 - [Connections](#connections)
 - [Endpoint](#endpoint)
 - [Handshake](#handshake)
+- [Origin Checks](#origin-checks)
 - [Message Framing](#message-framing)
 - [Request IDs](#request-ids)
 - [Invalid Messages](#invalid-messages)
@@ -45,6 +46,17 @@ The binding's subprotocol is `arrirpc.<protocol version>`, which is currently `a
 - If the client offers no subprotocols, the server accepts the upgrade without selecting one. This allows clients that cannot set subprotocols.
 
 Headers on the upgrade request are not Arri headers. They are available to the server when the connection is established (for example, for authentication) but are not attached to any call.
+
+## Origin Checks
+
+Browsers don't apply CORS to WebSockets. Any page can open a socket to any server, and the browser sends the user's cookies with the upgrade request. If calls are authenticated by cookies, another site could make calls as the user (cross-site WebSocket hijacking).
+
+Servers may restrict which origins can connect:
+
+- An upgrade request whose `Origin` header names an origin the server doesn't allow is rejected with `403`.
+- Requests without an `Origin` header don't come from browsers, and are accepted.
+
+Servers accept every origin by default.
 
 ## Message Framing
 

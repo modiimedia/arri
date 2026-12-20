@@ -1,5 +1,6 @@
 import { ArriClientError } from '@arrirpc/client';
 import { randomUUID } from 'crypto';
+import { request as httpRequest } from 'http';
 import { afterAll, assertType, describe, expect, test } from 'vitest';
 
 import {
@@ -1336,6 +1337,104 @@ test('[http] sending an invalid body returns INVALID_INPUT', async () => {
     const body = await res.json();
     expect(body.code).toBe('INVALID_INPUT');
     expect(typeof body.message).toBe('string');
+});
+
+describe('browser origins', () => {
+    // the only origin the test server allows
+    const allowedOrigin = 'https://allowed.arri.test';
+    const otherOrigin = 'https://other.arri.test';
+
+    function preflight(origin: string) {
+        return fetch(`${baseUrl}/rpcs/tests/send-object`, {
+            method: 'OPTIONS',
+            headers: {
+                origin,
+                'access-control-request-method': 'POST',
+                'access-control-request-headers': 'content-type, x-test-header',
+            },
+        });
+    }
+
+    test('[http] preflight requests from allowed origins are answered', async () => {
+        const res = await preflight(allowedOrigin);
+        expect(res.status).toBe(204);
+        expect(res.headers.get('access-control-allow-origin')).toBe(
+            allowedOrigin,
+        );
+        expect(res.headers.get('access-control-allow-methods')).toBe('POST');
+        expect(res.headers.get('access-control-allow-headers')).toContain(
+            'x-test-header',
+        );
+    });
+
+    test('[http] other origins get no CORS headers', async () => {
+        const res = await preflight(otherOrigin);
+        expect(res.headers.get('access-control-allow-origin')).toBe(null);
+        const call = await fetch(`${baseUrl}/rpcs/tests/send-object`, {
+            method: 'POST',
+            headers: { ...headers, origin: otherOrigin },
+            body: '{}',
+        });
+        expect(call.headers.get('access-control-allow-origin')).toBe(null);
+    });
+
+    test('[http] responses to allowed origins carry CORS headers, errors included', async () => {
+        const res = await fetch(`${baseUrl}/rpcs/tests/send-object`, {
+            method: 'POST',
+            headers: { origin: allowedOrigin },
+            body: '{}',
+        });
+        // no x-test-header, so the middleware rejects it
+        expect(res.status).toBe(401);
+        expect(res.headers.get('access-control-allow-origin')).toBe(
+            allowedOrigin,
+        );
+        expect(res.headers.get('access-control-expose-headers')).toContain(
+            'heartbeat-interval',
+        );
+        expect(res.headers.get('access-control-expose-headers')).toContain(
+            'x-request-id',
+        );
+    });
+
+    /**
+     * Sends a raw upgrade request, since WebSocket clients don't let you set the Origin header.
+     * Resolves with 101 when the upgrade is accepted, or the status it was rejected with.
+     */
+    function upgradeStatus(origin?: string): Promise<number> {
+        return new Promise((resolve, reject) => {
+            const req = httpRequest({
+                hostname: '127.0.0.1',
+                port: 2020,
+                path: '/rpcs/arri/ws',
+                headers: {
+                    connection: 'Upgrade',
+                    upgrade: 'websocket',
+                    'sec-websocket-version': '13',
+                    'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+                    'x-test-header': 'test',
+                    ...(origin ? { origin } : {}),
+                },
+            });
+            req.on('upgrade', (res, socket) => {
+                socket.destroy();
+                resolve(res.statusCode ?? 0);
+            });
+            req.on('response', (res) => {
+                res.resume();
+                resolve(res.statusCode ?? 0);
+            });
+            req.on('error', reject);
+            req.end();
+        });
+    }
+
+    test('[ws] only allowed origins can open a socket', async () => {
+        expect(await upgradeStatus(allowedOrigin)).toBe(101);
+        expect(await upgradeStatus(otherOrigin)).toBe(403);
+        // requests without an Origin don't come from browsers
+        expect(await upgradeStatus()).toBe(101);
+    });
 });
 
 test('arri.describe returns the app definition', async () => {

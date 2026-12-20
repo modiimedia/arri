@@ -72,7 +72,7 @@ export interface HttpTransportDefinition {
     [key: string]: unknown;
     /**
      * Prepended to the binding's own endpoints (`{prefix}/arri/connect`, ...). Procedure paths
-     * already include it (see {@link RpcDefinition.httpPath}). Defaults to `""`.
+     * already include it (see {@link RpcDefinition.httpPath}). Omitted when the server has no prefix.
      */
     prefix?: string;
     /**
