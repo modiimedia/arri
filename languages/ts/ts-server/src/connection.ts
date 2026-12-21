@@ -74,6 +74,15 @@ interface ActiveCall {
 /**
  * Core's side of a connection. Owns every call on it, keyed by request id.
  */
+function unsupportedContentType(
+    contentType: string | undefined,
+    codecs: CodecRegistry,
+): ArriError {
+    return new ArriError('UNSUPPORTED_CONTENT_TYPE', {
+        message: `"${contentType}" is not a supported content type. Supported content types: ${codecs.contentTypes.join(', ')}`,
+    });
+}
+
 export class ArriConnection implements Connection {
     private readonly calls = new Map<string, ActiveCall>();
     private _isClosed = false;
@@ -261,9 +270,7 @@ export class ArriConnection implements Connection {
         );
         if (!requestCodec) {
             return reject(
-                new ArriError('UNSUPPORTED_CONTENT_TYPE', {
-                    message: `"${msg.contentType}" is not a supported content type`,
-                }),
+                unsupportedContentType(msg.contentType, this.context.codecs),
             );
         }
         const outputCodec = this.context.codecs.negotiate(
@@ -335,9 +342,7 @@ export class ArriConnection implements Connection {
         if (!codec) {
             return this.fail(
                 call,
-                new ArriError('UNSUPPORTED_CONTENT_TYPE', {
-                    message: `"${msg.contentType}" is not a supported content type`,
-                }),
+                unsupportedContentType(msg.contentType, this.context.codecs),
             );
         }
         call.inputCodec = codec;

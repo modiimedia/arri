@@ -728,8 +728,11 @@ describe('unary calls', () => {
             headers: { 'content-type': 'application/x-www-form-urlencoded' },
         });
         expect(res.status).toBe(415);
+        // e.g. what `curl -d` sends by default. The message says what to send instead
         expect(await res.json()).toMatchObject({
             code: 'UNSUPPORTED_CONTENT_TYPE',
+            message:
+                '"application/x-www-form-urlencoded" is not a supported content type. Supported content types: application/json',
         });
     });
 

@@ -48,6 +48,13 @@ export class CodecRegistry {
         for (const codec of codecs) this.register(codec);
     }
 
+    /**
+     * The content types of every registered codec
+     */
+    get contentTypes(): string[] {
+        return [...this.codecs.values()].map((codec) => codec.contentType);
+    }
+
     register(codec: Codec) {
         this.codecs.set(normalizeMediaType(codec.contentType), codec);
     }

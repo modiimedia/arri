@@ -87,7 +87,8 @@ Content-Type: application/json
 ```
 
 - The request body is the `INVOCATION` body.
-- A request `Content-Type` of `text/plain` (with any parameters) is treated as `application/json`. `fetch()` sends `text/plain` for string bodies unless told otherwise, and browsers use it to avoid CORS preflight requests. `curl -d` sends `application/x-www-form-urlencoded`, so curl users should use `curl --json` or set the header.
+- A request `Content-Type` of `text/plain` (with any parameters) is treated as `application/json`. `fetch()` sends `text/plain` for string bodies unless told otherwise, and browsers use it to avoid CORS preflight requests. A request without a `Content-Type` is also treated as `application/json`.
+- Any other content type the server has no codec for fails with `UNSUPPORTED_CONTENT_TYPE` (`415`), and the error message should list the content types the server supports. `curl -d` sends `application/x-www-form-urlencoded`, which is not read as JSON, so curl users should use `curl --json` or set the header.
 - An `OK` message becomes a `200` response. Its body becomes the response body and its custom headers become response headers.
 - An `ERROR` message becomes an [error response](#errors).
 
