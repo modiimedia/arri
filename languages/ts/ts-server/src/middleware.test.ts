@@ -111,16 +111,45 @@ describe('middleware', () => {
         expect(log).toEqual([]);
     });
 
-    test('next() rejects with errors from decoding, the handler, and encoding', async () => {
+    test('code after next() runs when the call fails', async () => {
+        const { app, client } = setup();
+        const log: string[] = [];
+        app.use(async (_, next) => {
+            log.push('before');
+            const result = await next();
+            log.push(result.ok ? 'after: ok' : `after: ${result.error.code}`);
+        });
+        app.rpc(
+            'fails',
+            defineRpc({
+                input: undefined,
+                output: undefined,
+                handler() {
+                    throw defineError('NOT_FOUND');
+                },
+            }),
+        );
+        app.rpc('echo', echoRpc());
+        await client.invoke('1', 'fails');
+        await client.invoke('2', 'echo', { n: 1 });
+        expect(decode(await client.waitForEnd('1'))).toMatchObject({
+            code: 'NOT_FOUND',
+        });
+        expect((await client.waitForEnd('2')).type).toBe('OK');
+        expect(log).toEqual([
+            'before',
+            'after: NOT_FOUND',
+            'before',
+            'after: ok',
+        ]);
+    });
+
+    test('next() reports errors from decoding, the handler, and encoding', async () => {
         const { app, client } = setup();
         const seen: string[] = [];
         app.use(async (_, next) => {
-            try {
-                await next();
-            } catch (err: any) {
-                seen.push(err.code);
-                throw err;
-            }
+            const result = await next();
+            if (!result.ok) seen.push(result.error.code);
         });
         app.rpc('echo', echoRpc());
         app.rpc(
@@ -152,12 +181,64 @@ describe('middleware', () => {
         ]);
     });
 
+    test('errors that are not ArriErrors are reported as UNKNOWN, with the original as data', async () => {
+        const { app, client } = setup();
+        let reported: unknown;
+        const original = new Error('database password is hunter2');
+        app.use(async (_, next) => {
+            const result = await next();
+            if (!result.ok) reported = result.error;
+        });
+        app.rpc(
+            'fails',
+            defineRpc({
+                input: undefined,
+                output: undefined,
+                handler() {
+                    throw original;
+                },
+            }),
+        );
+        await client.invoke('1', 'fails');
+        await client.waitForEnd('1');
+        expect(reported).toMatchObject({ code: 'UNKNOWN', data: original });
+    });
+
+    test('outer middleware sees errors thrown by inner middleware', async () => {
+        const { app, client } = setup();
+        let seen: string | undefined;
+        app.use(async (_, next) => {
+            const result = await next();
+            if (!result.ok) seen = result.error.code;
+        });
+        app.use(() => {
+            throw defineError('UNAUTHENTICATED');
+        });
+        app.rpc('echo', echoRpc());
+        await client.invoke('1', 'echo', { n: 1 });
+        await client.waitForEnd('1');
+        expect(seen).toBe('UNAUTHENTICATED');
+    });
+
+    test('throwing after next() fails a call that succeeded', async () => {
+        const { app, client } = setup();
+        app.use(async (_, next) => {
+            await next();
+            throw defineError('INTERNAL', { message: 'audit log is down' });
+        });
+        app.rpc('echo', echoRpc());
+        await client.invoke('1', 'echo', { n: 1 });
+        expect(decode(await client.waitForEnd('1'))).toMatchObject({
+            code: 'INTERNAL',
+            message: 'audit log is down',
+        });
+    });
+
     test('a middleware can replace the error', async () => {
         const { app, client } = setup();
         app.use(async (_, next) => {
-            try {
-                await next();
-            } catch {
+            const result = await next();
+            if (!result.ok) {
                 throw defineError('INTERNAL', { message: 'something broke' });
             }
         });
@@ -178,10 +259,10 @@ describe('middleware', () => {
         });
     });
 
-    test('swallowing the error from next() does not turn a failure into a success', async () => {
+    test('ignoring a failed result does not turn it into a success', async () => {
         const { app, client } = setup();
         app.use(async (_, next) => {
-            await next().catch(() => {});
+            await next();
         });
         app.rpc('echo', echoRpc());
         await client.invoke('1', 'echo', { n: 'one' });
@@ -202,21 +283,19 @@ describe('middleware', () => {
         expect(log).toEqual([]);
     });
 
-    test('calling next() twice rejects the second call', async () => {
+    test('calling next() twice returns the same result without running the call again', async () => {
         const { app, client } = setup();
         const log: string[] = [];
-        let secondError: unknown;
+        const results: unknown[] = [];
         app.use(async (_, next) => {
-            await next();
-            await next().catch((err) => {
-                secondError = err;
-            });
+            results.push(await next());
+            results.push(await next());
         });
         app.rpc('echo', echoRpc(log));
         await client.invoke('1', 'echo', { n: 1 });
         expect((await client.waitForEnd('1')).type).toBe('OK');
         expect(log).toEqual(['handler']);
-        expect(secondError).toBeInstanceOf(Error);
+        expect(results).toEqual([{ ok: true }, { ok: true }]);
     });
 
     test('a middleware that does not await next() still waits for the handler', async () => {
@@ -308,15 +387,12 @@ describe('middleware', () => {
             expect(messages[messages.length - 1]?.type).toBe('STREAM_END');
         });
 
-        test('a cancelled stream rejects next()', async () => {
+        test('next() reports a cancelled stream as CANCELLED', async () => {
             const { app, client } = setup();
             let error: any;
             app.use(async (_, next) => {
-                try {
-                    await next();
-                } catch (err) {
-                    error = err;
-                }
+                const result = await next();
+                if (!result.ok) error = result.error;
             });
             app.rpc(
                 'forever',

@@ -21,6 +21,7 @@ export {
 } from './cors';
 export { ArriError, defineError } from './errors';
 export {
+    type CallResult,
     defineMiddleware,
     type Middleware,
     type MiddlewareChain,

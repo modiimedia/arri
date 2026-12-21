@@ -427,7 +427,7 @@ export class ArriConnection implements Connection {
         );
         if (call.isTerminated) return;
         if (!result.ok) {
-            const err = ArriError.fromUnknown(result.error);
+            const err = result.error;
             // a middleware can fail while the handler is still running (it didn't await next())
             return this.terminate(
                 call,
