@@ -186,6 +186,23 @@ export function defaultRpcPath(rpcName: string): string {
  * const response = await httpAdapter.handleRequest(request);
  * if (response) return response;
  * ```
+ *
+ * Wrapping {@link fetch} is also the way to do anything that needs the raw request, such as checking
+ * a webhook's signature over the exact bytes it sent:
+ *
+ * ```ts
+ * async function fetchWithSignatures(request: Request) {
+ *     if (new URL(request.url).pathname.startsWith('/webhooks/')) {
+ *         const body = new Uint8Array(await request.arrayBuffer());
+ *         if (!(await verifyHmac(request.headers.get('x-signature'), body))) {
+ *             return new Response('invalid signature', { status: 401 });
+ *         }
+ *         // the body has been read, so hand the adapter a copy with the same bytes
+ *         request = new Request(request, { body });
+ *     }
+ *     return httpAdapter.fetch(request);
+ * }
+ * ```
  */
 export class HttpAdapter implements TransportAdapter {
     readonly name: string;
