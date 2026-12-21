@@ -1,6 +1,6 @@
 import { ClientMessage, ServerMessage } from '@arrirpc/core';
 
-import { ConnectionCloseListener } from './context';
+import { ConnectionCloseListener, ConnectionData } from './context';
 import { Rpc } from './rpc';
 import { MaybePromise } from './utils';
 
@@ -22,7 +22,7 @@ import { MaybePromise } from './utils';
  */
 export interface TransportAdapter {
     /**
-     * A label for this transport. Exposed to handlers as `call.transport`, and the key of this
+     * A label for this transport. Exposed to handlers as `call.connection.transport`, and the key of this
      * transport's entry in the app definition's `transports`. It is not an identity, so two instances
      * of the same adapter may share a name.
      */
@@ -109,6 +109,11 @@ export interface Connection {
     readonly id: string;
     readonly transport: string;
     readonly isClosed: boolean;
+    /**
+     * Shared by every call on this connection, as `call.connection.data`. Set it when the connection
+     * opens, before any call on it is dispatched. See {@link ConnectionData}.
+     */
+    readonly data: ConnectionData;
 
     /**
      * Hand a message from the client to core. Resolves once the message has been dispatched, not

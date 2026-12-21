@@ -16,6 +16,13 @@ import { textDecoder, textEncoder } from './utils';
 
 const Num = a.object({ n: a.int32() });
 
+// how adapters pass data to every call on a connection
+declare module './context' {
+    interface ConnectionData {
+        httpTestAuth?: string;
+    }
+}
+
 function sleep(ms: number) {
     return new Promise((res) => setTimeout(res, ms));
 }
@@ -89,7 +96,7 @@ function setup(options?: HttpAdapterOptions) {
                 state.calls.push(call);
                 return {
                     reqId: call.reqId,
-                    connectionId: call.connectionId,
+                    connectionId: call.connection.id,
                     clientVersion: call.clientVersion ?? null,
                     responseContentType: call.responseContentType,
                     authorization: call.headers.get('authorization'),
@@ -992,6 +999,38 @@ describe('onConnectionOpen', () => {
         ]);
     });
 
+    test('its data reaches the call, and split calls get the data from their connect request', async () => {
+        const { app, post, connect, sendMessage } = setup({
+            onConnectionOpen({ connection, request }) {
+                connection.data.httpTestAuth =
+                    request.headers.get('authorization') ?? undefined;
+            },
+        });
+        const seen: (string | undefined)[] = [];
+        app.use((call, next) => {
+            seen.push(call.connection.data.httpTestAuth);
+            return next();
+        });
+        await post('/users/get-user', {
+            body: { id: '1' },
+            headers: { authorization: 'Bearer abc' },
+        });
+        // the connect request carries no authorization header here, so neither does the call's data
+        const id = await connect();
+        const output = post('/sum', {
+            headers: {
+                'arri-connection-id': id,
+                'req-id': '1',
+                authorization: 'Bearer ignored',
+            },
+        });
+        for (const [seq, msg] of [streamStart('1'), streamEnd('1')].entries()) {
+            await sendMessage(id, msg, seq);
+        }
+        expect((await output).status).toBe(200);
+        expect(seen).toEqual(['Bearer abc', undefined]);
+    });
+
     test('an ArriError rejects the request with that error', async () => {
         const { post, state, app } = setup({
             onConnectionOpen() {
@@ -1073,7 +1112,7 @@ describe('split calls', () => {
         const res = await output;
         expect(res.status).toBe(200);
         expect(await res.json()).toEqual({ n: 6 });
-        expect(state.calls[0]!.connectionId).toBe(id);
+        expect(state.calls[0]!.connection.id).toBe(id);
     });
 
     test('input can arrive out of order and before the call starts', async () => {

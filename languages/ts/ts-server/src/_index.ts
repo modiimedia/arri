@@ -1,7 +1,9 @@
 export { type Codec, CodecRegistry, jsonCodec } from './codecs';
 export type {
+    CallConnection,
     ConnectionCloseEvent,
     ConnectionCloseListener,
+    ConnectionData,
     RpcCall,
     RpcMeta,
     RpcStreamingCall,

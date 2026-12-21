@@ -59,9 +59,11 @@ export interface WebSocketAdapterOptions {
      */
     onUpgradeRequest?: (request: Request) => MaybePromise<Response | void>;
     /**
-     * Runs once the connection is open, with the request that started it. Messages that arrive
-     * before this resolves are held until it does, so data stored here (e.g. the authenticated user
-     * keyed by `connection.id`) is available to every call. If it throws, the socket is closed.
+     * Runs once the connection is open, with the upgrade request that started it. Messages that
+     * arrive before this resolves are held until it does, so anything set on `connection.data` here
+     * is available to every call on the socket, as `call.connection.data`. Browsers only send cookies
+     * and auth headers with the upgrade request, so this is where to keep them for middleware. If it
+     * throws, the socket is closed.
      */
     onConnectionOpen?: (
         event: WebSocketConnectionOpenEvent,

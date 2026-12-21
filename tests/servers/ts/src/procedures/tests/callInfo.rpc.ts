@@ -13,8 +13,8 @@ export default defineRpc({
     }),
     handler(_, call) {
         return {
-            transport: call.transport,
-            connectionId: call.connectionId,
+            transport: call.connection.transport,
+            connectionId: call.connection.id,
             clientVersion: call.clientVersion ?? null,
             headers: Object.fromEntries(call.headers),
         };

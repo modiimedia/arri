@@ -16,8 +16,10 @@ import { errorMessageFromErrors, ValueError } from '@arrirpc/schema';
 
 import { Codec, CodecRegistry } from './codecs';
 import {
+    CallConnection,
     ConnectionCloseEvent,
     ConnectionCloseListener,
+    ConnectionData,
     RpcStreamingCall,
 } from './context';
 import { ArriError } from './errors';
@@ -78,13 +80,24 @@ export class ArriConnection implements Connection {
     private isGoingAway = false;
     private readonly closeListeners = new Set<ConnectionCloseListener>();
     private closeEvent: ConnectionCloseEvent | undefined;
+    readonly data: ConnectionData = {};
+    /** What calls on this connection see as `call.connection` */
+    private readonly callConnection: CallConnection;
 
     constructor(
         readonly id: string,
         readonly transport: string,
         private readonly sink: ConnectionSink,
         private readonly context: ConnectionContext,
-    ) {}
+    ) {
+        this.callConnection = Object.freeze({
+            id,
+            transport,
+            data: this.data,
+            onClose: (listener: ConnectionCloseListener) =>
+                this.onClose(listener),
+        });
+    }
 
     get isClosed() {
         return this._isClosed;
@@ -279,11 +292,9 @@ export class ArriConnection implements Connection {
             procedure,
             ctx: {
                 sendStreamStart: () => this.sendStreamStart(call),
-                onConnectionClose: (listener) => this.onClose(listener),
                 rpcName: msg.rpcName,
                 reqId: msg.reqId,
-                transport: this.transport,
-                connectionId: this.id,
+                connection: this.callConnection,
                 clientVersion: msg.clientVersion,
                 contentType: requestCodec.contentType,
                 responseContentType: outputCodec.contentType,

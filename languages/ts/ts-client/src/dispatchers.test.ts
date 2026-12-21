@@ -113,7 +113,7 @@ async function serve(
             }),
             handler: (_, call) => ({
                 authorization: call.headers.get('authorization'),
-                transport: call.transport,
+                transport: call.connection.transport,
             }),
         }),
     );

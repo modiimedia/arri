@@ -16,15 +16,18 @@ function callFactory(): RpcStreamingCall {
     return {
         rpcName: '',
         reqId: '',
-        transport: '',
-        connectionId: '',
+        connection: {
+            id: '',
+            transport: '',
+            data: {},
+            onClose: () => () => {},
+        },
         headers: new ArriHeaders(),
         lastMsgId: undefined,
         signal: new AbortController().signal,
         meta: {},
         contentType: '',
         responseContentType: '',
-        onConnectionClose: () => () => {},
         sendStreamStart: () => Promise.resolve(),
     };
 }

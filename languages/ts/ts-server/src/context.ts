@@ -4,10 +4,9 @@ export interface RpcCall {
     rpcName: string;
     reqId: string;
     /**
-     * The name of the transport the call came in on
+     * The connection the call came in on
      */
-    transport: string;
-    connectionId: string;
+    connection: CallConnection;
     clientVersion?: string;
     /**
      * The content type of the input
@@ -29,13 +28,61 @@ export interface RpcCall {
      */
     signal: AbortSignal;
     meta: RpcMeta;
-    /**
-     * Run `listener` when the connection this call came in on closes. Use it to clean up anything
-     * stored per connection (e.g. keyed by `connectionId`). If the connection is already closed the
-     * listener runs on the next microtask. Returns a function that removes the listener.
-     */
-    onConnectionClose(listener: ConnectionCloseListener): () => void;
 }
+
+/**
+ * The connection a call came in on, as handlers and middleware see it
+ */
+export interface CallConnection {
+    /**
+     * A random, unguessable id, unique to the connection
+     */
+    readonly id: string;
+    /**
+     * The name of the transport the connection is on, e.g. `http` or `ws`
+     */
+    readonly transport: string;
+    /**
+     * Set by the transport when the connection opens (see each adapter's `onConnectionOpen`), and
+     * shared by every call on the connection. See {@link ConnectionData}.
+     */
+    readonly data: ConnectionData;
+    /**
+     * Run `listener` when the connection closes. Use it to clean up anything stored per connection.
+     * If the connection is already closed the listener runs on the next microtask. Returns a function
+     * that removes the listener.
+     */
+    onClose(listener: ConnectionCloseListener): () => void;
+}
+
+/**
+ * Data a transport attaches to a connection, shared by every call on it. Use it to pass what
+ * middleware needs from the transport, so the middleware works the same on every transport:
+ *
+ * ```ts
+ * declare module '@arrirpc/server' {
+ *     interface ConnectionData {
+ *         cookie?: string;
+ *     }
+ * }
+ *
+ * // over WebSockets, the cookie is only sent with the upgrade request, so keep it for the socket
+ * new WebSocketAdapter({
+ *     onConnectionOpen({ connection, request }) {
+ *         connection.data.cookie = request.headers.get('cookie') ?? undefined;
+ *     },
+ * });
+ *
+ * app.use(async (call, next) => {
+ *     call.user = await getSessionUser(call.connection.data.cookie);
+ *     return next();
+ * });
+ * ```
+ *
+ * Empty by default. Declare its fields with module augmentation.
+ */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface ConnectionData {}
 
 /**
  * The call passed to output stream and bidirectional stream handlers.

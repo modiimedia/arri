@@ -38,6 +38,13 @@ function decode(msg: ServerMessage | undefined): any {
     return JSON.parse(textDecoder.decode(msg.body));
 }
 
+// how adapters pass data to every call on a connection
+declare module './context' {
+    interface ConnectionData {
+        wsTestUser?: string;
+    }
+}
+
 function sleep(ms: number) {
     return new Promise((res) => setTimeout(res, ms));
 }
@@ -378,7 +385,7 @@ describe('connections', () => {
             defineRpc({
                 input: undefined,
                 output: a.object({ connectionId: a.string() }),
-                handler: (_, call) => ({ connectionId: call.connectionId }),
+                handler: (_, call) => ({ connectionId: call.connection.id }),
             }),
         );
         const alice = await server.connect();
@@ -587,15 +594,13 @@ describe('handshake', () => {
         expect(server.app.connectionCount).toBe(1);
     });
 
-    test('onConnectionOpen runs before any call on the connection', async () => {
-        // per-connection auth, stored and cleaned up by the app developer
-        const users = new Map<string, string>();
+    test('onConnectionOpen runs before any call, and its data reaches every call on the socket', async () => {
         const server = await setup({
             async onConnectionOpen({ connection, request }) {
                 await sleep(10);
-                const user = new URL(request.url).searchParams.get('user');
-                users.set(connection.id, user ?? 'anonymous');
-                connection.onClose(() => users.delete(connection.id));
+                // e.g. a cookie, which browsers only send with the upgrade request
+                connection.data.wsTestUser =
+                    new URL(request.url).searchParams.get('user') ?? undefined;
             },
         });
         server.app.rpc(
@@ -604,18 +609,24 @@ describe('handshake', () => {
                 input: undefined,
                 output: a.object({ user: a.string() }),
                 handler: (_, call) => ({
-                    user: users.get(call.connectionId) ?? 'unknown',
+                    user: call.connection.data.wsTestUser ?? 'unknown',
                 }),
             }),
         );
-        const client = await server.connect(undefined, '?user=alice');
+        const alice = await server.connect(undefined, '?user=alice');
+        const bob = await server.connect(undefined, '?user=bob');
         // sent while onConnectionOpen is still running
-        client.invoke('1', 'whoami');
-        expect(decode(await client.waitForEnd('1'))).toStrictEqual({
-            user: 'alice',
+        alice.invoke('1', 'whoami');
+        alice.invoke('2', 'whoami');
+        bob.invoke('1', 'whoami');
+        for (const reqId of ['1', '2']) {
+            expect(decode(await alice.waitForEnd(reqId))).toStrictEqual({
+                user: 'alice',
+            });
+        }
+        expect(decode(await bob.waitForEnd('1'))).toStrictEqual({
+            user: 'bob',
         });
-        client.socket.close();
-        await vi.waitFor(() => expect(users.size).toBe(0));
     });
 
     test('a failing onConnectionOpen closes the socket', async () => {

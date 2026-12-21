@@ -89,6 +89,8 @@ export interface HttpAdapterOptions {
     /**
      * Runs whenever a connection opens, with the request that opened it: once per request for
      * ordinary calls, and once per logical connection for split calls (on the connect request).
+     * Anything set on `connection.data` here is available to the connection's calls, as
+     * `call.connection.data` (e.g. a cookie that middleware authenticates).
      *
      * Throw an `ArriError` to reject the request with that error (e.g. `UNAUTHENTICATED`). Any other
      * error rejects it with `INTERNAL`.

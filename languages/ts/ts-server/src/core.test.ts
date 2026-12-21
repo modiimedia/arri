@@ -19,6 +19,13 @@ import { HttpAdapter } from './transport_http';
 import { WebSocketAdapter } from './transport_ws';
 import { textDecoder } from './utils';
 
+// how adapters pass data to every call on a connection
+declare module './context' {
+    interface ConnectionData {
+        coreTestUser?: string;
+    }
+}
+
 function decode(msg: ServerMessage | undefined): any {
     if (!msg || !('body' in msg) || !msg.body) return undefined;
     return JSON.parse(textDecoder.decode(msg.body));
@@ -216,8 +223,8 @@ describe.each(['compiled', 'interpreted'] as const)(
                 const call = calls[0]!;
                 expect(call.rpcName).toBe('context');
                 expect(call.reqId).toBe('1');
-                expect(call.transport).toBe('my-transport');
-                expect(call.connectionId).toBe(client.connection.id);
+                expect(call.connection.transport).toBe('my-transport');
+                expect(call.connection.id).toBe(client.connection.id);
                 expect(call.clientVersion).toBe('1.2.3');
                 expect(call.headers.get('authorization')).toBe('Bearer abc');
                 expect(call.contentType).toBe('application/json');
@@ -1418,7 +1425,55 @@ describe('connection close hooks', () => {
         expect(late).toHaveBeenCalledOnce();
     });
 
-    test('call.onConnectionClose cleans up per-connection data', async () => {
+    test('connection.data is shared by every call on the connection', async () => {
+        const { app, transport } = setup();
+        app.rpc(
+            'whoami',
+            defineRpc({
+                input: undefined,
+                output: a.object({ user: a.string() }),
+                handler: (_, call) => ({
+                    user: call.connection.data.coreTestUser ?? 'anonymous',
+                }),
+            }),
+        );
+        const alice = transport.connect();
+        const bob = transport.connect();
+        // what an adapter does when the connection opens
+        alice.connection.data.coreTestUser = 'alice';
+        for (const reqId of ['1', '2']) await alice.invoke(reqId, 'whoami');
+        await bob.invoke('1', 'whoami');
+        expect(decode(await alice.waitForEnd('1'))).toEqual({ user: 'alice' });
+        expect(decode(await alice.waitForEnd('2'))).toEqual({ user: 'alice' });
+        expect(decode(await bob.waitForEnd('1'))).toEqual({
+            user: 'anonymous',
+        });
+    });
+
+    test('call.connection describes the connection', async () => {
+        const { app, transport } = setup();
+        let seen: any;
+        app.rpc(
+            'noop',
+            defineRpc({
+                input: undefined,
+                output: undefined,
+                handler(_, call) {
+                    seen = call.connection;
+                },
+            }),
+        );
+        const client = transport.connect();
+        await client.invoke('1', 'noop');
+        await client.waitForEnd('1');
+        expect(seen.id).toBe(client.connection.id);
+        expect(seen.data).toBe(client.connection.data);
+        // a view: adapters' methods like receive() aren't reachable from handlers
+        expect(seen.receive).toBe(undefined);
+        expect(Object.isFrozen(seen)).toBe(true);
+    });
+
+    test('call.connection.onClose cleans up per-connection data', async () => {
         const { app, transport } = setup();
         // what an app developer might do to remember auth per connection
         const sessions = new Map<string, string>();
@@ -1428,12 +1483,12 @@ describe('connection close hooks', () => {
                 input: a.object({ user: a.string() }),
                 output: undefined,
                 handler({ user }, call) {
-                    if (!sessions.has(call.connectionId)) {
-                        call.onConnectionClose(({ connectionId }) => {
+                    if (!sessions.has(call.connection.id)) {
+                        call.connection.onClose(({ connectionId }) => {
                             sessions.delete(connectionId);
                         });
                     }
-                    sessions.set(call.connectionId, user);
+                    sessions.set(call.connection.id, user);
                 },
             }),
         );
