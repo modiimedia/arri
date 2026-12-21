@@ -15,6 +15,7 @@ import {
     int32Min,
     int64Max,
     int64Min,
+    integerStringPattern,
     uint8Max,
     uint8Min,
     uint16Max,
@@ -851,10 +852,11 @@ function bigIntDecoder(
     isNullable: boolean,
     context: ValidationContext,
 ): any {
-    if (typeof input === 'string' || typeof input === 'number') {
-        if (isNullable && input === 'null') {
-            return null;
-        }
+    if (isNullable && input === 'null') return null;
+    if (
+        (typeof input === 'string' && integerStringPattern.test(input)) ||
+        typeof input === 'number'
+    ) {
         try {
             const val = BigInt(input);
             if (isUnsigned) {

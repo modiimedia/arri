@@ -26,12 +26,17 @@ import {
     int16Min,
     int32Max,
     int32Min,
+    int64Max,
+    int64Min,
+    integerStringPattern,
     uint8Max,
     uint8Min,
     uint16Max,
     uint16Min,
     uint32Max,
     uint32Min,
+    uint64Max,
+    uint64Min,
 } from '../lib/numberConstants';
 import {
     propertyAccessor,
@@ -362,61 +367,28 @@ export function bigIntTemplate(
     input: TemplateInput<SchemaFormType>,
     isUnsigned: boolean,
 ): string {
-    const templateParts: string[] = [];
-    templateParts.push(
-        `if (typeof ${input.val} === 'string' || typeof ${input.val} === 'number') {`,
-    );
-    if (
-        (input.instancePath.length === 0 || input.shouldCoerce) &&
-        input.schema.isNullable
-    ) {
-        templateParts.push(`if (${input.val} === 'null') {
-            ${input.targetVal} = null;
-        } else {`);
-    }
-    templateParts.push(`try { 
-        const val = BigInt(${input.val});`);
-    if (isUnsigned) {
-        templateParts.push(`if (val >= BigInt("0")) {
-            ${input.targetVal} = val;
+    const min = isUnsigned ? uint64Min : int64Min;
+    const max = isUnsigned ? uint64Max : int64Max;
+    const { val, targetVal, instancePath, schemaPath } = input;
+    const template = `if (typeof ${val} === 'bigint' || Number.isInteger(${val}) ||
+        (typeof ${val} === 'string' && ${integerStringPattern}.test(${val}))) {
+        const parsed = BigInt(${val});
+        if (parsed >= ${min}n && parsed <= ${max}n) {
+            ${targetVal} = parsed;
         } else {
-            $fallback("${input.instancePath}", "${input.schemaPath}", "Unsigned int must be greater than or equal to 0.");
-        }`);
-    } else {
-        templateParts.push(`${input.targetVal} = val;`);
-    }
-    templateParts.push(`} catch(err) {
-        $fallback("${input.instancePath}", "${input.schemaPath}", \`Unable to parse BigInt from \${${input.val}}\`);
-    }`);
-    if (
-        (input.instancePath.length === 0 || input.shouldCoerce) &&
-        input.schema.isNullable
-    ) {
-        templateParts.push('}');
-    }
-    templateParts.push('}');
-    if (isUnsigned) {
-        templateParts.push(`else if (typeof ${input.val} === 'bigint') {
-        if (${input.val} >= BigInt("0")) {
-            ${input.targetVal} = ${input.val};
-        } else {
-            $fallback("${input.instancePath}", "${input.schemaPath}", "Unsigned int must be greater than or equal to 0.");
+            $fallback("${instancePath}", "${schemaPath}", "Expected valid integer between ${min} and ${max}");
         }
-    }`);
     } else {
-        templateParts.push(`else if (typeof ${input.val} === 'bigint') {
-            ${input.targetVal} = ${input.val};
-        }`);
-    }
-    if (input.schema.isNullable) {
-        templateParts.push(`else if (${input.val} === null) {
-            ${input.targetVal} = null;
-        }`);
-    }
-    templateParts.push(`else {
-        $fallback("${input.instancePath}", "${input.schemaPath}", \`Expected BigInt or Integer string. Got \${${input.val}}\`);
-    }`);
-    return templateParts.join('\n');
+        $fallback("${instancePath}", "${schemaPath}", "Expected BigInt or integer string");
+    }`;
+    if (!input.schema.isNullable) return template;
+    const allowNullString = instancePath.length === 0 || input.shouldCoerce;
+    const nullCheck = allowNullString
+        ? `${val} === null || ${val} === 'null'`
+        : `${val} === null`;
+    return `if (${nullCheck}) {
+        ${targetVal} = null;
+    } else ${template}`;
 }
 
 export function timestampTemplate(input: TemplateInput<SchemaFormType>) {

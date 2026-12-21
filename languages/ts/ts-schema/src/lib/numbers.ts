@@ -19,6 +19,7 @@ import {
     int32Min,
     int64Max,
     int64Min,
+    integerStringPattern,
     uint8Max,
     uint8Min,
     uint16Max,
@@ -167,7 +168,10 @@ export function int64(
         input: unknown,
         context: ValidationContext,
     ): bigint | undefined {
-        if (typeof input === 'string' || typeof input === 'number') {
+        if (
+            (typeof input === 'string' && integerStringPattern.test(input)) ||
+            typeof input === 'number'
+        ) {
             try {
                 const val = BigInt(input);
                 if (isType(val)) {
@@ -239,7 +243,10 @@ export function uint64(
         input: unknown,
         context: ValidationContext,
     ): bigint | undefined {
-        if (typeof input === 'string' || typeof input === 'number') {
+        if (
+            (typeof input === 'string' && integerStringPattern.test(input)) ||
+            typeof input === 'number'
+        ) {
             try {
                 const val = BigInt(input);
                 if (isType(val)) {

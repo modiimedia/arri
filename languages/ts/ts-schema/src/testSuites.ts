@@ -1910,7 +1910,7 @@ export const parsingTestSuites: Record<
             BigInt(1000),
             BigInt(-1000),
         ],
-        badInputs: [null, true, []],
+        badInputs: [null, true, [], '', ' 12 ', '+1', '0x10', '1e2', '1.0'],
     },
     'nullable int64': {
         schema: a.nullable(a.int64()),
@@ -1929,7 +1929,29 @@ export const parsingTestSuites: Record<
             BigInt(0),
             BigInt(1000),
         ],
-        badInputs: ['-1', '-1.5', '1.5', null],
+        badInputs: ['-1', '-1.5', '1.5', null, '', ' 12 ', '+1', '0x10'],
+    },
+    '64-bit integer bounds': {
+        schema: a.object({ i: a.int64(), u: a.uint64() }),
+        goodInputs: [
+            '{"i":"-9223372036854775808","u":"18446744073709551615"}',
+            '{"i":"9223372036854775807","u":0}',
+        ],
+        expectedResults: [
+            { i: -9223372036854775808n, u: 18446744073709551615n },
+            { i: 9223372036854775807n, u: 0n },
+        ],
+        badInputs: [
+            '{"i":"-9223372036854775809","u":0}',
+            '{"i":"9223372036854775808","u":0}',
+            '{"i":0,"u":"18446744073709551616"}',
+            '{"i":"","u":0}',
+            '{"i":0,"u":"0x10"}',
+            { i: 9223372036854775808n, u: 0n },
+            { i: 0n, u: 18446744073709551616n },
+            { i: 0, u: -1 },
+            { i: 1.5, u: 0 },
+        ],
     },
     'object with large integers': {
         schema: a.object({
