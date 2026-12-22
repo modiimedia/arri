@@ -773,41 +773,51 @@ describe('RecursiveObject', () => {
     });
 });
 
-describe('HTTP options', () => {
-    const client = new ExampleClient({
-        baseUrl: 'https://thisdomaindoesnotexist.thisdomaindoesnotexist',
+describe('client', () => {
+    test('calls go to the procedure path and decode the output', async () => {
+        const requests: Request[] = [];
+        const client = new ExampleClient({
+            baseUrl: 'https://example.test',
+            fetch: async (input, init) => {
+                requests.push(new Request(input, init));
+                return new Response(
+                    JSON.stringify({
+                        id: '1',
+                        name: 'Dune',
+                        createdAt: '2001-01-01T00:00:00.000Z',
+                        updatedAt: '2001-01-01T00:00:00.000Z',
+                    }),
+                    { headers: { 'content-type': 'application/json' } },
+                );
+            },
+        });
+        const book = await client.books.getBook(
+            { bookId: '1' },
+            { headers: { authorization: 'Bearer 1' } },
+        );
+        expect(book.name).toBe('Dune');
+        expect(book.createdAt).toEqual(new Date('2001-01-01T00:00:00.000Z'));
+        const request = requests[0]!;
+        expect(request.url).toBe('https://example.test/rpcs/books/get-book');
+        expect(request.method).toBe('POST');
+        expect(request.headers.get('client-version')).toBe('20');
+        expect(request.headers.get('authorization')).toBe('Bearer 1');
+        expect(await request.json()).toEqual({ bookId: '1' });
     });
-    test('request hooks', async () => {
-        let didFireRequest = false;
-        let didFireRequestError = false;
-        let didFireResponse = false;
-        let didFireResponseError = false;
-        try {
-            await client.books.getBook(
-                { bookId: '1' },
-                {
-                    timeout: 200,
-                    onRequest: (_) => {
-                        didFireRequest = true;
-                    },
-                    onRequestError: (_) => {
-                        didFireRequestError = true;
-                    },
-                    onResponse: (_) => {
-                        didFireResponse = true;
-                    },
-                    onResponseError: (_) => {
-                        didFireResponseError = false;
-                    },
-                },
-            );
-        } catch (_) {
-            // do nothing
-        }
-        expect(didFireRequest).toBe(true);
-        expect(didFireRequestError).toBe(true);
-        expect(didFireResponse).toBe(false);
-        expect(didFireResponseError).toBe(false);
+
+    test('errors reach the onError hook', async () => {
+        const errors: unknown[] = [];
+        const client = new ExampleClient({
+            baseUrl: 'https://example.test',
+            fetch: () => Promise.reject(new TypeError('fetch failed')),
+            onError: (err) => errors.push(err),
+        });
+        await expect(
+            client.books.getBook({ bookId: '1' }),
+        ).rejects.toMatchObject({
+            code: 'CONNECTION_ERROR',
+        });
+        expect(errors).toHaveLength(1);
     });
 });
 

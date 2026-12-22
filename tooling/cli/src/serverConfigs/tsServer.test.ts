@@ -69,9 +69,12 @@ describe('Server Entry Generation', () => {
         };
 
         const template = createServerEntryTemplate(config);
-        expect(template).toContain('await app.start?.();');
-        expect(template).toContain('await app.stop?.();');
-        expect(template).toContain('await listener.close();');
+        expect(template).toContain(
+            "import { serve } from '@arrirpc/server/serve';",
+        );
+        expect(template).toContain('await app.start();');
+        expect(template).toContain('await app.stop();');
+        expect(template).toContain('await server.close();');
         expect(template).toContain("process.on('SIGTERM', handleShutdown);");
         expect(template).toContain("process.on('SIGINT', handleShutdown);");
     });

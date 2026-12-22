@@ -1,6 +1,7 @@
 import {
     pascalCase,
     removeDisallowedChars,
+    RpcKind,
     Schema,
     stringStartsWithNumber,
 } from '@arrirpc/codegen-utils';
@@ -36,11 +37,17 @@ export interface CodegenContext {
     discriminatorKey: string;
     discriminatorValue: string;
     versionNumber: string;
-    useRpcTypes: {
-        sse: boolean;
-        ws: boolean;
-    };
-    rpcGenerators: Partial<Record<string, RpcGenerator>>;
+    /**
+     * Which kinds of procedures the generated client contains, so only the runtime types they need are
+     * imported
+     */
+    useRpcTypes: Record<RpcKind, boolean>;
+    rpcGenerators: Partial<Record<RpcKind, RpcGenerator>>;
+    /**
+     * Prepended to a procedure's path in the generated client to get its full name. Set when the
+     * client is generated for a `rootService`.
+     */
+    rpcNamePrefix?: string;
     features: {
         validateFn: boolean;
         cloneFn: boolean;

@@ -1,167 +1,81 @@
-import {
-    type EventSourceController,
-    EventSourcePlus,
-    type OnRequestContext,
-    type OnRequestErrorContext,
-    type OnResponseContext,
-    type OnResponseErrorContext,
-} from 'event-source-plus';
-
-import { ArriErrorInstance } from './errors';
-import { type ArriRequestConfig } from './request';
-import { getHeaders } from './utils';
-
-export interface SseEvent<TData = string> {
-    id?: string;
-    event?: string;
-    data: TData;
+export interface SseEvent {
+    event: string | undefined;
+    id: string | undefined;
+    data: string;
 }
 
-export interface SseOptions<TData> {
-    onMessage?: (data: TData) => any;
-    onRequest?: (context: OnRequestContext) => any;
-    onRequestError?: (
-        context: Omit<OnRequestErrorContext, 'error'> & {
-            error: ArriErrorInstance;
-        },
-    ) => any;
-    onResponse?: (context: OnResponseContext) => any;
-    onResponseError?: (
-        context: Omit<OnResponseErrorContext, 'error'> & {
-            error: ArriErrorInstance;
-        },
-    ) => any;
-    maxRetryCount?: number;
-    maxRetryInterval?: number;
-    /**
-     * Defines a multiplier for the Arri server's "Heartbeat-Interval" header.
-     * The client will wait for (Heartbeat-Interval * heartbeatTimeoutMultiplier)
-     * milliseconds without receiving a heartbeat before considering the connection disconnected.
-     *
-     * Default is 2.0 (e.g. if the server sends 10s interval, client waits 20s)
-     */
-    heartbeatTimeoutMultiplier?: number;
+/**
+ * Parses a Server-Sent Events stream. Follows the WHATWG parsing rules: `\n`, `\r\n`, and `\r` all end
+ * a line, lines starting with `:` are comments, and an event is only dispatched if it has a `data`
+ * line. Cancels the body if the consumer stops early.
+ */
+export async function* readSse(
+    body: ReadableStream<Uint8Array>,
+): AsyncGenerator<SseEvent> {
+    const reader = body.getReader();
+    const decoder = new TextDecoder('utf8');
+    let buffer = '';
+    let event: string | undefined;
+    let id: string | undefined;
+    let data: string[] = [];
+    let hasData = false;
+    let isDone = false;
+    try {
+        while (!isDone) {
+            const chunk = await reader.read();
+            if (chunk.done) {
+                isDone = true;
+                buffer += decoder.decode();
+            } else {
+                buffer += decoder.decode(chunk.value, { stream: true });
+            }
+            let lineEnd = findLineEnd(buffer);
+            while (lineEnd) {
+                const line = buffer.slice(0, lineEnd.index);
+                buffer = buffer.slice(lineEnd.index + lineEnd.length);
+                if (line === '') {
+                    if (hasData) yield { event, id, data: data.join('\n') };
+                    event = undefined;
+                    data = [];
+                    hasData = false;
+                } else if (!line.startsWith(':')) {
+                    const colon = line.indexOf(':');
+                    const field = colon === -1 ? line : line.slice(0, colon);
+                    let value = colon === -1 ? '' : line.slice(colon + 1);
+                    if (value.startsWith(' ')) value = value.slice(1);
+                    switch (field) {
+                        case 'event':
+                            event = value;
+                            break;
+                        case 'data':
+                            data.push(value);
+                            hasData = true;
+                            break;
+                        case 'id':
+                            if (!value.includes('\0')) id = value;
+                            break;
+                    }
+                }
+                lineEnd = findLineEnd(buffer);
+            }
+        }
+    } finally {
+        if (!isDone) await reader.cancel().catch(() => {});
+        reader.releaseLock();
+    }
 }
 
-export function arriSseRequest<
-    TType,
-    TParams extends Record<any, any> | undefined = undefined,
->(
-    opts: ArriRequestConfig<TType, TParams>,
-    options: SseOptions<TType>,
-): EventSourceController {
-    let url = opts.url;
-    let body: undefined | string;
-    switch (opts.method) {
-        case 'get':
-        case 'head':
-            if (
-                opts.params &&
-                typeof opts.params === 'object' &&
-                opts.params !== null
-            ) {
-                url = `${opts.url}?${opts.serializer(opts.params)}`;
-            }
-            break;
-        default:
-            if (opts.params && typeof opts.params === 'object') {
-                body = opts.serializer(opts.params);
-            }
-            break;
+function findLineEnd(
+    buffer: string,
+): { index: number; length: number } | undefined {
+    for (let i = 0; i < buffer.length; i++) {
+        const char = buffer[i];
+        if (char === '\n') return { index: i, length: 1 };
+        if (char === '\r') {
+            // a trailing \r may be the first half of \r\n. wait for more input
+            if (i === buffer.length - 1) return undefined;
+            return { index: i, length: buffer[i + 1] === '\n' ? 2 : 1 };
+        }
     }
-
-    const eventSource = new EventSourcePlus(url, {
-        method: opts.method ?? 'get',
-        fetch: opts.ofetch?.native,
-        headers: async () => {
-            const headers: Record<string, string> =
-                (await getHeaders(opts.headers)) ?? {};
-            if (opts.clientVersion) {
-                headers['client-version'] = opts.clientVersion;
-            }
-            return headers;
-        },
-        body,
-        maxRetryCount: options.maxRetryCount,
-        maxRetryInterval: options.maxRetryInterval,
-    });
-    let interval: number | undefined;
-    let intervalDuration: number | undefined;
-    const timeoutMultiplier = options.heartbeatTimeoutMultiplier ?? 2;
-    if (timeoutMultiplier < 1) {
-        throw new Error(`heartbeatTimeoutMultiplier cannot be less than 1`);
-    }
-    function resetInterval() {
-        if (interval) clearInterval(interval);
-        if (!intervalDuration) return;
-        interval = setInterval(() => {
-            if (controller.signal.aborted) return;
-            controller.reconnect();
-        }, intervalDuration) as any;
-    }
-    const controller = eventSource.listen({
-        onMessage(message) {
-            resetInterval();
-            if (
-                message.event === 'message' ||
-                message.event === undefined ||
-                message.event === ''
-            ) {
-                options.onMessage?.(opts.responseFromString(message.data));
-                return;
-            }
-            if (message.event === 'done') {
-                if (interval) clearInterval(interval);
-                controller.abort();
-            }
-        },
-        onRequest: options.onRequest,
-        onRequestError(context) {
-            clearInterval(interval);
-            if (opts.onError) opts.onError(context.error);
-            options.onRequestError?.({
-                ...context,
-                error: new ArriErrorInstance({
-                    code: 0,
-                    message: context.error.message,
-                    data: context.error,
-                }),
-            });
-        },
-        onResponse(context) {
-            const heartbeatIntervalHeader = Number(
-                context.response?.headers.get('heartbeat-interval') ?? 0,
-            );
-            if (
-                context.response.ok &&
-                !Number.isNaN(heartbeatIntervalHeader) &&
-                heartbeatIntervalHeader > 0
-            ) {
-                intervalDuration = heartbeatIntervalHeader * timeoutMultiplier;
-                resetInterval();
-            }
-            options.onResponse?.(context);
-        },
-        async onResponseError(context) {
-            clearInterval(interval);
-            if (opts.onError) opts.onError(context.error);
-            if (!options.onResponseError) return;
-            try {
-                const arriError = ArriErrorInstance.fromJson(
-                    await context.response.json(),
-                );
-                options.onResponseError({
-                    ...context,
-                    error: arriError,
-                });
-            } catch (_) {
-                const arriError = new ArriErrorInstance({
-                    code: context.response.status ?? 0,
-                    message: context.response.statusText,
-                });
-                options.onResponseError({ ...context, error: arriError });
-            }
-        },
-    });
-    return controller;
+    return undefined;
 }

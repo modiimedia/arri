@@ -1,9 +1,4 @@
-import {
-    HttpRpcDefinition,
-    pascalCase,
-    RpcDefinition,
-    WsRpcDefinition,
-} from '@arrirpc/codegen-utils';
+import { pascalCase, RpcDefinition } from '@arrirpc/codegen-utils';
 
 import { CodegenContext, getJsDocComment, validVarName } from './common';
 
@@ -20,98 +15,74 @@ export function tsRpcFromDefinition(
     def: RpcDefinition,
     context: CodegenContext,
 ): string {
-    const customFn = context.rpcGenerators[def.transport];
+    const customFn = context.rpcGenerators[def.kind];
     if (customFn) return customFn(def, context);
-    switch (def.transport) {
-        case 'http':
-            return httpRpcFromDefinition(def, context);
-        case 'ws':
-            return wsRpcFromDefinition(def, context);
+    context.useRpcTypes[def.kind] = true;
+    const key = getRpcKey(context);
+    const input = def.input
+        ? `${context.typePrefix}${pascalCase(validVarName(def.input))}`
+        : undefined;
+    const output = def.output
+        ? `${context.typePrefix}${pascalCase(validVarName(def.output), { normalize: true })}`
+        : undefined;
+    const inputType = input ?? 'undefined';
+    const outputType = output ?? 'undefined';
+    const codecFields = [
+        `rpcName: ${JSON.stringify(getRpcName(context))},`,
+        def.httpPath ? `httpPath: ${JSON.stringify(def.httpPath)},` : '',
+        input ? `inputToJsonString: ${input}ToJsonString,` : '',
+        output ? `outputFromJsonString: ${output}FromJsonString,` : '',
+    ].filter(Boolean);
+    const codec = `jsonProcedureCodec<${inputType}, ${outputType}>({
+            ${codecFields.join('\n            ')}
+        })`;
+    const docs = getJsDocComment({
+        description: def.description,
+        isDeprecated: def.isDeprecated,
+    });
+    switch (def.kind) {
+        case 'unary':
+            return `${docs}    ${key}(${input ? `input: ${input}, ` : ''}options?: ArriCallOptions): Promise<${outputType}> {
+        return this._ctx.unary(
+            ${codec},
+            ${input ? 'input' : 'undefined'},
+            options,
+        );
+    }`;
+        case 'out_stream':
+            return `${docs}    ${key}(${input ? `input: ${input}, ` : ''}options?: ArriOutStreamOptions<${outputType}>): ArriOutputStream<${outputType}> {
+        return this._ctx.outStream(
+            ${codec},
+            ${input ? 'input' : 'undefined'},
+            options,
+        );
+    }`;
+        case 'in_stream':
+            return `${docs}    ${key}(options?: ArriCallOptions): ArriInputStreamCall<${inputType}, ${outputType}> {
+        return this._ctx.inStream(${codec}, options);
+    }`;
+        case 'duplex_stream':
+            return `${docs}    ${key}(options?: ArriDuplexStreamOptions<${outputType}>): ArriDuplexStreamCall<${inputType}, ${outputType}> {
+        return this._ctx.duplexStream(${codec}, options);
+    }`;
         default:
+            def.kind satisfies never;
             console.warn(
-                `[ts-codegen] Warning: unsupported transport "${def.transport}". Ignoring ${context.instancePath}.`,
+                `[ts-codegen] Warning: unsupported procedure kind "${(def as RpcDefinition).kind}". Ignoring ${context.instancePath}.`,
             );
             return '';
     }
 }
 
-export function httpRpcFromDefinition(
-    def: HttpRpcDefinition,
-    context: CodegenContext,
-): string {
-    const key = getRpcKey(context);
-    const params = def.params
-        ? `${context.typePrefix}${pascalCase(validVarName(def.params))}`
-        : undefined;
-    const response = def.response
-        ? `${context.typePrefix}${pascalCase(validVarName(def.response), { normalize: true })}`
-        : undefined;
-    const serializerMethod =
-        def.method === 'get' ? 'ToUrlSearchParamsString' : 'ToJsonString';
-    if (def.isEventStream) {
-        context.useRpcTypes.sse = true;
-        return `${getJsDocComment({
-            description: def.description,
-            isDeprecated: def.isDeprecated,
-        })}    ${key}(${params ? `params: ${params},` : ''} options: SseOptions<${response ?? 'undefined'}> = {}): EventSourceController {
-        return arriSseRequest<${response ?? 'undefined'}, ${params ?? 'undefined'}>(
-            {
-                url: \`\${this._baseUrl}${def.path}\`,
-                method: "${def.method.toLowerCase()}",
-                ofetch: this._fetch,
-                headers: this._headers,
-                onError: this._onError,
-                ${params ? 'params: params,' : ''}
-                responseFromJson: ${response ? `${response}FromJson` : '() => {}'},
-                responseFromString: ${response ? `${response}FromJsonString` : '() => {}'},
-                serializer: ${params ? `${params}${serializerMethod}` : '() => {}'},
-                clientVersion: "${context.versionNumber}",
-            },
-            options,
-        );
-    }`;
-    }
-    return `${getJsDocComment({
-        description: def.description,
-        isDeprecated: def.isDeprecated,
-    })}    async ${key}(${params ? `params: ${params}, ` : ''}options?: ArriRequestOptions): Promise<${response ?? 'undefined'}> {
-        return arriRequest<${response ?? 'undefined'}, ${params ?? 'undefined'}>({
-            url: \`\${this._baseUrl}${def.path}\`,
-            method: "${def.method.toLowerCase()}",
-            ofetch: this._fetch,
-            headers: this._headers,
-            onError: this._onError,
-            ${params ? 'params: params,' : ''}
-            responseFromJson: ${response ? `${response}FromJson` : '() => {}'},
-            responseFromString: ${response ? `${response}FromJsonString` : '() => {}'},
-            serializer: ${params ? `${params}${serializerMethod}` : '() => {}'},
-            clientVersion: "${context.versionNumber}",
-            options: options ?? this._options,
-        });
-    }`;
-}
-
-export function wsRpcFromDefinition(
-    def: WsRpcDefinition,
-    context: CodegenContext,
-): string {
-    context.useRpcTypes.ws = true;
-    const key = getRpcKey(context);
-    const params = def.params
-        ? `${context.typePrefix}${pascalCase(validVarName(def.params))}`
-        : undefined;
-    const response = def.response
-        ? `${context.typePrefix}${pascalCase(validVarName(def.response), { normalize: true })}`
-        : undefined;
-    return `${getJsDocComment({
-        description: def.description,
-        isDeprecated: def.isDeprecated,
-    })}    async ${key}(options: WsOptions<${response ?? 'undefined'}> = {}): Promise<WsController<${params ?? 'undefined'},${response ?? 'undefined'}>> {
-        throw new Error('not implemented');
-    }`;
-}
-
 export function getRpcKey(context: CodegenContext): string {
     const name = context.instancePath.split('.').pop() ?? '';
     return validVarName(name);
+}
+
+/**
+ * The procedure's full name, as the server knows it
+ */
+export function getRpcName(context: CodegenContext): string {
+    const path = context.instancePath.replace(/^\./, '');
+    return context.rpcNamePrefix ? `${context.rpcNamePrefix}.${path}` : path;
 }

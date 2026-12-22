@@ -36,9 +36,9 @@ const RecursiveUnionAdjacent = a.recursive<RecursiveUnionAdjacent>(
 );
 
 export default defineRpc({
-    params: RecursiveUnionAdjacent,
-    response: RecursiveUnionAdjacent,
-    async handler({ params }) {
-        return params;
+    input: RecursiveUnionAdjacent,
+    output: RecursiveUnionAdjacent,
+    async handler(input) {
+        return input;
     },
 });

@@ -1,26 +1,20 @@
-import { toNodeListener } from '@arrirpc/server';
-import { listen } from '@joshmossas/listhen';
+import { serve } from '@arrirpc/server/serve';
 import app from 'virtual:arri/app';
 
 async function start() {
-    await listen(toNodeListener(app.h3App), {
+    const server = serve(app, {
         port: process.env.PORT ?? 2020,
-        ws: {
-            resolve(info) {
-                if (app.h3App.websocket.resolve) {
-                    return app.h3App.websocket.resolve(info);
-                }
-                return (
-                    app.h3App.websocket.hooks ??
-                    app.h3App.handler.__websocket__ ??
-                    {}
-                );
-            },
-        },
-        public: true,
-        http2: true,
+        gracefulShutdown: false,
     });
-    await app.start?.();
+    await server.ready();
+    await app.start();
+    const shutdown = async () => {
+        await app.stop();
+        await server.close();
+        process.exit(0);
+    };
+    process.on('SIGTERM', shutdown);
+    process.on('SIGINT', shutdown);
 }
 
 void start();
