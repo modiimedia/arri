@@ -15,7 +15,13 @@ import {
     isInputStream,
     RpcDispatcher,
 } from './dispatcher';
-import { ArriClientError, cancelledError, errorFromBody } from './errors';
+import {
+    ArriClientError,
+    callOverError,
+    cancelledError,
+    errorFromBody,
+    sendAfterEndError,
+} from './errors';
 import {
     AsyncQueue,
     HeartbeatWatchdog,
@@ -329,20 +335,14 @@ export class WsDispatcher implements RpcDispatcher {
                     ),
                 );
             }
-            if (!queue.isOpen) {
-                return Promise.reject(new Error('the call has ended'));
-            }
+            if (!queue.isOpen) return Promise.reject(callOverError(queue));
             return send(msg);
         };
 
         return {
             responses: queue,
             send: (body) => {
-                if (isEnded) {
-                    return Promise.reject(
-                        new Error('send() was called after end()'),
-                    );
-                }
+                if (isEnded) return Promise.reject(sendAfterEndError());
                 return sendInput({ type: 'STREAM_DATA', reqId, body });
             },
             end: () => {

@@ -47,6 +47,8 @@ export const CLIENT_ERROR_CODES = [
     'CONNECTION_ERROR',
     /** The server's response could not be decoded */
     'INVALID_RESPONSE',
+    /** Input was sent after the input stream was ended, or after the server finished the call */
+    'STREAM_CLOSED',
 ] as const;
 
 export const ERROR_CODES = [

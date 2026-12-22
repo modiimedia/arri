@@ -66,10 +66,15 @@ export interface DispatchedCall {
     /**
      * Send one input stream item (input and bidirectional streams). Resolves once the transport has
      * accepted it. Items are delivered in the order `send` is called.
+     *
+     * Rejects with an {@link ArriClientError}. Once the call is over it rejects with the error the
+     * call failed with, or `STREAM_CLOSED` if the server finished it. After {@link end} it rejects
+     * with `STREAM_CLOSED`.
      */
     send(body: Uint8Array): Promise<void>;
     /**
-     * Finish the input stream
+     * Finish the input stream. Does nothing if it was already ended. Once the call is over it rejects
+     * like {@link send}.
      */
     end(): Promise<void>;
     /**

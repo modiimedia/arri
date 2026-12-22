@@ -20,9 +20,11 @@ import {
 } from './dispatcher';
 import {
     ArriClientError,
+    callOverError,
     cancelledError,
     errorCodeFromHttpStatus,
     errorFromBody,
+    sendAfterEndError,
     toClientError,
 } from './errors';
 import { readSse } from './sse';
@@ -337,20 +339,24 @@ export class HttpDispatcher implements RpcDispatcher {
         // concurrently once the call has started, and the server puts them back in order.
         const enqueue = (msg: ClientMessage): Promise<void> => {
             const seq = nextSeq++;
-            return started.then(() => {
-                if (!queue.isOpen) throw new Error('the call has ended');
-                return sendMessage(msg, seq);
-            });
+            return started.then(
+                () => {
+                    if (!queue.isOpen) throw callOverError(queue);
+                    return sendMessage(msg, seq).catch((err: unknown) => {
+                        throw toClientError(err);
+                    });
+                },
+                // the call failed to start, so the queue has the reason
+                () => {
+                    throw callOverError(queue);
+                },
+            );
         };
 
         return {
             responses: queue,
             send: (body) => {
-                if (isEnded) {
-                    return Promise.reject(
-                        new Error('send() was called after end()'),
-                    );
-                }
+                if (isEnded) return Promise.reject(sendAfterEndError());
                 return enqueue({ type: 'STREAM_DATA', reqId, body });
             },
             end: () => {

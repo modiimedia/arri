@@ -920,6 +920,21 @@ describe.each(['http', 'ws'] as const)('[%s]', (transport) => {
             expect(err.data).toStrictEqual({ index: 1 });
             // sends after the failure may resolve or reject, but must settle
             await Promise.allSettled(sends);
+            // once the call has failed, sending gets the same error
+            await expect(call.send({ index: 4, fail: false })).rejects.toBe(
+                err,
+            );
+        });
+
+        test('input stream, sending after end() fails with STREAM_CLOSED', async () => {
+            const call = client.tests.uploadThenFail();
+            await call.send({ index: 0, fail: false });
+            expect(await call.end()).toStrictEqual({ count: 1 });
+            const err = await expectClientError(
+                call.send({ index: 1, fail: false }),
+                'STREAM_CLOSED',
+            );
+            expect(err.message).toBe('send() was called after end()');
         });
 
         test('duplex stream, while the client is still sending', async () => {

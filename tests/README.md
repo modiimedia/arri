@@ -279,11 +279,12 @@ Clients take a timeout for the whole client and for each unary or input stream c
 
 ### Errors Partway Through a Stream
 
-| Scenario                           | Steps and expectations                                                                                                                                                                                                                |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| output stream                      | Pull `tests.streamThenFail({ itemCount: 3 })`. Items 0 to 2 arrive once (the error isn't reconnectable), then the loop fails with `FAILED_PRECONDITION`, the message `failed partway through the stream`, and the data `{ sent: 3 }`. |
-| input stream, while still sending  | Send 4 items to `tests.uploadThenFail` without waiting between them, the second marked `fail`. The result fails with `FAILED_PRECONDITION` and data `{ index: 1 }`. Every send settles (succeeds or fails) rather than hanging.       |
-| duplex stream, while still sending | Send 4 items to `tests.echoThenFail` without waiting, the third marked `fail`, while pulling. Items 0 and 1 come back, then the loop fails with `FAILED_PRECONDITION` and data `{ index: 2 }`. Every send settles.                    |
+| Scenario                           | Steps and expectations                                                                                                                                                                                                                                                                         |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| output stream                      | Pull `tests.streamThenFail({ itemCount: 3 })`. Items 0 to 2 arrive once (the error isn't reconnectable), then the loop fails with `FAILED_PRECONDITION`, the message `failed partway through the stream`, and the data `{ sent: 3 }`.                                                          |
+| input stream, while still sending  | Send 4 items to `tests.uploadThenFail` without waiting between them, the second marked `fail`. The result fails with `FAILED_PRECONDITION` and data `{ index: 1 }`. Every send settles (succeeds or fails) rather than hanging. A send after the result fails is rejected with the same error. |
+| input stream, sending after end    | Send 1 item to `tests.uploadThenFail` and end. The result is `{ count: 1 }`. Sending another item fails with `STREAM_CLOSED`.                                                                                                                                                                  |
+| duplex stream, while still sending | Send 4 items to `tests.echoThenFail` without waiting, the third marked `fail`, while pulling. Items 0 and 1 come back, then the loop fails with `FAILED_PRECONDITION` and data `{ index: 2 }`. Every send settles.                                                                             |
 
 ### Concurrency
 

@@ -1,6 +1,6 @@
 import { ErrorCode } from '@arrirpc/core';
 
-import { textDecoder } from './utils';
+import { type AsyncQueue, textDecoder } from './utils';
 
 export interface ArriClientErrorOptions {
     message?: string;
@@ -15,7 +15,7 @@ export interface ArriClientErrorOptions {
 
 /**
  * Any error a call can fail with: one the server sent, or one of the client error codes
- * (`CANCELLED`, `CONNECTION_ERROR`, `INVALID_RESPONSE`).
+ * (`CANCELLED`, `CONNECTION_ERROR`, `INVALID_RESPONSE`, `STREAM_CLOSED`).
  */
 export class ArriClientError extends Error {
     /** Usually an {@link ErrorCode}. Servers may send codes this client doesn't know. */
@@ -120,6 +120,29 @@ export function errorCodeFromHttpStatus(status: number): ErrorCode {
         default:
             return 'UNKNOWN';
     }
+}
+
+/**
+ * What `send()` and `end()` reject with once a call is over: the error the call failed with, or
+ * `STREAM_CLOSED` if the server finished it.
+ */
+export function callOverError(
+    responses: Pick<AsyncQueue<unknown>, 'failure'>,
+): ArriClientError {
+    const failure = responses.failure;
+    if (failure !== undefined) return toClientError(failure);
+    return new ArriClientError('STREAM_CLOSED', {
+        message: 'the server already finished the call',
+    });
+}
+
+/**
+ * What `send()` rejects with after `end()`
+ */
+export function sendAfterEndError(): ArriClientError {
+    return new ArriClientError('STREAM_CLOSED', {
+        message: 'send() was called after end()',
+    });
 }
 
 export function toClientError(

@@ -212,6 +212,19 @@ async function serve(
         }),
     );
     app.rpc(
+        'first10',
+        defineDuplexStreamRpc({
+            input: NumSchema,
+            output: NumSchema,
+            async *handler(input) {
+                for await (const item of input) {
+                    yield { n: item.n * 10 };
+                    return;
+                }
+            },
+        }),
+    );
+    app.rpc(
         'times10',
         defineDuplexStreamRpc({
             input: NumSchema,
@@ -384,8 +397,9 @@ describe.each(['http', 'ws'] as const)('%s timeouts', (transport) => {
         await call.send({ n: 1 });
         // never ended
         await expect(call.result).rejects.toMatchObject({ code: 'TIMEOUT' });
-        // the call is over, so more input is rejected
-        await expect(call.send({ n: 2 })).rejects.toThrow('the call has ended');
+        const timeout = await call.result.catch((err: unknown) => err);
+        // the call is over, so more input gets the error the call failed with
+        await expect(call.send({ n: 2 })).rejects.toBe(timeout);
     });
 
     test('an input stream that finishes in time is unaffected', async () => {
@@ -411,6 +425,66 @@ describe.each(['http', 'ws'] as const)('%s timeouts', (transport) => {
         expect(items).toEqual([1, 2, 3]);
     });
 });
+
+describe.each(['http', 'ws'] as const)(
+    '%s sending once a call is over',
+    (transport) => {
+        test('send() after end() fails with STREAM_CLOSED', async () => {
+            const { ctx } = await setup(transport);
+            const call = ctx.inStream(json<Num, Num>('sum'));
+            await call.send({ n: 1 });
+            expect(await call.end()).toEqual({ n: 1 });
+            await expectError(call.send({ n: 2 }), {
+                code: 'STREAM_CLOSED',
+                message: 'send() was called after end()',
+            });
+            // ending again does nothing
+            await call.end();
+        });
+
+        test('send() after the server responded fails with STREAM_CLOSED', async () => {
+            const { ctx } = await setup(transport);
+            const call = ctx.inStream(json<Num, Num>('first'));
+            await call.send({ n: 7 });
+            expect(await call.result).toEqual({ n: 7 });
+            await expectError(call.send({ n: 8 }), {
+                code: 'STREAM_CLOSED',
+                message: 'the server already finished the call',
+            });
+            // end() still gives the result
+            expect(await call.end()).toEqual({ n: 7 });
+        });
+
+        test('send() after the call failed rejects with the same error', async () => {
+            const { ctx } = await setup(transport);
+            const call = ctx.inStream(json<Num, Num>('secure.sum'));
+            const failure = await call.result.catch((err: unknown) => err);
+            expect(failure).toMatchObject({ code: 'UNAUTHENTICATED' });
+            await expect(call.send({ n: 1 })).rejects.toBe(failure);
+            await expect(call.end()).rejects.toBe(failure);
+        });
+
+        test('send() after cancel() rejects with CANCELLED', async () => {
+            const { ctx } = await setup(transport);
+            const call = ctx.inStream(json<Num, Num>('sum'));
+            await call.send({ n: 1 });
+            call.cancel('changed my mind');
+            const failure = await call.result.catch((err: unknown) => err);
+            expect(failure).toMatchObject({ code: 'CANCELLED' });
+            await expect(call.send({ n: 2 })).rejects.toBe(failure);
+        });
+
+        test('a bidirectional stream the server finished rejects input with STREAM_CLOSED', async () => {
+            const { ctx } = await setup(transport);
+            const call = ctx.duplexStream(json<Num, Num>('first10'));
+            await call.send({ n: 1 });
+            const items: number[] = [];
+            for await (const item of call) items.push(item.n);
+            expect(items).toEqual([10]);
+            await expectError(call.send({ n: 2 }), { code: 'STREAM_CLOSED' });
+        });
+    },
+);
 
 describe.each(['http', 'ws'] as const)('%s dispatcher', (transport) => {
     test('unary', async () => {

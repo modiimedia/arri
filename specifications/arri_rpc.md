@@ -382,11 +382,14 @@ Intended for use by applications. Arri may also raise them.
 
 Created by clients for failures that happen on the client side. They are never sent over the wire. Using the same set of codes allows applications to handle server errors and client side failures in the same way.
 
-| Code               | Description                                 |
-| ------------------ | ------------------------------------------- |
-| `CANCELLED`        | The call was cancelled by the client.       |
-| `CONNECTION_ERROR` | The connection failed or was lost.          |
-| `INVALID_RESPONSE` | The server's response could not be decoded. |
+| Code               | Description                                                                                    |
+| ------------------ | ---------------------------------------------------------------------------------------------- |
+| `CANCELLED`        | The call was cancelled by the client.                                                          |
+| `CONNECTION_ERROR` | The connection failed or was lost.                                                             |
+| `INVALID_RESPONSE` | The server's response could not be decoded.                                                    |
+| `STREAM_CLOSED`    | Input was sent after the client ended its input stream, or after the server finished the call. |
+
+Once a call is over, sending more input fails. If the call failed, the send fails with the same error as the call (e.g. `TIMEOUT` or `UNAUTHENTICATED`). If the server finished the call (e.g. an input stream procedure that responded before reading all of its input), or the client already ended its input, it fails with `STREAM_CLOSED`.
 
 #### Retries
 

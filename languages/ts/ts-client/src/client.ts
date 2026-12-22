@@ -387,10 +387,13 @@ export class ArriClientContext {
         options?: CallOptions,
     ): InputStreamCall<TIn, TOut> {
         const call = deferredCall(this.dispatch('in_stream', codec, options));
+        // The dispatcher only knows the call was cancelled. send() rejects with TIMEOUT, like result
+        let timeoutError: ArriClientError | undefined;
         const output = withTimeout(
             result(call),
             this.timeoutFor(options),
             call,
+            (error) => (timeoutError = error),
         ).then(
             (body) => decode(codec, body),
             (err) => {
@@ -402,7 +405,10 @@ export class ArriClientContext {
         // callers may only look at end(); don't report the failure as unhandled too
         output.catch(() => {});
         return {
-            send: (item) => call.send(encodeItem(codec, item)),
+            send: (item) =>
+                call.send(encodeItem(codec, item)).catch((err: unknown) => {
+                    throw timeoutError ?? toClientError(err);
+                }),
             end: async () => {
                 try {
                     await call.end();
@@ -640,16 +646,17 @@ function withTimeout<T>(
     promise: Promise<T>,
     timeoutMs: number | undefined,
     call: DispatchedCall,
+    onTimeout?: (error: ArriClientError) => void,
 ): Promise<T> {
     if (timeoutMs === undefined || !(timeoutMs > 0)) return promise;
     return new Promise<T>((resolve, reject) => {
         const timer = setTimeout(() => {
+            const error = new ArriClientError('TIMEOUT', {
+                message: `the call did not finish within ${timeoutMs}ms`,
+            });
+            onTimeout?.(error);
             call.cancel(`timed out after ${timeoutMs}ms`);
-            reject(
-                new ArriClientError('TIMEOUT', {
-                    message: `the call did not finish within ${timeoutMs}ms`,
-                }),
-            );
+            reject(error);
         }, timeoutMs);
         promise.then(
             (value) => {

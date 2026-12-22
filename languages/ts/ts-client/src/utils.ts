@@ -26,6 +26,13 @@ export class AsyncQueue<T> implements AsyncIterable<T> {
         return this.state === 'open';
     }
 
+    /**
+     * The error the queue failed with, if it did
+     */
+    get failure(): unknown {
+        return this.state === 'failed' ? this.error : undefined;
+    }
+
     push(item: T): void {
         if (this.state !== 'open') return;
         if (this.waiting) {
