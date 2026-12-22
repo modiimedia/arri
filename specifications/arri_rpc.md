@@ -26,6 +26,7 @@ How these messages are carried over a specific transport is defined separately b
 - [Call Flows](#call-flows)
 - [Connection Liveness](#connection-liveness)
 - [Resuming Output Streams](#resuming-output-streams)
+- [Timeouts](#timeouts)
 - [Errors](#errors)
     - [Error Codes](#error-codes)
     - [Connection-Level Errors](#connection-level-errors)
@@ -300,6 +301,15 @@ When an output stream is interrupted, the client may call the procedure again, a
 - Clients should reconnect output streams that fail with `CONNECTION_ERROR` or `UNAVAILABLE`, waiting longer after each consecutive failure and adding jitter so that clients that lost the same server don't all return at once. Other errors end the stream.
 - Each reconnect is a new call. Clients resolve its headers again, so that it can carry fresh credentials.
 - Input and bidirectional streams are not reconnected, because the input already sent can't be replayed. They fail with the error instead.
+
+## Timeouts
+
+Clients should let callers set a timeout for the whole client, and for each call. A call's timeout overrides the client's, and a call can turn the client's timeout off.
+
+- Timeouts apply to unary calls and to input streams, for which the time runs until the result arrives.
+- Output and bidirectional streams have no timeout. They stay open for as long as the server keeps them open, and [heartbeats](#connection-liveness) detect lost connections.
+- When a call times out, the client sends `CANCEL`, so the server stops working on it, and fails the call with `TIMEOUT`.
+- The timeout is not sent to the server.
 
 ## Errors
 

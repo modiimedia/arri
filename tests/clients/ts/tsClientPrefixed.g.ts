@@ -683,6 +683,19 @@ export class TestClientPrefixed {
             options,
         );
     }
+    /**
+     * Never responds: waits until the call is cancelled. Tracked by its x-tracking-id header. Use it to test timeouts.
+     */
+    waitUntilCancelled(options?: ArriCallOptions): Promise<undefined> {
+        return this._ctx.unary(
+            jsonProcedureCodec<undefined, undefined>({
+                rpcName: 'tests.waitUntilCancelled',
+                httpPath: '/rpcs/tests/wait-until-cancelled',
+            }),
+            undefined,
+            options,
+        );
+    }
 }
 
 export class TestClientPrefixedNestedService {

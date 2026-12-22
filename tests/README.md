@@ -28,6 +28,7 @@ The TypeScript server ([servers/ts](./servers/ts)) and client ([clients/ts/testC
     - [Input Streams](#input-streams)
     - [Duplex Streams](#duplex-streams)
     - [Cancellation Reaches the Server](#cancellation-reaches-the-server)
+    - [Timeouts](#timeouts)
     - [Errors Partway Through a Stream](#errors-partway-through-a-stream)
     - [Concurrency](#concurrency)
     - [Transport-Specific Scenarios](#transport-specific-scenarios)
@@ -97,11 +98,12 @@ Unary procedures that respond with their input unchanged. They exist to round-tr
 
 #### Errors and Call Inspection
 
-| Procedure             | Kind  | Behavior                                                                                                                                                                                                      |
-| --------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tests.sendError`     | unary | Input `{ code, message, data? }`. Fails with that code, message and data. If `code` is not an Arri error code, fails with `INVALID_INPUT` and the message `<code> is not a valid error code`.                 |
-| `tests.callInfo`      | unary | No input. Responds with what the server knows about the call: `transport` (`http` or `ws`), `connectionId`, `clientVersion` (or `null`), and `headers`, a record of every custom header with lowercase names. |
-| `tests.getCallStatus` | unary | Input `{ trackingId }`. Responds with `{ status }`: `unknown`, `running`, `aborted` or `completed`. See [Tracked Calls](#tracked-calls).                                                                      |
+| Procedure                  | Kind  | Behavior                                                                                                                                                                                                      |
+| -------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tests.sendError`          | unary | Input `{ code, message, data? }`. Fails with that code, message and data. If `code` is not an Arri error code, fails with `INVALID_INPUT` and the message `<code> is not a valid error code`.                 |
+| `tests.callInfo`           | unary | No input. Responds with what the server knows about the call: `transport` (`http` or `ws`), `connectionId`, `clientVersion` (or `null`), and `headers`, a record of every custom header with lowercase names. |
+| `tests.getCallStatus`      | unary | Input `{ trackingId }`. Responds with `{ status }`: `unknown`, `running`, `aborted` or `completed`. See [Tracked Calls](#tracked-calls).                                                                      |
+| `tests.waitUntilCancelled` | unary | [Tracked](#tracked-calls). Never responds: waits until the call is cancelled. Used by the [timeout](#timeouts) scenarios.                                                                                     |
 
 #### Output Streams
 
@@ -263,6 +265,16 @@ Each scenario uses [tracked procedures](#tracked-calls) and passes a new `x-trac
 | `cancel()` on an input stream     | Send 1 item to `tests.uploadUntilCancelled`, wait for `running`, then `cancel()`. The result fails with `CANCELLED`, and the status becomes `aborted`.                                                                                                                      |
 | aborting a duplex stream's signal | Start `tests.echoUntilCancelled` with an abort signal, send `{ index: 7 }` and pull it back, then abort. The pull loop ends quietly and the status becomes `aborted`.                                                                                                       |
 | closing the client                | A separate client starts one of each tracked procedure (pulling the output stream, and sending one item to each of the others), waits until all three are `running`, then closes. The output stream's loop ends (quietly or with an error), and all three become `aborted`. |
+
+### Timeouts
+
+Clients take a timeout for the whole client and for each unary or input stream call, with the call's overriding the client's. A call that times out fails with `TIMEOUT` and is cancelled, so its handler stops on the server.
+
+| Scenario                                | Steps and expectations                                                                                                                                                                                                                                                                             |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a unary call times out                  | Call `tests.waitUntilCancelled` with a 100ms timeout. It fails with `TIMEOUT`, and its [status](#tracked-calls) becomes `aborted`.                                                                                                                                                                 |
+| a call's timeout overrides the client's | A client with a 100ms timeout: `tests.waitUntilCancelled` fails with `TIMEOUT`, and `tests.nested.emptyParamsRequest` still succeeds. With the call option `timeoutMs: 0`, `tests.waitUntilCancelled` is still `running` after 250ms, and fails with `CANCELLED` once its abort signal is aborted. |
+| an input stream times out               | Send 1 item to `tests.uploadUntilCancelled` with a 200ms timeout and never end it. The result fails with `TIMEOUT`, and the status becomes `aborted`.                                                                                                                                              |
 
 ### Errors Partway Through a Stream
 

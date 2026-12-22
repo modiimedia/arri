@@ -831,6 +831,61 @@ describe.each(['http', 'ws'] as const)('[%s]', (transport) => {
         });
     });
 
+    describe('timeouts', () => {
+        test('a unary call that takes too long fails with TIMEOUT, and stops on the server', async () => {
+            const { trackingId, headers } = tracked();
+            await expectClientError(
+                client.tests.waitUntilCancelled({ headers, timeoutMs: 100 }),
+                'TIMEOUT',
+            );
+            await waitForCallStatus(trackingId, 'aborted');
+        });
+
+        test("a call's timeout overrides the client's", async () => {
+            const timedClient = new TestClient({
+                baseUrl,
+                headers,
+                transport,
+                timeoutMs: 100,
+            });
+            await expectClientError(
+                timedClient.tests.waitUntilCancelled({
+                    headers: tracked().headers,
+                }),
+                'TIMEOUT',
+            );
+            // calls that finish in time are unaffected
+            expect(
+                (await timedClient.tests.nested.emptyParamsRequest()).message,
+            ).toBe('ok');
+            // 0 turns the client's timeout off for one call
+            const { trackingId, headers: trackingHeaders } = tracked();
+            const controller = new AbortController();
+            const untimed = timedClient.tests.waitUntilCancelled({
+                headers: trackingHeaders,
+                timeoutMs: 0,
+                signal: controller.signal,
+            });
+            await sleep(250);
+            await waitForCallStatus(trackingId, 'running');
+            controller.abort();
+            await expectClientError(untimed, 'CANCELLED');
+            await timedClient.close();
+        });
+
+        test('an input stream times out if its result has not arrived', async () => {
+            const { trackingId, headers } = tracked();
+            const call = client.tests.uploadUntilCancelled({
+                headers,
+                timeoutMs: 200,
+            });
+            await call.send({ index: 0 });
+            // never ended
+            await expectClientError(call.result, 'TIMEOUT');
+            await waitForCallStatus(trackingId, 'aborted');
+        });
+    });
+
     describe('errors partway through a stream', () => {
         test('output stream', async () => {
             const indexes: number[] = [];

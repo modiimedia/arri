@@ -63,9 +63,19 @@ export interface ArriClientConfig {
      * already sent can't be replayed. Defaults to true.
      */
     autoReconnect?: boolean;
+    /**
+     * Fail unary calls and input streams that haven't finished after this many milliseconds with
+     * `TIMEOUT`. The call is cancelled, so the server stops working on it. A call's own `timeoutMs`
+     * overrides this. Output and bidirectional streams have no timeout: they stay open for as long as
+     * the server keeps them open, and heartbeats detect lost connections. Defaults to no timeout.
+     */
+    timeoutMs?: number;
 }
 
-export interface CallOptions {
+/**
+ * Options every kind of call takes
+ */
+export interface CommonCallOptions {
     /**
      * Merged over the client's headers
      */
@@ -78,6 +88,18 @@ export interface CallOptions {
      * Override the client's transport for this call
      */
     transport?: string;
+}
+
+/**
+ * Options for unary calls and input streams
+ */
+export interface CallOptions extends CommonCallOptions {
+    /**
+     * Fail the call with `TIMEOUT` if it hasn't finished after this many milliseconds, cancelling it.
+     * Overrides the client's `timeoutMs`. `0` turns the client's timeout off for this call. For an
+     * input stream the time runs until its result arrives.
+     */
+    timeoutMs?: number;
 }
 
 export interface StreamHooks<TOut> {
@@ -99,7 +121,8 @@ export interface StreamHooks<TOut> {
     onClose?: () => void;
 }
 
-export interface OutStreamOptions<TOut> extends CallOptions, StreamHooks<TOut> {
+export interface OutStreamOptions<TOut>
+    extends CommonCallOptions, StreamHooks<TOut> {
     /**
      * Resume a stream after this item
      */
@@ -110,7 +133,7 @@ export interface OutStreamOptions<TOut> extends CallOptions, StreamHooks<TOut> {
     autoReconnect?: boolean;
 }
 
-export type DuplexStreamOptions<TOut> = CallOptions & StreamHooks<TOut>;
+export type DuplexStreamOptions<TOut> = CommonCallOptions & StreamHooks<TOut>;
 
 /**
  * How a generated client encodes one procedure's input and decodes its output
@@ -313,13 +336,18 @@ export class ArriClientContext {
         options?: CallOptions,
     ): Promise<TOut> {
         try {
-            const call = await this.dispatch(
-                'unary',
-                codec,
-                options,
-                codec.encodeInput(input),
+            const call = deferredCall(
+                this.dispatch(
+                    'unary',
+                    codec,
+                    options,
+                    codec.encodeInput(input),
+                ),
             );
-            return decode(codec, await result(call));
+            return decode(
+                codec,
+                await withTimeout(result(call), this.timeoutFor(options), call),
+            );
         } catch (err) {
             const error = toClientError(err);
             this.config.onError?.(error);
@@ -359,7 +387,11 @@ export class ArriClientContext {
         options?: CallOptions,
     ): InputStreamCall<TIn, TOut> {
         const call = deferredCall(this.dispatch('in_stream', codec, options));
-        const output = result(call).then(
+        const output = withTimeout(
+            result(call),
+            this.timeoutFor(options),
+            call,
+        ).then(
             (body) => decode(codec, body),
             (err) => {
                 const error = toClientError(err);
@@ -409,6 +441,10 @@ export class ArriClientContext {
             send: (item) => call.send(encodeItem(codec, item)),
             end: () => call.end(),
         };
+    }
+
+    private timeoutFor(options: CallOptions | undefined): number | undefined {
+        return options?.timeoutMs ?? this.config.timeoutMs;
     }
 
     /**
@@ -596,6 +632,38 @@ class StreamReader<TOut> implements OutputStream<TOut> {
 /**
  * A call that may still be waiting on async headers before it's dispatched
  */
+/**
+ * Rejects with `TIMEOUT` and cancels `call` if `promise` hasn't settled after `timeoutMs`. No
+ * timeout unless `timeoutMs` is above 0.
+ */
+function withTimeout<T>(
+    promise: Promise<T>,
+    timeoutMs: number | undefined,
+    call: DispatchedCall,
+): Promise<T> {
+    if (timeoutMs === undefined || !(timeoutMs > 0)) return promise;
+    return new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(() => {
+            call.cancel(`timed out after ${timeoutMs}ms`);
+            reject(
+                new ArriClientError('TIMEOUT', {
+                    message: `the call did not finish within ${timeoutMs}ms`,
+                }),
+            );
+        }, timeoutMs);
+        promise.then(
+            (value) => {
+                clearTimeout(timer);
+                resolve(value);
+            },
+            (err: unknown) => {
+                clearTimeout(timer);
+                reject(err);
+            },
+        );
+    });
+}
+
 function deferredCall(
     call: DispatchedCall | Promise<DispatchedCall>,
 ): DispatchedCall {

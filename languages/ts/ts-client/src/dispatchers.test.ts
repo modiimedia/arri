@@ -89,6 +89,7 @@ async function serve(
         }[],
         forbiddenAttempts: 0,
         slowPairAttempts: 0,
+        waitForeverAborted: 0,
     };
 
     app.rpc(
@@ -138,7 +139,10 @@ async function serve(
             output: undefined,
             handler: (_, call) =>
                 new Promise<void>((res) =>
-                    call.signal.addEventListener('abort', () => res()),
+                    call.signal.addEventListener('abort', () => {
+                        state.waitForeverAborted++;
+                        res();
+                    }),
                 ),
         }),
     );
@@ -328,6 +332,85 @@ async function setup(
     cleanup.push(server.close, () => ctx.close());
     return { ...server, ctx };
 }
+
+describe.each(['http', 'ws'] as const)('%s timeouts', (transport) => {
+    test('a unary call that takes too long fails with TIMEOUT and is cancelled on the server', async () => {
+        const errors: string[] = [];
+        const { ctx, state } = await setup(transport, undefined, {
+            onError: (err) => errors.push(err.code),
+        });
+        const started = Date.now();
+        await expect(
+            ctx.unary(json('waitForever'), undefined, { timeoutMs: 50 }),
+        ).rejects.toMatchObject({
+            code: 'TIMEOUT',
+            message: 'the call did not finish within 50ms',
+        });
+        expect(Date.now() - started).toBeGreaterThanOrEqual(45);
+        await waitFor(() => state.waitForeverAborted === 1);
+        expect(errors).toEqual(['TIMEOUT']);
+    });
+
+    test('the client timeout applies to every call, and a call can override it', async () => {
+        const { ctx } = await setup(transport, undefined, { timeoutMs: 50 });
+        await expect(
+            ctx.unary(json('waitForever'), undefined),
+        ).rejects.toMatchObject({ code: 'TIMEOUT' });
+        // calls that finish in time are unaffected
+        expect(await ctx.unary(json<Num, Num>('echo'), { n: 1 })).toEqual({
+            n: 1,
+        });
+        // 0 turns the client's timeout off for this call
+        const controller = new AbortController();
+        const untimed = ctx.unary(json('waitForever'), undefined, {
+            timeoutMs: 0,
+            signal: controller.signal,
+        });
+        await sleep(120);
+        controller.abort();
+        await expect(untimed).rejects.toMatchObject({ code: 'CANCELLED' });
+        // a longer timeout for one call
+        const longer = ctx.unary(json('waitForever'), undefined, {
+            timeoutMs: 150,
+        });
+        const started = Date.now();
+        await expect(longer).rejects.toMatchObject({ code: 'TIMEOUT' });
+        expect(Date.now() - started).toBeGreaterThanOrEqual(140);
+    });
+
+    test('an input stream times out if its result has not arrived', async () => {
+        const { ctx } = await setup(transport);
+        const call = ctx.inStream(json<Num, Num>('sum'), { timeoutMs: 50 });
+        await call.send({ n: 1 });
+        // never ended
+        await expect(call.result).rejects.toMatchObject({ code: 'TIMEOUT' });
+        // the call is over, so more input is rejected
+        await expect(call.send({ n: 2 })).rejects.toThrow('the call has ended');
+    });
+
+    test('an input stream that finishes in time is unaffected', async () => {
+        const { ctx } = await setup(transport, undefined, { timeoutMs: 500 });
+        const call = ctx.inStream(json<Num, Num>('sum'));
+        await call.send({ n: 1 });
+        await call.send({ n: 2 });
+        expect(await call.end()).toEqual({ n: 3 });
+    });
+
+    test('output streams have no timeout', async () => {
+        const { ctx } = await setup(transport, undefined, { timeoutMs: 20 });
+        const items: number[] = [];
+        for await (const item of ctx.outStream(
+            json<{ max: number }, Num>('countTo'),
+            {
+                max: 3,
+            },
+        )) {
+            items.push(item.n);
+            await sleep(30);
+        }
+        expect(items).toEqual([1, 2, 3]);
+    });
+});
 
 describe.each(['http', 'ws'] as const)('%s dispatcher', (transport) => {
     test('unary', async () => {
