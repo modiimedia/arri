@@ -880,6 +880,96 @@ describe.each(['http', 'ws'] as const)(
     },
 );
 
+describe('rejected WebSocket connections', () => {
+    async function rejectingServer() {
+        const server = await serve(undefined, {
+            onConnectionOpen({ request }) {
+                if (!new URL(request.url).searchParams.get('token')) {
+                    throw defineError('UNAUTHENTICATED', {
+                        message: 'missing token',
+                    });
+                }
+            },
+        });
+        cleanup.push(server.close);
+        return server;
+    }
+
+    function client(port: number, query = '') {
+        const ctx = new ArriClientContext({
+            transport: 'ws',
+            wsUrl: `ws://127.0.0.1:${port}/arri/ws${query}`,
+        });
+        cleanup.push(() => ctx.close());
+        return ctx;
+    }
+
+    test("calls fail with the server's error instead of CONNECTION_ERROR", async () => {
+        const { port } = await rejectingServer();
+        const ctx = client(port);
+        await expectError(ctx.unary(json('ping'), undefined), {
+            code: 'UNAUTHENTICATED',
+            message: 'missing token',
+        });
+        // a new socket for the next call, rejected the same way
+        await expectError(ctx.unary(json('ping'), undefined), {
+            code: 'UNAUTHENTICATED',
+        });
+        const accepted = client(port, '?token=abc');
+        expect(await accepted.unary(json('ping'), undefined)).toBeUndefined();
+    });
+
+    test('output streams do not reconnect after a rejection', async () => {
+        const { port } = await rejectingServer();
+        const ctx = client(port);
+        let opens = 0;
+        const stream = ctx.outStream(
+            json<{ max: number }, Num>('countTo'),
+            { max: 3 },
+            { onOpen: () => opens++ },
+        );
+        await expectError(
+            (async () => {
+                for await (const _ of stream) {
+                    // nothing arrives
+                }
+            })(),
+            { code: 'UNAUTHENTICATED' },
+        );
+        expect(opens).toBe(0);
+    });
+
+    test('a socket the server closes without a reason gets CONNECTION_ERROR with the close details', async () => {
+        const ws = nodeAdapter({
+            hooks: {
+                upgrade: () => ({ protocol: WEBSOCKET_SUBPROTOCOL }) as never,
+                open(peer) {
+                    peer.send(encodeMessage({ type: 'CONNECTION_START' }));
+                    setTimeout(() => peer.close(4000, 'bye'), 20);
+                },
+            },
+        });
+        const httpServer = createServer();
+        httpServer.on('upgrade', (req, socket, head) => {
+            void ws.handleUpgrade(req, socket, head);
+        });
+        await new Promise<void>((res) =>
+            httpServer.listen(0, '127.0.0.1', res),
+        );
+        cleanup.push(async () => {
+            await ws.closeAll?.();
+            httpServer.closeAllConnections();
+            await new Promise((res) => httpServer.close(res));
+        });
+        const { port } = httpServer.address() as AddressInfo;
+        const err = await expectError(
+            client(port).unary(json('ping'), undefined),
+            { code: 'CONNECTION_ERROR' },
+        );
+        expect(err.data).toEqual({ closeCode: 4000, closeReason: 'bye' });
+    });
+});
+
 describe('missed heartbeats', () => {
     test('[http] a stream silent for two intervals is lost, and reconnects', async () => {
         let requests = 0;

@@ -53,16 +53,17 @@ Nothing else may be listening on port 2020, including a running `arri dev`, or t
 
 ### Configuration
 
-| Setting                                  | Value                                  | Why                                                                                              |
-| ---------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| App version (`info.version`)             | `10`                                   | Clients send it as `client-version`, and the [headers](#headers) tests check it.                 |
-| HTTP prefix                              | `/rpcs`                                | Checks that clients take paths from the app definition instead of building them.                 |
-| WebSocket path                           | `/rpcs/arri/ws`                        | Same as above, for the WebSocket endpoint.                                                       |
-| Heartbeat interval (both transports)     | `500` ms                               | Clients treat 2 silent intervals (1000ms) as a dead connection. Keeps the idle-stream test fast. |
-| Allowed browser origin (both transports) | `https://allowed.arri.test`            | The only origin the CORS and WebSocket [origin](#browser-origins) tests allow.                   |
-| CORS exposed headers                     | `x-request-id`                         | Checks that configured headers are exposed along with Arri's own.                                |
-| HTTP logical connection idle timeout     | `1000` ms                              | Lets a test wait for a logical connection to expire.                                             |
-| Extra definition                         | `ManuallyAddedModel { hello: string }` | A type registered without any procedure using it. Must appear in the app definition.             |
+| Setting                                  | Value                                  | Why                                                                                                                                                                                                                              |
+| ---------------------------------------- | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| App version (`info.version`)             | `10`                                   | Clients send it as `client-version`, and the [headers](#headers) tests check it.                                                                                                                                                 |
+| HTTP prefix                              | `/rpcs`                                | Checks that clients take paths from the app definition instead of building them.                                                                                                                                                 |
+| WebSocket path                           | `/rpcs/arri/ws`                        | Same as above, for the WebSocket endpoint.                                                                                                                                                                                       |
+| Heartbeat interval (both transports)     | `500` ms                               | Clients treat 2 silent intervals (1000ms) as a dead connection. Keeps the idle-stream test fast.                                                                                                                                 |
+| Allowed browser origin (both transports) | `https://allowed.arri.test`            | The only origin the CORS and WebSocket [origin](#browser-origins) tests allow.                                                                                                                                                   |
+| CORS exposed headers                     | `x-request-id`                         | Checks that configured headers are exposed along with Arri's own.                                                                                                                                                                |
+| Rejected WebSocket connections           | `?reject-connection={code}`            | A socket whose URL has this query parameter, with `UNAUTHENTICATED` or `PERMISSION_DENIED`, is [rejected](#rejected-websocket-connections) after the handshake with that code and the message `connection rejected with {code}`. |
+| HTTP logical connection idle timeout     | `1000` ms                              | Lets a test wait for a logical connection to expire.                                                                                                                                                                             |
+| Extra definition                         | `ManuallyAddedModel { hello: string }` | A type registered without any procedure using it. Must appear in the app definition.                                                                                                                                             |
 
 Every call goes through middleware that requires a non-empty `x-test-header` header and otherwise fails with `UNAUTHENTICATED` (`Missing test auth header 'x-test-header'`). It runs before the handler, so a stream that fails it never starts.
 
@@ -312,6 +313,15 @@ These run once, with raw HTTP requests, since no client lets you set `Origin`. R
 | [HTTP] the server's own origin               | `POST /rpcs/tests/nested/empty-params-request` with `Origin: http://127.0.0.1:2020` succeeds.                                                                                                                                                                                               |
 | [HTTP] errors carry CORS headers             | `POST /rpcs/tests/send-object` from the allowed origin, without `x-test-header`. The response is `401`, allows the origin, and exposes `heartbeat-interval` and `x-request-id`.                                                                                                             |
 | [WebSocket] only allowed origins can connect | Raw upgrade requests to `/rpcs/arri/ws`: from the allowed origin, from the server's own origin, and without an `Origin` the upgrade succeeds (`101`). From another origin it's rejected with `403`.                                                                                         |
+
+### Rejected WebSocket Connections
+
+WebSocket clients only. The server [rejects a connection](/specifications/arri_rpc_ws.md#rejecting-connections) by sending a connection-level `ERROR` and closing the socket with `1008`.
+
+| Scenario                                         | Steps and expectations                                                                                                                                                                                                                                             |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| calls fail with the server's error               | A client whose WebSocket URL ends with `?reject-connection=UNAUTHENTICATED`. `tests.nested.emptyParamsRequest` fails with `UNAUTHENTICATED` and the message `connection rejected with UNAUTHENTICATED`, not `CONNECTION_ERROR`. The same with `PERMISSION_DENIED`. |
+| output streams don't reconnect after a rejection | With `?reject-connection=UNAUTHENTICATED`, `tests.streamMessages` fails with `UNAUTHENTICATED` and never opens.                                                                                                                                                    |
 
 ### App Definition
 

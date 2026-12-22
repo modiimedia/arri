@@ -63,6 +63,11 @@ class Socket {
     isGoingAway = false;
     isClosed = false;
     private nextReqId = 1;
+    /**
+     * A connection-level ERROR that was the last message received. If the socket closes right after
+     * one, the server rejected the connection, and its calls fail with that error.
+     */
+    private rejection: ArriClientError | undefined;
     private readonly ws: WebSocket;
     private readonly watchdog = new HeartbeatWatchdog((silentForMs) =>
         this.close(
@@ -86,6 +91,10 @@ class Socket {
                     reject(
                         new ArriClientError('CONNECTION_ERROR', {
                             message: `WebSocket closed before it opened (code ${event.code})`,
+                            data: {
+                                closeCode: event.code,
+                                closeReason: event.reason,
+                            },
                         }),
                     ),
                 { once: true },
@@ -98,9 +107,14 @@ class Socket {
         this.ws.addEventListener('close', (event) => {
             const reason = event.reason ? `: ${event.reason}` : '';
             this.handleClosed(
-                new ArriClientError('CONNECTION_ERROR', {
-                    message: `WebSocket closed (code ${event.code})${reason}`,
-                }),
+                this.rejection ??
+                    new ArriClientError('CONNECTION_ERROR', {
+                        message: `WebSocket closed (code ${event.code})${reason}`,
+                        data: {
+                            closeCode: event.code,
+                            closeReason: event.reason,
+                        },
+                    }),
             );
         });
     }
@@ -171,7 +185,15 @@ class Socket {
             }
             return;
         }
-        this.route(parsed.value);
+        const msg = parsed.value;
+        this.rejection =
+            msg.type === 'ERROR' && msg.reqId === undefined
+                ? (errorFromBody(msg.body) ??
+                  new ArriClientError('INVALID_RESPONSE', {
+                      message: 'received an invalid ERROR message',
+                  }))
+                : undefined;
+        this.route(msg);
     }
 
     private route(msg: ServerMessage) {
@@ -188,7 +210,8 @@ class Socket {
             case 'HEARTBEAT':
                 return;
             case 'ERROR': {
-                // without a req-id it's about the connection, not a call
+                // Without a req-id it's about the connection, not a call. If the socket closes next,
+                // it's why (see `rejection`)
                 if (msg.reqId === undefined) return;
                 const error =
                     errorFromBody(msg.body) ??

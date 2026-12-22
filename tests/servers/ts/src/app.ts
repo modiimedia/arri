@@ -38,6 +38,17 @@ app.transport(
         path: '/rpcs/arri/ws',
         heartbeatIntervalMs: HEARTBEAT_INTERVAL_MS,
         allowedOrigins: [ALLOWED_ORIGIN],
+        onConnectionOpen({ request }) {
+            // lets clients test how they report rejected connections
+            const code = new URL(request.url).searchParams.get(
+                'reject-connection',
+            );
+            if (code === 'UNAUTHENTICATED' || code === 'PERMISSION_DENIED') {
+                throw defineError(code, {
+                    message: `connection rejected with ${code}`,
+                });
+            }
+        },
     }),
 );
 

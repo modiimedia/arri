@@ -1512,6 +1512,49 @@ describe('browser origins', () => {
     });
 });
 
+describe('rejected WebSocket connections', () => {
+    function rejectedClient(code: string) {
+        return new TestClient({
+            baseUrl,
+            headers,
+            transport: 'ws',
+            wsUrl: `ws://127.0.0.1:2020/rpcs/arri/ws?reject-connection=${code}`,
+        });
+    }
+
+    test.each(['UNAUTHENTICATED', 'PERMISSION_DENIED'])(
+        "calls fail with the server's error (%s)",
+        async (code) => {
+            const rejected = rejectedClient(code);
+            const err = await expectClientError(
+                rejected.tests.nested.emptyParamsRequest(),
+                code,
+            );
+            expect(err.message).toBe(`connection rejected with ${code}`);
+            await rejected.close();
+        },
+    );
+
+    test("output streams don't reconnect after a rejection", async () => {
+        const rejected = rejectedClient('UNAUTHENTICATED');
+        let opens = 0;
+        const stream = rejected.tests.streamMessages(
+            { channelId: '1' },
+            { onOpen: () => opens++ },
+        );
+        await expectClientError(
+            (async () => {
+                for await (const _ of stream) {
+                    // nothing arrives
+                }
+            })(),
+            'UNAUTHENTICATED',
+        );
+        expect(opens).toBe(0);
+        await rejected.close();
+    });
+});
+
 test('arri.describe returns the app definition', async () => {
     const res = await fetch(`${baseUrl}/rpcs/arri/describe`, {
         method: 'POST',

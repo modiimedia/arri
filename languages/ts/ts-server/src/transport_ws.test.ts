@@ -629,16 +629,54 @@ describe('handshake', () => {
         });
     });
 
-    test('a failing onConnectionOpen closes the socket', async () => {
+    test('a failing onConnectionOpen sends INTERNAL and closes the socket with 1011', async () => {
         const server = await setup({
             onConnectionOpen() {
-                throw new Error('database unavailable');
+                throw new Error('database password is hunter2');
             },
         });
         const client = await server.connect();
         const closed = await client.closed;
         expect(closed.code).toBe(1011);
+        const errors = client.messages.filter((m) => m.type === 'ERROR');
+        expect(errors).toHaveLength(1);
+        expect(errors[0]!.reqId).toBe(undefined);
+        // the original error isn't sent to the client
+        expect(decode(errors[0])).toEqual({
+            code: 'INTERNAL',
+            message: 'connection setup failed',
+        });
         expect(server.app.connectionCount).toBe(0);
+    });
+
+    test('an ArriError from onConnectionOpen rejects the connection with that error', async () => {
+        const server = await setup({
+            onConnectionOpen() {
+                throw defineError('UNAUTHENTICATED', {
+                    message: 'missing session cookie',
+                });
+            },
+        });
+        server.app.rpc(
+            'ping',
+            defineRpc({ input: undefined, output: undefined, handler() {} }),
+        );
+        const client = await server.connect();
+        // sent while onConnectionOpen is running. It never reaches the procedure
+        client.invoke('1', 'ping');
+        const closed = await client.closed;
+        expect(closed).toEqual({
+            code: 1008,
+            reason: 'missing session cookie',
+        });
+        expect(client.messages.map((m) => m.type)).toEqual([
+            'CONNECTION_START',
+            'ERROR',
+        ]);
+        expect(decode(client.messages[1])).toMatchObject({
+            code: 'UNAUTHENTICATED',
+            message: 'missing session cookie',
+        });
     });
 });
 

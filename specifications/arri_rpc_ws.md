@@ -80,13 +80,28 @@ Servers may limit the size of a message. A message over the limit is rejected wi
 
 Either side may close the socket at any time.
 
-| Close code | Used when                                                                                                  |
-| ---------- | ---------------------------------------------------------------------------------------------------------- |
-| `1000`     | Normal closure.                                                                                            |
-| `1001`     | The server is shutting down. Servers send `GOAWAY` first and close the socket once in-flight calls finish. |
-| `1011`     | The server failed to set up the connection after the handshake.                                            |
+| Close code | Used when                                                                                                    |
+| ---------- | ------------------------------------------------------------------------------------------------------------ |
+| `1000`     | Normal closure.                                                                                              |
+| `1001`     | The server is shutting down. Servers send `GOAWAY` first and close the socket once in-flight calls finish.   |
+| `1008`     | The server rejected the connection after the handshake. See [Rejecting Connections](#rejecting-connections). |
+| `1011`     | The server failed to set up the connection after the handshake.                                              |
 
 Close reasons are informational only and limited to 123 bytes by RFC 6455.
+
+### Rejecting Connections
+
+Browsers don't let pages see why a WebSocket handshake failed: a rejected upgrade and a network failure look the same. So servers should reject clients after the handshake rather than during it, whenever the client should be able to tell why:
+
+1. Complete the handshake and send `CONNECTION_START` as usual.
+2. Send a [connection-level](/specifications/arri_rpc.md#connection-level-errors) `ERROR` describing why, e.g. `UNAUTHENTICATED` or `PERMISSION_DENIED`.
+3. Close the socket with `1008`, or `1011` if the server failed to set up the connection (with the code `INTERNAL`).
+
+The server ignores any calls the client sent before the socket closed. Clients fail every call on the socket with the error, including ones still waiting for the socket to open. Output streams reconnect only if the error's code is one they reconnect after (e.g. `UNAVAILABLE`); after `UNAUTHENTICATED` or `PERMISSION_DENIED` they stop.
+
+If the socket closes without such an error, clients fail its calls with `CONNECTION_ERROR`. Clients should include the close code and reason in the error, for debugging.
+
+Servers may still reject upgrades during the handshake, e.g. for a disallowed [origin](#origin-checks) or an unknown path. Clients that can see the handshake response should map its status to an error code as described in [HTTP Status Codes to Error Codes](/specifications/arri_rpc_http.md#http-status-codes-to-error-codes); browsers can only report `CONNECTION_ERROR`.
 
 ## Heartbeats
 
@@ -103,5 +118,3 @@ None. Arri headers are carried inside Arri messages, never as WebSocket or HTTP 
 None.
 
 ## Open Questions
-
-- **Upgrade-time rejections**: Whether rejections during the handshake should carry an Arri error body, so clients can report a proper error code rather than a generic connection failure.

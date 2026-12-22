@@ -406,6 +406,7 @@ An `ERROR` without a `req-id` is a connection-level error. This is used when a s
 - When a message fails to parse, receivers should still try to recover its `req-id` so that the error can be reported for the correct call instead of leaving that call hanging.
 - If the transport's framing is intact, a message that fails to parse is not fatal and the connection may continue.
 - If the framing itself is broken (e.g. an invalid length prefix), the receiver can no longer locate message boundaries and should close the connection.
+- A server that rejects a connection (for example, because the client isn't authenticated) sends a connection-level `ERROR` describing why, then closes the connection. A client whose connection closes right after a connection-level `ERROR` fails that connection's calls with that error, instead of a generic connection failure. How each transport binding rejects connections is described in its own specification.
 
 ## Versioning
 

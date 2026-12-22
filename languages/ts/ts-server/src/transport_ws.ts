@@ -7,6 +7,7 @@ import type { WsTransportDefinition } from '@arrirpc/type-defs';
 import type { Hooks, Message, Peer } from 'crossws';
 
 import { type AllowedOrigins, isRequestOriginAllowed } from './cors';
+import { ArriError } from './errors';
 import { Connection, TransportAdapter, TransportHost } from './transport';
 import {
     DEFAULT_HEARTBEAT_INTERVAL_MS,
@@ -29,6 +30,7 @@ const MAX_CLOSE_REASON_BYTES = 123;
 
 /** RFC 6455 close codes */
 const CLOSE_CODE_GOING_AWAY = 1001;
+const CLOSE_CODE_POLICY_VIOLATION = 1008;
 const CLOSE_CODE_INTERNAL_ERROR = 1011;
 
 export interface WebSocketAdapterOptions {
@@ -55,15 +57,22 @@ export interface WebSocketAdapterOptions {
     allowedOrigins?: AllowedOrigins;
     /**
      * Runs for every upgrade request before the connection opens. Return a `Response` to reject the
-     * upgrade (e.g. a 401 when credentials are missing).
+     * upgrade before any socket opens.
+     *
+     * Browsers don't let pages see why an upgrade failed, so clients there only get a
+     * `CONNECTION_ERROR`. To reject a client in a way it can report (e.g. missing credentials),
+     * throw an `ArriError` from {@link onConnectionOpen} instead.
      */
     onUpgradeRequest?: (request: Request) => MaybePromise<Response | void>;
     /**
      * Runs once the connection is open, with the upgrade request that started it. Messages that
      * arrive before this resolves are held until it does, so anything set on `connection.data` here
      * is available to every call on the socket, as `call.connection.data`. Browsers only send cookies
-     * and auth headers with the upgrade request, so this is where to keep them for middleware. If it
-     * throws, the socket is closed.
+     * and auth headers with the upgrade request, so this is where to keep them for middleware.
+     *
+     * Throw an `ArriError` to reject the connection (e.g. `UNAUTHENTICATED`): the client receives it
+     * as a connection-level ERROR, the socket is closed with 1008, and the client fails its calls with
+     * that error. Any other error is sent as `INTERNAL`, and the socket is closed with 1011.
      */
     onConnectionOpen?: (
         event: WebSocketConnectionOpenEvent,
@@ -229,12 +238,22 @@ export class WebSocketAdapter implements TransportAdapter {
                     request: peer.request,
                 }),
             )
-            .catch(() => {
+            .catch((err: unknown) => {
+                const isRejection = err instanceof ArriError;
+                const error = isRejection
+                    ? err
+                    : new ArriError('INTERNAL', {
+                          message: 'connection setup failed',
+                      });
                 this.removeSocket(peer.id);
-                connection.close('connection setup failed');
+                connection.close(error.message);
+                // the client fails its calls with this error, rather than a CONNECTION_ERROR
+                peer.send(encodeMessage(error.toMessage(undefined)));
                 peer.close(
-                    CLOSE_CODE_INTERNAL_ERROR,
-                    'connection setup failed',
+                    isRejection
+                        ? CLOSE_CODE_POLICY_VIOLATION
+                        : CLOSE_CODE_INTERNAL_ERROR,
+                    truncateCloseReason(error.message),
                 );
             });
         peer.send(
