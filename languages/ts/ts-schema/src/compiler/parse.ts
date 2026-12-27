@@ -367,11 +367,12 @@ export function bigIntTemplate(
     input: TemplateInput<SchemaFormType>,
     isUnsigned: boolean,
 ): string {
+    input.subFunctions.$intStringPattern = `const $intStringPattern = ${integerStringPattern};`;
     const min = isUnsigned ? uint64Min : int64Min;
     const max = isUnsigned ? uint64Max : int64Max;
     const { val, targetVal, instancePath, schemaPath } = input;
     const template = `if (typeof ${val} === 'bigint' || Number.isInteger(${val}) ||
-        (typeof ${val} === 'string' && ${integerStringPattern}.test(${val}))) {
+        (typeof ${val} === 'string' && $intStringPattern.test(${val}))) {
         const parsed = BigInt(${val});
         if (parsed >= ${min}n && parsed <= ${max}n) {
             ${targetVal} = parsed;
