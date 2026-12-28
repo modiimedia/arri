@@ -1,7 +1,8 @@
 /**
- * Single consumer async iterable fed by push().
+ * Single consumer async iterable fed by push(). The connection limits how many items may wait in it
+ * (`maxQueuedInputItems`).
  *
- * TODO: bound the queue and expose backpressure to the transport.
+ * TODO: expose backpressure to the transport, so clients slow down instead of failing.
  */
 export class InputStream<T> implements AsyncIterable<T> {
     private readonly items: T[] = [];
@@ -11,6 +12,13 @@ export class InputStream<T> implements AsyncIterable<T> {
     };
     private isEnded = false;
     private failure?: { error: unknown };
+
+    /**
+     * Items pushed that the consumer hasn't read yet
+     */
+    get queuedCount(): number {
+        return this.items.length;
+    }
 
     push(item: T): void {
         if (this.isEnded) return;

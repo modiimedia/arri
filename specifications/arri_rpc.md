@@ -278,6 +278,7 @@ The client and server streams are independent. Either side's messages may be int
 - The server may send `ERROR` at any point, which terminates the call. The client must then stop sending messages for that call, and the server discards any of the client's messages for that call that arrive afterwards.
 - A `CANCEL` from the client terminates the call. The server should stop executing the procedure.
 - If a connection is closed, every call on that connection is terminated.
+- Servers should limit how many input stream items a call may have waiting for the procedure to read them. A call whose client sends more fails with `RATE_LIMITED`. Until there is [flow control](#open-questions), this keeps a slow procedure from having to buffer unbounded input.
 
 ## Connection Liveness
 
@@ -439,7 +440,7 @@ The following have been discussed but not yet decided:
 
 - **Framing**: Bindings that carry messages over a byte stream (e.g. TCP, HTTP request/response bodies) need a way to delimit messages. Arri plans to define a standard framing (likely a length prefix) with a maximum frame size.
 - **Binary heads**: A compact binary head for high-volume message types (`STREAM_DATA`, `STREAM_END`, `CANCEL`, `HEARTBEAT`), negotiated per connection. Deferred until after v1.
-- **Flow control**: Per-stream flow control for bindings where many streams share a single connection. Deferred until after v1.
+- **Flow control**: Per-stream flow control for bindings where many streams share a single connection, so clients slow down instead of hitting a server's input limit. Deferred until after v1.
 - **Trailers**: Allowing custom headers on the server's final `STREAM_END`.
 - **Typed error declarations**: Whether error types are declared per procedure, shared across an app, or both.
 - **Version negotiation**: What a server sends when it receives a message with an unsupported protocol version.

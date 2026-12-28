@@ -42,7 +42,17 @@ export interface ArriAppOptions {
      * (`a.compile()`) where the runtime allows `new Function()`, interpreted validators where it doesn't.
      */
     validatorMode?: ValidatorMode;
+    /**
+     * How many input stream items a call may have waiting for its handler to read them. A client
+     * that sends more fails the call with `RATE_LIMITED`, so a slow handler can't be made to buffer
+     * unbounded input. Applies to input and bidirectional streams. Defaults to 1000. `Infinity`
+     * turns the limit off.
+     */
+    maxQueuedInputItems?: number;
 }
+
+/** See {@link ArriAppOptions.maxQueuedInputItems} */
+export const DEFAULT_MAX_QUEUED_INPUT_ITEMS = 1000;
 
 export interface StopOptions {
     /**
@@ -98,8 +108,20 @@ export class ArriApp {
             jsonCodec,
             ...(options.codecs ?? []),
         ]);
+        const maxQueuedInputItems =
+            options.maxQueuedInputItems ?? DEFAULT_MAX_QUEUED_INPUT_ITEMS;
+        if (
+            !(maxQueuedInputItems >= 1) ||
+            (!Number.isInteger(maxQueuedInputItems) &&
+                maxQueuedInputItems !== Infinity)
+        ) {
+            throw new Error(
+                `maxQueuedInputItems must be a positive integer or Infinity, got ${maxQueuedInputItems}`,
+            );
+        }
         this.connectionContext = {
             codecs,
+            maxQueuedInputItems,
             getRpc: (name) => this.getPreparedRpc(name),
             isAccepting: () =>
                 this._state === 'idle' || this._state === 'running',

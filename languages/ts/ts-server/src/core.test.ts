@@ -761,6 +761,99 @@ describe.each(['compiled', 'interpreted'] as const)(
                 });
             });
 
+            describe('queued input limit', () => {
+                function setupWithLimit(maxQueuedInputItems: number) {
+                    const app = new ArriApp({
+                        validatorMode,
+                        maxQueuedInputItems,
+                    });
+                    const transport = new TestAdapter();
+                    app.transport(transport);
+                    return { app, client: transport.connect() };
+                }
+
+                test('a client that sends more than the handler has read fails with RATE_LIMITED', async () => {
+                    const { app, client } = setupWithLimit(3);
+                    const reading = deferred();
+                    let signal: AbortSignal | undefined;
+                    app.rpc(
+                        'slowSum',
+                        defineInStreamRpc({
+                            input: Num,
+                            output: Num,
+                            async handler(input, call) {
+                                signal = call.signal;
+                                // never reads
+                                await reading.promise;
+                                return { n: 0 };
+                            },
+                        }),
+                    );
+                    await client.invoke('1', 'slowSum');
+                    await client.startStream('1');
+                    for (const n of [1, 2, 3])
+                        await client.sendData('1', { n });
+                    await sleep(5);
+                    expect(client.messagesFor('1')).toStrictEqual([]);
+                    await client.sendData('1', { n: 4 });
+                    const end = decode(await client.waitForEnd('1'));
+                    expect(end).toStrictEqual({
+                        code: 'RATE_LIMITED',
+                        message:
+                            'more than 3 input items are waiting for "slowSum" to read them',
+                    });
+                    expect(signal?.aborted).toBe(true);
+                    reading.resolve();
+                });
+
+                test('a handler that keeps reading is never limited', async () => {
+                    const { app, client } = setupWithLimit(2);
+                    app.rpc('sum', sum);
+                    await client.invoke('1', 'sum');
+                    await client.startStream('1');
+                    for (let n = 1; n <= 20; n++) {
+                        await client.sendData('1', { n });
+                    }
+                    await client.endStream('1');
+                    expect(decode(await client.waitForEnd('1'))).toStrictEqual({
+                        n: 210,
+                    });
+                });
+
+                test('applies to bidirectional streams too', async () => {
+                    const { app, client } = setupWithLimit(1);
+                    app.rpc(
+                        'neverReads',
+                        defineDuplexStreamRpc({
+                            input: Num,
+                            output: Num,
+                            // eslint-disable-next-line require-yield
+                            async *handler(_, call) {
+                                await untilAborted(call.signal);
+                            },
+                        }),
+                    );
+                    await client.invoke('1', 'neverReads');
+                    await client.startStream('1');
+                    await client.sendData('1', { n: 1 });
+                    await client.sendData('1', { n: 2 });
+                    expect(decode(await client.waitForEnd('1')).code).toBe(
+                        'RATE_LIMITED',
+                    );
+                });
+
+                test('the limit must be a positive integer or Infinity', () => {
+                    for (const value of [0, -1, 1.5, NaN]) {
+                        expect(
+                            () => new ArriApp({ maxQueuedInputItems: value }),
+                        ).toThrow('maxQueuedInputItems');
+                    }
+                    expect(
+                        () => new ArriApp({ maxQueuedInputItems: Infinity }),
+                    ).not.toThrow();
+                });
+            });
+
             test('an invalid item terminates the call and aborts the handler', async () => {
                 const { app, client } = setup();
                 let signal: AbortSignal | undefined;

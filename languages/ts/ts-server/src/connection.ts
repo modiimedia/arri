@@ -37,6 +37,8 @@ export interface ConnectionContext {
     getRpc(rpcName: string): PreparedRpc | undefined;
     isAccepting(): boolean;
     readonly codecs: CodecRegistry;
+    /** See `ArriAppOptions.maxQueuedInputItems` */
+    readonly maxQueuedInputItems: number;
     onClose(connection: ArriConnection, event: ConnectionCloseEvent): void;
 }
 
@@ -370,6 +372,15 @@ export class ArriConnection implements Connection {
         );
         if (!decoded.ok) {
             return this.fail(call, invalidInputError(decoded.error));
+        }
+        const limit = this.context.maxQueuedInputItems;
+        if (call.input!.queuedCount >= limit) {
+            return this.fail(
+                call,
+                new ArriError('RATE_LIMITED', {
+                    message: `more than ${limit} input items are waiting for "${call.ctx.rpcName}" to read them`,
+                }),
+            );
         }
         call.input!.push(decoded.value);
     }
