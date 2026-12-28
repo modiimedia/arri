@@ -1,4 +1,4 @@
-import { a } from '../_index';
+import { a, type ASchema } from '../_index';
 import { compile } from '../compile';
 import { validationTestSuites } from '../testSuites';
 
@@ -495,4 +495,117 @@ it('uses strict properly', () => {
     expect(LooseSchema.validate(inputWithAdditionalFields)).toBe(true);
     expect(StrictSchema.validate(input)).toBe(true);
     expect(StrictSchema.validate(inputWithAdditionalFields)).toBe(false);
+});
+
+describe('compiled validation parity', () => {
+    describe.each([
+        ['int64', a.int64(), -9223372036854775808n, 9223372036854775807n],
+        ['uint64', a.uint64(), 0n, 18446744073709551615n],
+    ] as const)('%s bounds', (_name, Schema, min, max) => {
+        test.each([
+            [min, true],
+            [max, true],
+            [min - 1n, false],
+            [max + 1n, false],
+            [0, false],
+            ['0', false],
+            [null, false],
+        ])('validates %s as %s', (value, expected) => {
+            expect(a.validate(Schema, value)).toBe(expected);
+            expect(compile(Schema).validate(value)).toBe(expected);
+        });
+
+        const Nullable = a.nullable(Schema);
+        const ObjectSchema = a.object({
+            before: a.string(),
+            value: Nullable,
+            after: a.boolean(),
+        });
+        const Compiled = compile(ObjectSchema);
+        test.each([
+            [{ before: 'ok', value: null, after: true }, true],
+            [{ before: 'ok', value: min, after: true }, true],
+            [{ before: 'ok', value: max, after: true }, true],
+            [{ before: 123, value: null, after: true }, false],
+            [{ before: 123, value: min, after: true }, false],
+            [{ before: 'ok', value: null, after: 'bad' }, false],
+            [{ before: 'ok', value: min, after: 'bad' }, false],
+            [{ before: 'ok', value: min - 1n, after: true }, false],
+            [{ before: 'ok', value: max + 1n, after: true }, false],
+            [null, false],
+        ])(
+            'keeps nullable checks inside their object property: %s',
+            (value, expected) => {
+                expect(a.validate(ObjectSchema, value)).toBe(expected);
+                expect(Compiled.validate(value)).toBe(expected);
+            },
+        );
+    });
+
+    function testUnion<T>(name: string, Schema: ASchema<T>, valid: T) {
+        describe(name, () => {
+            test.each([
+                null,
+                undefined,
+                0,
+                'x',
+                {},
+                { x: 123 },
+                { kind: 'x', value: 123 },
+            ])('rejects malformed input without throwing: %s', (value) => {
+                expect(a.validate(Schema, value)).toBe(false);
+                expect(compile(Schema).validate(value)).toBe(false);
+            });
+            it('accepts a valid variant', () => {
+                expect(a.validate(Schema, valid)).toBe(true);
+                expect(compile(Schema).validate(valid)).toBe(true);
+            });
+            const Nullable = a.nullable(Schema);
+            const ObjectSchema = a.object({
+                before: a.string(),
+                value: Nullable,
+                after: a.boolean(),
+            });
+            const Compiled = compile(ObjectSchema);
+            test.each([
+                [{ before: 'ok', value: null, after: true }, true],
+                [{ before: 'ok', value: valid, after: true }, true],
+                [{ before: 123, value: null, after: true }, false],
+                [{ before: 123, value: valid, after: true }, false],
+                [{ before: 'ok', value: null, after: 'bad' }, false],
+                [{ before: 'ok', value: valid, after: 'bad' }, false],
+                [{ before: 'ok', value: {}, after: true }, false],
+                [null, false],
+            ])(
+                'keeps nullable checks inside their object property: %s',
+                (value, expected) => {
+                    expect(a.validate(ObjectSchema, value)).toBe(expected);
+                    expect(Compiled.validate(value)).toBe(expected);
+                },
+            );
+            it('supports null at the root and inside containers', () => {
+                expect(compile(Nullable).validate(null)).toBe(true);
+                const ArraySchema = a.array(Nullable);
+                const RecordSchema = a.record(Nullable);
+                expect(compile(ArraySchema).validate([null, valid])).toBe(true);
+                expect(compile(ArraySchema).validate([null, {}])).toBe(false);
+                expect(
+                    compile(RecordSchema).validate({
+                        first: null,
+                        second: valid,
+                    }),
+                ).toBe(true);
+                expect(
+                    compile(RecordSchema).validate({ first: null, second: {} }),
+                ).toBe(false);
+            });
+        });
+    }
+
+    testUnion('external union', a.union({ x: a.string() }), { x: 'ok' });
+    testUnion(
+        'adjacent union',
+        a.union({ x: a.string() }, { tagKey: 'kind', valueKey: 'value' }),
+        { kind: 'x' as const, value: 'ok' },
+    );
 });

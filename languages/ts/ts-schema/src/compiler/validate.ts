@@ -149,10 +149,10 @@ function bigIntTemplate(
     isUnsigned = false,
 ) {
     const mainTemplate = isUnsigned
-        ? `typeof ${input.val} === 'bigint' && ${input.val} >= BigInt("0")`
+        ? `typeof ${input.val} === 'bigint' && ${input.val} >= BigInt("0") && ${input.val} <= BigInt("18446744073709551615")`
         : `typeof ${input.val} === 'bigint' && ${input.val} < BigInt("9223372036854775808") && ${input.val} > BigInt("-9223372036854775809")`;
     if (input.schema.isNullable) {
-        return `(${mainTemplate}) || ${input.val} === null`;
+        return `((${mainTemplate}) || ${input.val} === null)`;
     }
     return mainTemplate;
 }
@@ -325,7 +325,7 @@ function unionTemplateExternallyTagged(
             );
             parts.push(')');
         }
-        const mainTemplate = `typeof ${inputName} === 'object' && (${parts.join('')})`;
+        const mainTemplate = `typeof ${inputName} === 'object' && ${inputName} !== null && (${parts.join('')})`;
         return mainTemplate;
     }
     const fnName = refFunctionName('validate', input.schema.metadata?.id ?? '');
@@ -339,7 +339,7 @@ function unionTemplateExternallyTagged(
         mainTemplate = `${fnName}(${input.val})`;
     }
     if (input.schema.isNullable) {
-        return `${input.val} === null || (${mainTemplate})`;
+        return `(${input.val} === null || (${mainTemplate}))`;
     }
     return mainTemplate;
 }
@@ -415,7 +415,7 @@ function unionTemplateInternallyTaggedWithValueKey(
             );
             parts.push(')');
         }
-        const mainTemplate = `typeof ${inputName} === 'object' && \`${tagKey}\` in ${inputName} && \`${valueKey}\` in ${inputName} && (${parts.join('')})`;
+        const mainTemplate = `typeof ${inputName} === 'object' && ${inputName} !== null && \`${tagKey}\` in ${inputName} && \`${valueKey}\` in ${inputName} && (${parts.join('')})`;
         return mainTemplate;
     }
     const fnName = refFunctionName('validate', input.schema.metadata?.id ?? '');
@@ -429,7 +429,7 @@ function unionTemplateInternallyTaggedWithValueKey(
         mainTemplate = `${fnName}(${input.val})`;
     }
     if (input.schema.isNullable) {
-        return `${input.val} === null || (${mainTemplate})`;
+        return `(${input.val} === null || (${mainTemplate}))`;
     }
     return mainTemplate;
 }
