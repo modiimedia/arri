@@ -97,6 +97,34 @@ export interface HttpAdapterOptions {
      */
     onConnectionOpen?: (event: HttpConnectionOpenEvent) => MaybePromise<void>;
     /**
+     * Binds each logical connection (split calls) to whoever opened it. Return what identifies the
+     * requester, e.g. their user or session id, or `undefined` for anonymous requests.
+     *
+     * It runs on the request that opens a logical connection, and on every later request that uses
+     * it: starting calls, sending input, cancelling and disconnecting. A request whose identity
+     * differs from the opener's is treated as if the connection didn't exist (`404` with error type
+     * `UNKNOWN_CONNECTION`), so a leaked connection id can't be used by someone else, and a client
+     * whose identity changed (e.g. it signed in as someone else) opens a new connection.
+     *
+     * `undefined` doesn't skip the check: it's compared like any other identity, so an anonymous
+     * request can't use a signed-in user's connection, and a signed-in request can't use an anonymous
+     * one. Only anonymous requests can share an anonymous connection.
+     *
+     * Throw an `ArriError` to reject the request with that error. Without this option there's no
+     * binding: anyone with a connection id can use it.
+     *
+     * Pick something stable for the length of a session: a refreshed token or a changed analytics
+     * cookie shouldn't change the identity, or calls fail when it changes.
+     *
+     * @example
+     * new HttpAdapter({
+     *     getConnectionIdentity: async (request) => (await getSession(request))?.userId,
+     * })
+     */
+    getConnectionIdentity?: (
+        request: Request,
+    ) => MaybePromise<string | undefined>;
+    /**
      * Browser origins that may call the server, in addition to its own. Defaults to none.
      *
      * Calls from other origins are rejected with `PERMISSION_DENIED`. Browsers send some calls
@@ -395,6 +423,8 @@ export class HttpAdapter implements TransportAdapter {
             }
             const logical = this.logicalConnections.get(connectionId);
             if (!logical) return unknownConnectionResponse();
+            const rejection = await this.checkIdentity(logical, request);
+            if (rejection) return rejection;
             return logical.invoke(request, invocation);
         }
         if (
@@ -454,7 +484,9 @@ export class HttpAdapter implements TransportAdapter {
         request: Request,
         host: TransportHost,
     ): Promise<Response> {
-        const logical = new LogicalConnection(host, {
+        const identity = await this.identify(request);
+        if (!identity.ok) return errorResponse(identity.error);
+        const logical = new LogicalConnection(identity.value, host, {
             idleTimeoutMs:
                 this.options.connectionIdleTimeoutMs ??
                 DEFAULT_CONNECTION_IDLE_TIMEOUT_MS,
@@ -506,6 +538,9 @@ export class HttpAdapter implements TransportAdapter {
         }
         const logical = this.logicalConnections.get(connectionId);
         if (!logical) return unknownConnectionResponse();
+        // before reading the message, so someone else's invalid message can't fail a call
+        const rejection = await this.checkIdentity(logical, request);
+        if (rejection) return rejection;
         const body = await readBody(request, this.maxBodyBytes);
         if (!body.ok) return errorResponse(body.error);
         const parsed = parseClientMessage(body.value ?? new Uint8Array());
@@ -542,14 +577,50 @@ export class HttpAdapter implements TransportAdapter {
         return logical.input(msg, seq);
     }
 
-    private handleDisconnect(request: Request): Response {
+    private async handleDisconnect(request: Request): Promise<Response> {
         const connectionId = request.headers.get(CONNECTION_ID_HEADER);
-        if (connectionId !== null) {
-            this.logicalConnections
-                .get(connectionId)
-                ?.connection.close('client disconnected');
+        const logical =
+            connectionId === null
+                ? undefined
+                : this.logicalConnections.get(connectionId);
+        // 204 either way, like an unknown connection
+        if (logical && !(await this.checkIdentity(logical, request))) {
+            logical.connection.close('client disconnected');
         }
         return new Response(null, { status: 204 });
+    }
+
+    private async identify(
+        request: Request,
+    ): Promise<Result<string | undefined, ArriError>> {
+        if (!this.options.getConnectionIdentity) return Ok(undefined);
+        try {
+            return Ok(await this.options.getConnectionIdentity(request));
+        } catch (err) {
+            return Err(
+                err instanceof ArriError
+                    ? err
+                    : new ArriError('INTERNAL', {
+                          message: 'failed to identify the request',
+                      }),
+            );
+        }
+    }
+
+    /**
+     * Returns the response to send if `request` doesn't come from whoever opened `logical`
+     */
+    private async checkIdentity(
+        logical: LogicalConnection,
+        request: Request,
+    ): Promise<Response | undefined> {
+        if (!this.options.getConnectionIdentity) return undefined;
+        const identity = await this.identify(request);
+        if (!identity.ok) return errorResponse(identity.error);
+        if (identity.value !== logical.identity) {
+            return unknownConnectionResponse();
+        }
+        return undefined;
     }
 
     /**
@@ -679,7 +750,11 @@ class LogicalConnection {
     private bufferedCount = 0;
     private idleTimer: ReturnType<typeof setTimeout> | undefined;
 
+    /**
+     * @param identity what `getConnectionIdentity` returned for the request that opened it
+     */
     constructor(
+        readonly identity: string | undefined,
         host: TransportHost,
         private readonly options: LogicalConnectionOptions,
     ) {

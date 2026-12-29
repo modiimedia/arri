@@ -1381,6 +1381,37 @@ test('[http] an expired logical connection is replaced', async () => {
     await httpClient.close();
 });
 
+test("[http] a logical connection can't be used by someone else", async () => {
+    const connect = await fetch(`${baseUrl}/rpcs/arri/connect`, {
+        method: 'POST',
+        headers,
+    });
+    expect(connect.status).toBe(200);
+    const { connectionId } = (await connect.json()) as {
+        connectionId: string;
+    };
+    const call = (testHeader: string) =>
+        fetch(`${baseUrl}/rpcs/tests/send-object`, {
+            method: 'POST',
+            headers: {
+                'x-test-header': testHeader,
+                'arri-connection-id': connectionId,
+                'req-id': crypto.randomUUID(),
+                'content-type': 'application/json',
+            },
+            body: '{}',
+        });
+    // the test server identifies requesters by x-test-header
+    const res = await call('someone-else');
+    expect(res.status).toBe(404);
+    expect(await res.json()).toMatchObject({
+        code: 'NOT_FOUND',
+        type: 'UNKNOWN_CONNECTION',
+    });
+    // the opener can still use it. The body is invalid, so it fails after the identity check
+    expect((await call(headers['x-test-header'])).status).toBe(400);
+});
+
 test('enum types resolve properly', async () => {
     assertType<ObjectWithEveryTypeEnumerator>(
         $$ObjectWithEveryTypeEnumerator.values[0]!,

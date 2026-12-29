@@ -225,10 +225,11 @@ function setup(options?: HttpAdapterOptions) {
                 }),
             );
         },
-        async connect(): Promise<string> {
+        async connect(headers?: Record<string, string>): Promise<string> {
             const res = await adapter.fetch(
                 new Request(`http://localhost${adapter.paths.connect}`, {
                     method: 'POST',
+                    headers,
                 }),
             );
             expect(res.status).toBe(200);
@@ -238,7 +239,12 @@ function setup(options?: HttpAdapterOptions) {
             );
             return body.connectionId;
         },
-        sendMessage(connectionId: string, msg: ClientMessage, seq?: number) {
+        sendMessage(
+            connectionId: string,
+            msg: ClientMessage,
+            seq?: number,
+            headers?: Record<string, string>,
+        ) {
             return adapter.fetch(
                 new Request(`http://localhost${adapter.paths.messages}`, {
                     method: 'POST',
@@ -248,7 +254,16 @@ function setup(options?: HttpAdapterOptions) {
                         ...(seq === undefined
                             ? {}
                             : { 'arri-seq': String(seq) }),
+                        ...headers,
                     },
+                }),
+            );
+        },
+        disconnect(connectionId: string, headers?: Record<string, string>) {
+            return adapter.fetch(
+                new Request(`http://localhost${adapter.paths.disconnect}`, {
+                    method: 'POST',
+                    headers: { 'arri-connection-id': connectionId, ...headers },
                 }),
             );
         },
@@ -1081,6 +1096,168 @@ describe('onConnectionOpen', () => {
             headers: { 'arri-connection-id': id, 'req-id': '2' },
         });
         expect(types).toEqual(['logical']);
+    });
+});
+
+describe('getConnectionIdentity', () => {
+    // the user is whoever the "user" header names; anonymous without one
+    const options: HttpAdapterOptions = {
+        getConnectionIdentity: (request) =>
+            request.headers.get('user') ?? undefined,
+    };
+    const alice = { user: 'alice' };
+    const mallory = { user: 'mallory' };
+
+    async function expectUnknownConnection(res: Response) {
+        expect(res.status).toBe(404);
+        expect(await res.json()).toMatchObject({
+            code: 'NOT_FOUND',
+            type: 'UNKNOWN_CONNECTION',
+        });
+    }
+
+    test('requests from whoever opened the connection work', async () => {
+        const { connect, post, sendMessage } = setup(options);
+        const id = await connect(alice);
+        const output = post('/sum', {
+            headers: { 'arri-connection-id': id, 'req-id': '1', ...alice },
+        });
+        const inputs = [streamStart('1'), streamData('1', 4), streamEnd('1')];
+        for (const [seq, msg] of inputs.entries()) {
+            expect((await sendMessage(id, msg, seq, alice)).status).toBe(204);
+        }
+        expect(await (await output).json()).toEqual({ n: 4 });
+    });
+
+    test("someone else can't start calls on the connection", async () => {
+        const { connect, post, state } = setup(options);
+        const id = await connect(alice);
+        await expectUnknownConnection(
+            await post('/users/get-user', {
+                body: { id: '1' },
+                headers: {
+                    'arri-connection-id': id,
+                    'req-id': '1',
+                    ...mallory,
+                },
+            }),
+        );
+        // anonymous isn't alice either
+        await expectUnknownConnection(
+            await post('/users/get-user', {
+                body: { id: '1' },
+                headers: { 'arri-connection-id': id, 'req-id': '2' },
+            }),
+        );
+        expect(state.calls).toHaveLength(0);
+    });
+
+    test("someone else can't send input, cancel, or disconnect", async () => {
+        const { adapter, connect, post, sendMessage, disconnect } =
+            setup(options);
+        const id = await connect(alice);
+        const output = post('/sum', {
+            headers: { 'arri-connection-id': id, 'req-id': '1', ...alice },
+        });
+        expect((await sendMessage(id, streamStart('1'), 0, alice)).status).toBe(
+            204,
+        );
+        await expectUnknownConnection(
+            await sendMessage(id, streamData('1', 100), 1, mallory),
+        );
+        // an invalid message from someone else doesn't fail the call
+        await expectUnknownConnection(
+            await adapter.fetch(
+                new Request(`http://localhost${adapter.paths.messages}`, {
+                    method: 'POST',
+                    body: 'not an arri message',
+                    headers: { 'arri-connection-id': id, ...mallory },
+                }),
+            ),
+        );
+        await expectUnknownConnection(
+            await sendMessage(
+                id,
+                { type: 'CANCEL', reqId: '1', reason: 'mallory' },
+                undefined,
+                mallory,
+            ),
+        );
+        // 204 like any unknown connection, but the connection stays open
+        expect((await disconnect(id, mallory)).status).toBe(204);
+        expect(adapter.logicalConnectionCount).toBe(1);
+        // alice's call is unaffected
+        expect(
+            (await sendMessage(id, streamData('1', 2), 1, alice)).status,
+        ).toBe(204);
+        expect((await sendMessage(id, streamEnd('1'), 2, alice)).status).toBe(
+            204,
+        );
+        expect(await (await output).json()).toEqual({ n: 2 });
+        expect((await disconnect(id, alice)).status).toBe(204);
+        expect(adapter.logicalConnectionCount).toBe(0);
+    });
+
+    test('anonymous connections are bound too', async () => {
+        const { connect, post } = setup(options);
+        const id = await connect();
+        await expectUnknownConnection(
+            await post('/users/get-user', {
+                body: { id: '1' },
+                headers: { 'arri-connection-id': id, 'req-id': '1', ...alice },
+            }),
+        );
+        const res = await post('/users/get-user', {
+            body: { id: '1' },
+            headers: { 'arri-connection-id': id, 'req-id': '2' },
+        });
+        expect(res.status).toBe(200);
+    });
+
+    test('an ArriError rejects the request with that error', async () => {
+        const { adapter, post } = setup({
+            getConnectionIdentity(request) {
+                if (!request.headers.get('user')) {
+                    throw defineError('UNAUTHENTICATED', {
+                        message: 'sign in first',
+                    });
+                }
+                return request.headers.get('user')!;
+            },
+        });
+        const res = await adapter.fetch(
+            new Request(`http://localhost${adapter.paths.connect}`, {
+                method: 'POST',
+            }),
+        );
+        expect(res.status).toBe(401);
+        expect(await res.json()).toMatchObject({
+            code: 'UNAUTHENTICATED',
+            message: 'sign in first',
+        });
+        expect(adapter.logicalConnectionCount).toBe(0);
+        // calls that aren't on a logical connection don't use it
+        expect(
+            (await post('/users/get-user', { body: { id: '1' } })).status,
+        ).toBe(200);
+    });
+
+    test('any other error rejects the request with INTERNAL', async () => {
+        const { adapter } = setup({
+            getConnectionIdentity() {
+                throw new Error('session store is down');
+            },
+        });
+        const res = await adapter.fetch(
+            new Request(`http://localhost${adapter.paths.connect}`, {
+                method: 'POST',
+            }),
+        );
+        expect(res.status).toBe(500);
+        expect(await res.json()).toMatchObject({
+            code: 'INTERNAL',
+            message: 'failed to identify the request',
+        });
     });
 });
 

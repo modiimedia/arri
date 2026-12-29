@@ -226,6 +226,20 @@ So an input request has two sets of headers: the HTTP headers address the logica
 - A call request or input request with an unknown or expired connection id gets a `404` with error `type` `UNKNOWN_CONNECTION`. The client should open a new connection.
 - Every request of a split call must reach the same server instance. Deployments behind a load balancer need sticky sessions or a shared broker.
 
+#### Connection Identity
+
+The requests of a split call are separate, and only the connection id ties them together. Anyone who learns an id (for example through a cross-site scripting bug, which can read it even when the session cookie is `HttpOnly`) could otherwise start calls on the connection, using any auth data the server attached to it, and send input to or cancel its calls.
+
+So servers should let applications bind a logical connection to whoever opened it:
+
+- The application provides a function that identifies the requester of a request, e.g. by their user or session id, and returns nothing for anonymous requests.
+- Anonymous is an identity like any other. An anonymous request can't use a connection opened by a signed-in requester, nor the reverse.
+- The server identifies the request that opens the connection, and every later request that uses it: call requests, input requests (before parsing their message), and disconnects.
+- A request whose identity differs from the opener's is handled as if the connection didn't exist: `404` with error `type` `UNKNOWN_CONNECTION`, and a disconnect is ignored. This doesn't reveal that the connection exists, and a client whose identity changed (e.g. it signed in as someone else) opens a new connection.
+- The identity should be stable for the length of a session. If it changes because a token was refreshed, calls in progress fail.
+
+Clients must send the same headers (including any credentials) on every request of a split call, so the server can identify them.
+
 ### Streaming Request Bodies
 
 Clients that can stream a request body while receiving the response (e.g. over HTTP/2, or native clients using chunked transfer encoding) may instead carry the entire call in a single request, with the input stream sent as the request body. This requires the standard [framing](/specifications/arri_rpc.md#open-questions), which is not yet defined.
@@ -351,7 +365,6 @@ The following header names have special meaning in HTTP or in this binding. Clie
 ## Open Questions
 
 - **Input batching**: Carrying several input messages in one request body, once the standard framing is defined.
-- **Connection identity**: Whether a logical connection is bound to the identity (e.g. auth headers) of the request that opened it, so that a leaked connection id can't be used by someone else.
 - **Stream item content type**: SSE responses are `text/event-stream`, so the content type of their items is not on the wire. JSON is assumed.
 - **Arri framing over HTTP**: Whether output streams can also be sent using the standard Arri framing (e.g. via a dedicated `Accept` value) to support binary content types.
 - **GET requests**: How procedures invoked with `GET` receive their input (e.g. as URL query parameters) and how that is represented in an `INVOCATION`.

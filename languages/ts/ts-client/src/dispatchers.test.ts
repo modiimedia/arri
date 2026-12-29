@@ -316,6 +316,7 @@ async function serve(
     await app.start();
     return {
         app,
+        http,
         state,
         port,
         async close() {
@@ -953,6 +954,31 @@ describe.each(['http', 'ws'] as const)(
         });
     },
 );
+
+describe('http connection identity', () => {
+    test('split calls send the same headers on every request, including disconnecting', async () => {
+        const identities: (string | null)[] = [];
+        const { ctx, http } = await setup(
+            'http',
+            {
+                getConnectionIdentity(request) {
+                    identities.push(request.headers.get('authorization'));
+                    return request.headers.get('authorization') ?? undefined;
+                },
+            },
+            { headers: { authorization: 'Bearer alice' } },
+        );
+        const call = ctx.inStream(json<Num, Num>('sum'));
+        await call.send({ n: 1 });
+        await call.send({ n: 2 });
+        expect(await call.end()).toEqual({ n: 3 });
+        expect(http.logicalConnectionCount).toBe(1);
+        await ctx.close();
+        expect(http.logicalConnectionCount).toBe(0);
+        // connect, the call, 4 input messages and the disconnect
+        expect(identities).toEqual(Array(7).fill('Bearer alice'));
+    });
+});
 
 describe('rejected WebSocket connections', () => {
     async function rejectingServer() {

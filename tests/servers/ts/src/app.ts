@@ -26,6 +26,9 @@ const http = new HttpAdapter({
     heartbeatIntervalMs: HEARTBEAT_INTERVAL_MS,
     // short, so the integration tests can check that clients replace an expired logical connection
     connectionIdleTimeoutMs: 1000,
+    // checks that clients send their headers on every request of a split call
+    getConnectionIdentity: (request) =>
+        request.headers.get('x-test-header') ?? undefined,
     allowedOrigins: [ALLOWED_ORIGIN],
     cors: { exposedHeaders: ['x-request-id'] },
 });

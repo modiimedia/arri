@@ -434,6 +434,8 @@ Every binding must define:
 - which custom header names collide with names the transport treats specially
 - any [binding headers](#binding-headers) it uses
 
+A binding whose connections are assembled from separate requests or datagrams (like the HTTP binding's logical connections), rather than carried by a single underlying connection, must say how a server makes sure they all come from the same requester. Otherwise anyone who learns a connection's identifier can act on it. Bindings over a single connection (WebSocket, TCP, QUIC) get this from the underlying connection.
+
 ## Open Questions
 
 The following have been discussed but not yet decided:

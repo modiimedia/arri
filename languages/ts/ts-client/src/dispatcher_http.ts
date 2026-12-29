@@ -122,6 +122,11 @@ export class HttpDispatcher implements RpcDispatcher {
     private readonly unsupportedKinds: ReadonlySet<RpcKind>;
     private readonly activeCalls = new Set<{ cancel(reason?: string): void }>();
     private logicalConnection: Promise<string> | undefined;
+    /**
+     * The custom headers of the request that opened {@link logicalConnection}. Sent again when
+     * disconnecting, since servers may bind a logical connection to whoever opened it.
+     */
+    private logicalConnectionHeaders: [string, string][] = [];
     /** Never reused, as split calls require */
     private nextReqId = 1;
 
@@ -152,13 +157,16 @@ export class HttpDispatcher implements RpcDispatcher {
             call.cancel('dispatcher closed');
         }
         const connection = this.logicalConnection;
+        const openedWith = this.logicalConnectionHeaders;
         this.logicalConnection = undefined;
         if (!connection) return;
         try {
             const connectionId = await connection;
+            const headers = new Headers(openedWith);
+            headers.set(CONNECTION_ID_HEADER, connectionId);
             await this.fetch(this.bindingUrl('/arri/disconnect'), {
                 method: 'POST',
-                headers: { [CONNECTION_ID_HEADER]: connectionId },
+                headers,
             });
         } catch {
             // the server forgets idle connections anyway
@@ -370,6 +378,7 @@ export class HttpDispatcher implements RpcDispatcher {
 
     private connect(request: CallRequest): Promise<string> {
         this.logicalConnection ??= (async () => {
+            this.logicalConnectionHeaders = [...(request.headers ?? [])];
             const response = await this.fetch(
                 this.bindingUrl('/arri/connect'),
                 {
