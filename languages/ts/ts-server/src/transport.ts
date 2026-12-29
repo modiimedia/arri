@@ -1,6 +1,7 @@
 import { ClientMessage, ServerMessage } from '@arrirpc/core';
 
 import { ConnectionCloseListener, ConnectionData } from './context';
+import { ErrorContext } from './error_reporting';
 import { Rpc } from './rpc';
 import { MaybePromise } from './utils';
 
@@ -79,6 +80,16 @@ export interface TransportHost {
      * the adapter is attached, so adapters should not assume this never changes.
      */
     getRpcs(): ReadonlyMap<string, Rpc<any, any>>;
+
+    /**
+     * Report an error that means the server has a bug, e.g. a hook the app gave the adapter threw
+     * something other than an `ArriError`. Goes to the app's `onError`, with this adapter's name as
+     * the context's `transport`. Never throws.
+     */
+    reportError(
+        error: unknown,
+        context: Omit<ErrorContext, 'transport' | 'call' | 'callError'>,
+    ): void;
 }
 
 /**

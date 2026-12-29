@@ -340,6 +340,8 @@ The body of an `ERROR` message contains the error details. When the content type
 
 `type` and `data` follow the same shape as an adjacently tagged union (`tagKey: "type"`, `valueKey: "data"`), which allows procedures to declare typed errors. Clients that don't recognize `type` must fall back to a generic error and leave `data` undecoded. This allows servers to add new error types without breaking existing clients.
 
+Errors that procedures don't raise on purpose (e.g. an exception thrown by a library) should be sent as `INTERNAL` with a generic message, and no `data` or `trace`. Their details can contain anything, such as database names or credentials. Servers may offer a development option to send them, and should give applications a way to observe these errors on the server.
+
 ### Error Codes
 
 Error codes are transport independent. Each [binding](#transport-bindings) defines how codes map to its transport's native error representation (e.g. HTTP status codes).

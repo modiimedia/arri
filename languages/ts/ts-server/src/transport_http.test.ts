@@ -4,6 +4,7 @@ import { serve as srvxServe } from 'srvx';
 
 import { RpcCall } from './context';
 import { ArriApp } from './core';
+import { ErrorContext } from './error_reporting';
 import { defineError } from './errors';
 import {
     defineDuplexStreamRpc,
@@ -55,7 +56,10 @@ afterEach(async () => {
  * `adapter.fetch`; the "real server" suite at the bottom runs them over a socket.
  */
 function setup(options?: HttpAdapterOptions) {
-    const app = new ArriApp();
+    const reported: { error: unknown; context: ErrorContext }[] = [];
+    const app = new ArriApp({
+        onError: (error, context) => reported.push({ error, context }),
+    });
     const adapter = new HttpAdapter(options);
     app.transport(adapter);
     const state = {
@@ -197,6 +201,7 @@ function setup(options?: HttpAdapterOptions) {
         app,
         adapter,
         state,
+        reported,
         post(
             path: string,
             init: {
@@ -1067,17 +1072,25 @@ describe('onConnectionOpen', () => {
         expect(app.connectionCount).toBe(0);
     });
 
-    test('any other error is INTERNAL and its message is not sent', async () => {
-        const { post } = setup({
+    test('any other error is INTERNAL, its message is not sent, and it goes to onError', async () => {
+        const { post, reported } = setup({
             onConnectionOpen() {
                 throw new Error('database password is hunter2');
             },
         });
         const res = await post('/users/get-user', { body: { id: '1' } });
         expect(res.status).toBe(500);
-        expect(await res.json()).toMatchObject({
+        expect(await res.json()).toStrictEqual({
             code: 'INTERNAL',
             message: 'connection setup failed',
+        });
+        expect(reported).toHaveLength(1);
+        expect((reported[0]!.error as Error).message).toBe(
+            'database password is hunter2',
+        );
+        expect(reported[0]!.context).toMatchObject({
+            source: 'connection_open',
+            transport: 'http',
         });
     });
 
@@ -1243,7 +1256,7 @@ describe('getConnectionIdentity', () => {
     });
 
     test('any other error rejects the request with INTERNAL', async () => {
-        const { adapter } = setup({
+        const { adapter, reported } = setup({
             getConnectionIdentity() {
                 throw new Error('session store is down');
             },
@@ -1258,6 +1271,9 @@ describe('getConnectionIdentity', () => {
             code: 'INTERNAL',
             message: 'failed to identify the request',
         });
+        expect(reported.map((r) => r.context.source)).toStrictEqual([
+            'connection_identity',
+        ]);
     });
 });
 

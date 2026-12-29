@@ -21,6 +21,11 @@ import {
     notifyConnectionCloseListener,
 } from './connection';
 import { ConnectionCloseListener } from './context';
+import {
+    defaultErrorReporter,
+    ErrorReporter,
+    safelyReport,
+} from './error_reporting';
 import { Middleware, MiddlewareChain } from './middleware';
 import { Rpc } from './rpc';
 import { PreparedRpc, ValidatorMode } from './schemas';
@@ -49,6 +54,32 @@ export interface ArriAppOptions {
      * turns the limit off.
      */
     maxQueuedInputItems?: number;
+    /**
+     * Receives errors that mean the server has a bug, wherever they happen: calls that fail with
+     * `INTERNAL` or `OUTPUT_ENCODING_ERROR` (which is what any thrown non-`ArriError` becomes),
+     * including after the call ended, transport hooks that throw, and close listeners that throw.
+     * Defaults to `console.error`.
+     *
+     * Expected failures (`NOT_FOUND`, `INVALID_INPUT`, ...) aren't sent here: they're call outcomes,
+     * which middleware can log. See {@link ErrorContext} for where each error came from.
+     *
+     * @example
+     * new ArriApp({
+     *     onError(error, context) {
+     *         Sentry.captureException(error, { tags: { source: context.source } });
+     *     },
+     * })
+     */
+    onError?: ErrorReporter;
+    /**
+     * Send the message and stack trace of unexpected errors to clients, instead of a generic
+     * `internal server error`. For development only: they can contain anything, e.g. database
+     * details. Defaults to false.
+     *
+     * Only applies to errors that wrap something that was thrown (an `ArriError`'s `cause`). To
+     * decide what clients see case by case, replace the error in a middleware.
+     */
+    exposeUnexpectedErrors?: boolean;
 }
 
 /** See {@link ArriAppOptions.maxQueuedInputItems} */
@@ -90,6 +121,7 @@ export class ArriApp {
         new Set<ConnectionCloseListener>();
     private readonly connectionContext: ConnectionContext;
     private _state: ArriAppState = 'idle';
+    private readonly reportError: ErrorReporter;
     private stopping: Promise<void> | undefined;
 
     constructor(options: ArriAppOptions = {}) {
@@ -119,16 +151,25 @@ export class ArriApp {
                 `maxQueuedInputItems must be a positive integer or Infinity, got ${maxQueuedInputItems}`,
             );
         }
+        const onError = options.onError ?? defaultErrorReporter;
+        this.reportError = (error, context) =>
+            safelyReport(onError, error, context);
         this.connectionContext = {
             codecs,
             maxQueuedInputItems,
+            exposeUnexpectedErrors: options.exposeUnexpectedErrors ?? false,
+            reportError: this.reportError,
             getRpc: (name) => this.getPreparedRpc(name),
             isAccepting: () =>
                 this._state === 'idle' || this._state === 'running',
             onClose: (connection, event) => {
                 this.connections.delete(connection);
                 for (const listener of this.connectionCloseListeners) {
-                    notifyConnectionCloseListener(listener, event);
+                    notifyConnectionCloseListener(
+                        listener,
+                        event,
+                        this.reportError,
+                    );
                 }
             },
         };
@@ -313,6 +354,11 @@ export class ArriApp {
         this.transports.push(adapter);
         adapter.attach({
             openConnection: (sink) => this.openConnection(adapter.name, sink),
+            reportError: (error, context) =>
+                this.reportError(error, {
+                    ...context,
+                    transport: adapter.name,
+                }),
             getRpc: (name) => this.getPreparedRpc(name)?.rpc,
             // adapters route built-in procedures too
             getRpcs: () => {

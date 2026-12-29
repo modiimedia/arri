@@ -11,19 +11,25 @@ import { textEncoder } from './utils';
 interface ArriErrorOptions {
     message?: string;
     type?: string;
+    /** Sent to the client */
     data?: any;
+    /** What caused this error. Never sent to the client, unless `exposeUnexpectedErrors` is on. */
+    cause?: unknown;
 }
 
 export class ArriError extends Error {
     code: ErrorCode;
     type?: string;
     data?: any;
+    /** What caused this error, e.g. the original error a thrown non-`ArriError` was wrapped from */
+    cause?: unknown;
     includeTrace: boolean = false;
     constructor(code: ErrorCode, options: ArriErrorOptions = {}) {
         super(options.message ?? `${code}`);
         this.code = code;
         this.type = options.type;
         this.data = options.data;
+        this.cause = options.cause;
     }
 
     /**
@@ -50,19 +56,35 @@ export class ArriError extends Error {
         };
     }
 
+    /**
+     * `err` if it's an `ArriError`. Anything else becomes an `INTERNAL` error with a generic message
+     * and `err` as its {@link cause}, so its details aren't sent to clients.
+     */
     static fromUnknown(err: unknown): ArriError {
         if (err instanceof ArriError) return err;
-        if (err instanceof Error) {
-            return new ArriError('UNKNOWN', {
-                message: err.message,
-                data: err,
-            });
-        }
-        return new ArriError('UNKNOWN', {
-            message: `unknown error`,
-            data: err,
+        return new ArriError('INTERNAL', {
+            message: 'internal server error',
+            cause: err,
         });
     }
+}
+
+/**
+ * For `exposeUnexpectedErrors`: if `err` has a cause, a copy that sends the cause's message and
+ * stack trace to the client
+ */
+export function exposeCause(err: ArriError): ArriError {
+    const cause = err.cause;
+    if (cause === undefined) return err;
+    const exposed = new ArriError(err.code, {
+        message: cause instanceof Error ? cause.message : `${cause}`,
+        type: err.type,
+        data: err.data,
+        cause,
+    });
+    exposed.includeTrace = true;
+    if (cause instanceof Error) exposed.stack = cause.stack;
+    return exposed;
 }
 
 export function defineError(

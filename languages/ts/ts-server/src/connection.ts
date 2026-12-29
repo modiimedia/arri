@@ -22,7 +22,13 @@ import {
     ConnectionData,
     RpcStreamingCall,
 } from './context';
-import { ArriError } from './errors';
+import {
+    defaultErrorReporter,
+    ErrorReporter,
+    isServerFault,
+    safelyReport,
+} from './error_reporting';
+import { ArriError, exposeCause } from './errors';
 import { runMiddlewareChain } from './middleware';
 import { Rpc } from './rpc';
 import { PreparedRpc, PreparedSchema } from './schemas';
@@ -39,6 +45,10 @@ export interface ConnectionContext {
     readonly codecs: CodecRegistry;
     /** See `ArriAppOptions.maxQueuedInputItems` */
     readonly maxQueuedInputItems: number;
+    /** See `ArriAppOptions.exposeUnexpectedErrors` */
+    readonly exposeUnexpectedErrors: boolean;
+    /** See `ArriAppOptions.onError`. Never throws. */
+    reportError: ErrorReporter;
     onClose(connection: ArriConnection, event: ConnectionCloseEvent): void;
 }
 
@@ -124,6 +134,11 @@ export class ArriConnection implements Connection {
             await this.dispatch(msg);
         } catch (err) {
             // Only reachable through a bug in core. Report it without taking the connection down.
+            this.context.reportError(err, {
+                source: 'internal',
+                connection: this.callConnection,
+                transport: this.transport,
+            });
             await this.send(ArriError.fromUnknown(err).toMessage(undefined));
         }
     }
@@ -162,7 +177,11 @@ export class ArriConnection implements Connection {
         const listeners = [...this.closeListeners];
         this.closeListeners.clear();
         for (const listener of listeners) {
-            notifyConnectionCloseListener(listener, event);
+            notifyConnectionCloseListener(
+                listener,
+                event,
+                this.context.reportError,
+            );
         }
         this.context.onClose(this, event);
     }
@@ -171,7 +190,11 @@ export class ArriConnection implements Connection {
         if (this.closeEvent) {
             const event = this.closeEvent;
             queueMicrotask(() =>
-                notifyConnectionCloseListener(listener, event),
+                notifyConnectionCloseListener(
+                    listener,
+                    event,
+                    this.context.reportError,
+                ),
             );
             return () => {};
         }
@@ -452,13 +475,25 @@ export class ArriConnection implements Connection {
             ctx,
             inner,
         );
+        if (!result.ok && isServerFault(result.error)) {
+            this.context.reportError(result.error.cause ?? result.error, {
+                source: call.isTerminated ? 'call_after_end' : 'call',
+                call: ctx,
+                callError: result.error,
+                connection: this.callConnection,
+                transport: this.transport,
+            });
+        }
         if (call.isTerminated) return;
         if (!result.ok) {
             const err = result.error;
+            const sent = this.context.exposeUnexpectedErrors
+                ? exposeCause(err)
+                : err;
             // a middleware can fail while the handler is still running (it didn't await next())
             return this.terminate(
                 call,
-                err.toMessage(call.reqId),
+                sent.toMessage(call.reqId),
                 isInnerSettled ? undefined : err,
             );
         }
@@ -609,21 +644,19 @@ export class ArriConnection implements Connection {
 export function notifyConnectionCloseListener(
     listener: ConnectionCloseListener,
     event: ConnectionCloseEvent,
+    reportError: ErrorReporter = defaultErrorReporter,
 ) {
+    const report = (err: unknown) =>
+        safelyReport(reportError, err, {
+            source: 'close_listener',
+            transport: event.transport,
+        });
     try {
         const result: unknown = listener(event);
-        if (result instanceof Promise) {
-            result.catch(reportListenerError);
-        }
+        if (result instanceof Promise) result.catch(report);
     } catch (err) {
-        reportListenerError(err);
+        report(err);
     }
-}
-
-function reportListenerError(err: unknown) {
-    // TODO: route through the app's logger once there is one
-    // eslint-disable-next-line no-console
-    console.error('[arri] connection close listener threw an error', err);
 }
 
 function decode(

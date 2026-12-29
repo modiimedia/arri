@@ -597,6 +597,9 @@ export class HttpAdapter implements TransportAdapter {
         try {
             return Ok(await this.options.getConnectionIdentity(request));
         } catch (err) {
+            if (!(err instanceof ArriError)) {
+                this.host?.reportError(err, { source: 'connection_identity' });
+            }
             return Err(
                 err instanceof ArriError
                     ? err
@@ -636,6 +639,12 @@ export class HttpAdapter implements TransportAdapter {
             await this.options.onConnectionOpen({ connection, request, type });
             return undefined;
         } catch (err) {
+            if (!(err instanceof ArriError)) {
+                this.host?.reportError(err, {
+                    source: 'connection_open',
+                    connection,
+                });
+            }
             connection.close('connection setup failed');
             return errorResponse(
                 err instanceof ArriError

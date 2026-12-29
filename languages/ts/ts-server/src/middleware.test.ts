@@ -26,7 +26,8 @@ function sleep(ms: number) {
 }
 
 function setup() {
-    const app = new ArriApp();
+    // some tests fail calls with INTERNAL on purpose
+    const app = new ArriApp({ onError() {} });
     const transport = new TestAdapter();
     app.transport(transport);
     return { app, client: transport.connect() };
@@ -181,8 +182,11 @@ describe('middleware', () => {
         ]);
     });
 
-    test('errors that are not ArriErrors are reported as UNKNOWN, with the original as data', async () => {
-        const { app, client } = setup();
+    test('errors that are not ArriErrors become INTERNAL, with the original as cause', async () => {
+        const app = new ArriApp({ onError() {} });
+        const transport = new TestAdapter();
+        app.transport(transport);
+        const client = transport.connect();
         let reported: unknown;
         const original = new Error('database password is hunter2');
         app.use(async (_, next) => {
@@ -200,8 +204,20 @@ describe('middleware', () => {
             }),
         );
         await client.invoke('1', 'fails');
-        await client.waitForEnd('1');
-        expect(reported).toMatchObject({ code: 'UNKNOWN', data: original });
+        const end = await client.waitForEnd('1');
+        const sent = textDecoder.decode(
+            end.type === 'ERROR' ? end.body : undefined,
+        );
+        expect(reported).toMatchObject({
+            code: 'INTERNAL',
+            message: 'internal server error',
+            cause: original,
+        });
+        // the client gets none of the original's details
+        expect(JSON.parse(sent)).toStrictEqual({
+            code: 'INTERNAL',
+            message: 'internal server error',
+        });
     });
 
     test('outer middleware sees errors thrown by inner middleware', async () => {

@@ -21,6 +21,13 @@ export {
     isRequestOriginAllowed,
     isSameOrigin,
 } from './cors';
+export {
+    type ErrorContext,
+    type ErrorReporter,
+    type ErrorSource,
+    isServerFault,
+    SERVER_FAULT_ERROR_CODES,
+} from './error_reporting';
 export { ArriError, defineError } from './errors';
 export {
     type CallResult,

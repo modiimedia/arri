@@ -3,7 +3,8 @@ import { a } from '@arrirpc/schema';
 import { AppDefinition } from '@arrirpc/type-defs';
 
 import { RpcCall } from './context';
-import { ArriApp } from './core';
+import { ArriApp, ArriAppOptions } from './core';
+import { ErrorContext } from './error_reporting';
 import { defineError } from './errors';
 import {
     defineDuplexStreamRpc,
@@ -53,11 +54,19 @@ function untilAborted(signal: AbortSignal) {
     });
 }
 
-function setupWithValidatorMode(validatorMode: ValidatorMode = 'auto') {
-    const app = new ArriApp({ validatorMode });
+function setupWithValidatorMode(
+    validatorMode: ValidatorMode = 'auto',
+    options: ArriAppOptions = {},
+) {
+    const reported: { error: unknown; context: ErrorContext }[] = [];
+    const app = new ArriApp({
+        validatorMode,
+        onError: (error, context) => reported.push({ error, context }),
+        ...options,
+    });
     const transport = new TestAdapter();
     app.transport(transport);
-    return { app, transport, client: transport.connect() };
+    return { app, transport, client: transport.connect(), reported };
 }
 
 const setup = () => setupWithValidatorMode();
@@ -68,6 +77,227 @@ const ping = defineRpc({
     input: undefined,
     output: undefined,
     handler() {},
+});
+
+describe('onError', () => {
+    const fails = (error: unknown) =>
+        defineRpc({
+            input: undefined,
+            output: undefined,
+            handler() {
+                throw error;
+            },
+        });
+
+    test('gets what a handler threw, and the client gets a generic INTERNAL error', async () => {
+        const { app, client, reported } = setup();
+        const original = new TypeError(
+            "cannot read properties of undefined (reading 'id')",
+        );
+        app.rpc('users.getUser', fails(original));
+        await client.invoke('1', 'users.getUser');
+        expect(decode(await client.waitForEnd('1'))).toStrictEqual({
+            code: 'INTERNAL',
+            message: 'internal server error',
+        });
+        expect(reported).toHaveLength(1);
+        const { error, context } = reported[0]!;
+        expect(error).toBe(original);
+        expect(context.source).toBe('call');
+        expect(context.call?.rpcName).toBe('users.getUser');
+        expect(context.callError).toMatchObject({
+            code: 'INTERNAL',
+            cause: original,
+        });
+        expect(context.transport).toBe('test');
+        expect(context.connection?.id).toBe(context.call?.connection.id);
+    });
+
+    test("expected failures aren't reported", async () => {
+        const { app, client, reported } = setup();
+        app.rpc('notFound', fails(defineError('NOT_FOUND')));
+        app.rpc(
+            'double',
+            defineRpc({
+                input: Num,
+                output: Num,
+                handler: ({ n }) => ({ n: n * 2 }),
+            }),
+        );
+        await client.invoke('1', 'notFound');
+        await client.invoke('2', 'double', { n: 'two' });
+        await client.invoke('3', 'missing');
+        for (const reqId of ['1', '2', '3']) await client.waitForEnd(reqId);
+        expect(reported).toStrictEqual([]);
+    });
+
+    test('INTERNAL and OUTPUT_ENCODING_ERROR errors are reported even when they are ArriErrors', async () => {
+        const { app, client, reported } = setup();
+        const internal = defineError('INTERNAL', {
+            message: 'payment provider is down',
+        });
+        app.rpc('pay', fails(internal));
+        app.rpc(
+            'badOutput',
+            defineRpc({
+                input: undefined,
+                output: Num,
+                handler: () => ({ n: 'not a number' }) as never,
+            }),
+        );
+        await client.invoke('1', 'pay');
+        await client.invoke('2', 'badOutput');
+        await client.waitForEnd('1');
+        await client.waitForEnd('2');
+        // an ArriError's own message is still sent
+        expect(decode(client.messagesFor('1')[0]).message).toBe(
+            'payment provider is down',
+        );
+        expect(reported.map((r) => r.error)).toStrictEqual([
+            internal,
+            expect.objectContaining({ code: 'OUTPUT_ENCODING_ERROR' }),
+        ]);
+    });
+
+    test("an error middleware maps to an expected code isn't reported", async () => {
+        const { app, client, reported } = setup();
+        class RecordNotFoundError extends Error {}
+        app.use(async (_, next) => {
+            const result = await next();
+            if (
+                !result.ok &&
+                result.error.cause instanceof RecordNotFoundError
+            ) {
+                throw defineError('NOT_FOUND', { message: 'no such user' });
+            }
+        });
+        app.rpc('users.getUser', fails(new RecordNotFoundError('row 1')));
+        await client.invoke('1', 'users.getUser');
+        expect(decode(await client.waitForEnd('1'))).toStrictEqual({
+            code: 'NOT_FOUND',
+            message: 'no such user',
+        });
+        expect(reported).toStrictEqual([]);
+    });
+
+    test('exposeUnexpectedErrors sends the original message and stack trace', async () => {
+        const { app, client, reported } = setupWithValidatorMode('auto', {
+            exposeUnexpectedErrors: true,
+        });
+        app.rpc('fails', fails(new Error('oops')));
+        app.rpc('notFound', fails(defineError('NOT_FOUND')));
+        await client.invoke('1', 'fails');
+        await client.invoke('2', 'notFound');
+        const body = decode(await client.waitForEnd('1'));
+        expect(body.code).toBe('INTERNAL');
+        expect(body.message).toBe('oops');
+        expect(body.trace[0]).toBe('Error: oops');
+        // ArriErrors without a cause are sent as they are
+        expect(decode(await client.waitForEnd('2'))).toStrictEqual({
+            code: 'NOT_FOUND',
+            message: 'NOT_FOUND',
+        });
+        expect(reported).toHaveLength(1);
+    });
+
+    test('errors after a call ended are reported as call_after_end', async () => {
+        const { app, client, reported } = setup();
+        const handlerFailed = deferred();
+        app.rpc(
+            'slow',
+            defineRpc({
+                input: undefined,
+                output: undefined,
+                async handler(_, call) {
+                    await untilAborted(call.signal);
+                    // cleanup code with a bug
+                    setTimeout(handlerFailed.resolve, 0);
+                    throw new Error('cleanup failed');
+                },
+            }),
+        );
+        await client.invoke('1', 'slow');
+        await sleep(5);
+        await client.cancel('1');
+        await handlerFailed.promise;
+        await sleep(5);
+        expect(reported).toHaveLength(1);
+        expect(reported[0]!.context.source).toBe('call_after_end');
+        expect((reported[0]!.error as Error).message).toBe('cleanup failed');
+        // the client was sent nothing
+        expect(client.messagesFor('1')).toStrictEqual([]);
+    });
+
+    test('close listeners that throw are reported', async () => {
+        const { app, client, reported } = setup();
+        const listenerError = new Error('listener bug');
+        app.rpc(
+            'listen',
+            defineRpc({
+                input: undefined,
+                output: undefined,
+                handler(_, call) {
+                    call.connection.onClose(() => {
+                        throw listenerError;
+                    });
+                },
+            }),
+        );
+        app.onConnectionClose(() => Promise.reject(listenerError));
+        await client.invoke('1', 'listen');
+        await client.waitForEnd('1');
+        client.disconnect();
+        await sleep(5);
+        expect(reported.map((r) => [r.error, r.context.source])).toStrictEqual([
+            [listenerError, 'close_listener'],
+            [listenerError, 'close_listener'],
+        ]);
+    });
+
+    test('onError throwing does not break the call', async () => {
+        const consoleError = vi
+            .spyOn(console, 'error')
+            .mockImplementation(() => {});
+        try {
+            const { app, client } = setupWithValidatorMode('auto', {
+                onError() {
+                    throw new Error('reporter bug');
+                },
+            });
+            app.rpc('fails', fails(new Error('oops')));
+            await client.invoke('1', 'fails');
+            expect(decode(await client.waitForEnd('1')).code).toBe('INTERNAL');
+            expect(consoleError).toHaveBeenCalledWith(
+                '[arri] onError threw an error',
+                expect.objectContaining({ message: 'reporter bug' }),
+                expect.objectContaining({ message: 'oops' }),
+            );
+        } finally {
+            consoleError.mockRestore();
+        }
+    });
+
+    test('defaults to console.error', async () => {
+        const consoleError = vi
+            .spyOn(console, 'error')
+            .mockImplementation(() => {});
+        try {
+            const app = new ArriApp();
+            const transport = new TestAdapter();
+            app.transport(transport);
+            const client = transport.connect();
+            const original = new Error('oops');
+            app.rpc('fails', fails(original));
+            await client.invoke('1', 'fails');
+            await client.waitForEnd('1');
+            expect(consoleError).toHaveBeenCalledWith(
+                '[arri] unexpected error (call "fails")',
+                original,
+            );
+        } finally {
+            consoleError.mockRestore();
+        }
+    });
 });
 
 // every rpc type is exercised with both validator implementations
@@ -272,9 +502,11 @@ describe.each(['compiled', 'interpreted'] as const)(
                     type: 'USER_NOT_FOUND',
                     data: { userId: '1' },
                 });
-                const unknown = decode(await client.waitForEnd('2'));
-                expect(unknown.code).toBe('UNKNOWN');
-                expect(unknown.message).toBe('oops');
+                // thrown errors that aren't ArriErrors don't send their details
+                expect(decode(await client.waitForEnd('2'))).toStrictEqual({
+                    code: 'INTERNAL',
+                    message: 'internal server error',
+                });
             });
 
             test('errors raised by core', async () => {
@@ -1270,7 +1502,8 @@ describe('rpc registration', () => {
 
 describe('resuming output streams', () => {
     function setupResumable() {
-        const app = new ArriApp();
+        // one test sends an invalid msgId, which is OUTPUT_ENCODING_ERROR
+        const app = new ArriApp({ onError() {} });
         const adapter = new TestAdapter();
         app.transport(adapter);
         const seen: (string | undefined)[] = [];
@@ -1626,10 +1859,7 @@ describe('connection close hooks', () => {
     });
 
     test('a failing listener does not stop the others', async () => {
-        const { app, client } = setup();
-        const consoleError = vi
-            .spyOn(console, 'error')
-            .mockImplementation(() => {});
+        const { app, client, reported } = setup();
         const after = vi.fn();
         client.connection.onClose(() => {
             throw new Error('sync failure');
@@ -1642,8 +1872,12 @@ describe('connection close hooks', () => {
         client.disconnect();
         await sleep(1);
         expect(after).toHaveBeenCalledTimes(2);
-        expect(consoleError).toHaveBeenCalledTimes(2);
-        consoleError.mockRestore();
+        expect(
+            reported.map((r) => [(r.error as Error).message, r.context.source]),
+        ).toStrictEqual([
+            ['sync failure', 'close_listener'],
+            ['async failure', 'close_listener'],
+        ]);
     });
 });
 

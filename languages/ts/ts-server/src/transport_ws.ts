@@ -240,6 +240,12 @@ export class WebSocketAdapter implements TransportAdapter {
             )
             .catch((err: unknown) => {
                 const isRejection = err instanceof ArriError;
+                if (!isRejection) {
+                    this.host?.reportError(err, {
+                        source: 'connection_open',
+                        connection,
+                    });
+                }
                 const error = isRejection
                     ? err
                     : new ArriError('INTERNAL', {

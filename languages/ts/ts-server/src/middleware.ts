@@ -4,7 +4,8 @@ import { MaybePromise } from './utils';
 
 /**
  * The outcome of a call, as `next()` reports it to middleware. `error` is always an `ArriError`:
- * anything else that was thrown becomes an `UNKNOWN` error holding the original as its `data`.
+ * anything else that was thrown becomes an `INTERNAL` error with a generic message, holding the
+ * original as its `cause`.
  */
 export type CallResult = { ok: true } | { ok: false; error: ArriError };
 
@@ -43,6 +44,18 @@ export type CallResult = { ok: true } | { ok: false; error: ArriError };
  * app.use(async (call, next) => {
  *     call.user = await authenticate(call.headers.get('authorization'));
  *     await next();
+ * });
+ * ```
+ *
+ * - To map errors from a library to codes, throw after `next()`. Anything a handler throws that
+ *   isn't an `ArriError` is the `cause` of an `INTERNAL` error:
+ *
+ * ```ts
+ * app.use(async (call, next) => {
+ *     const result = await next();
+ *     if (!result.ok && result.error.cause instanceof RecordNotFoundError) {
+ *         throw defineError('NOT_FOUND', { cause: result.error.cause });
+ *     }
  * });
  * ```
  *

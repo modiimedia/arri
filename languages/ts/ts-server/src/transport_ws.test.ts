@@ -13,6 +13,7 @@ import { a } from '@arrirpc/schema';
 import nodeAdapter from 'crossws/adapters/node';
 
 import { ArriApp } from './core';
+import { ErrorContext } from './error_reporting';
 import { defineError } from './errors';
 import {
     defineDuplexStreamRpc,
@@ -60,7 +61,10 @@ function untilAborted(signal: AbortSignal) {
  * A real HTTP server with the adapter's hooks mounted on it, the way an app would on Node.
  */
 async function serve(options: WebSocketAdapterOptions = {}) {
-    const app = new ArriApp();
+    const reported: { error: unknown; context: ErrorContext }[] = [];
+    const app = new ArriApp({
+        onError: (error, context) => reported.push({ error, context }),
+    });
     const adapter = new WebSocketAdapter(options);
     app.transport(adapter);
     const ws = nodeAdapter({ hooks: adapter.hooks });
@@ -76,6 +80,7 @@ async function serve(options: WebSocketAdapterOptions = {}) {
     const clients: WsClient[] = [];
     return {
         app,
+        reported,
         adapter,
         url: `ws://127.0.0.1:${port}${adapter.path}`,
         async connect(protocols?: string | string[], query = '') {
@@ -647,6 +652,14 @@ describe('handshake', () => {
             message: 'connection setup failed',
         });
         expect(server.app.connectionCount).toBe(0);
+        expect(server.reported).toHaveLength(1);
+        expect((server.reported[0]!.error as Error).message).toBe(
+            'database password is hunter2',
+        );
+        expect(server.reported[0]!.context).toMatchObject({
+            source: 'connection_open',
+            transport: 'ws',
+        });
     });
 
     test('an ArriError from onConnectionOpen rejects the connection with that error', async () => {
