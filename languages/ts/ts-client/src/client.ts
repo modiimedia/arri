@@ -32,8 +32,7 @@ export interface ArriClientConfig {
      *
      * Leave it unset to let the app definition decide: each call uses the first of the server's
      * transports, in the order it lists them, that this client can use and that carries the call's
-     * kind. Without an app definition, calls use `http`, or the first of `dispatchers` if there's
-     * no `baseUrl`.
+     * kind.
      */
     transport?: string;
     /**
@@ -247,13 +246,13 @@ export interface ArriClientContextOptions {
      */
     clientVersion?: string;
     /**
-     * From the app definition. It decides which transport each call uses by default (see
-     * {@link ArriClientConfig.transport}), and the built-in dispatchers read their entries. Only the
-     * built-in transports listed here are used: a call on one the server doesn't list fails without
-     * connecting. Without it (e.g. a hand-written client) any built-in transport is used. Custom
-     * `dispatchers` are always used.
+     * The app definition's `transports`. It decides which transport each call uses by default (see
+     * {@link ArriClientConfig.transport}), and dispatchers read their entries in
+     * {@link RpcDispatcher.setup}. Only the built-in transports listed here are used: a call on one
+     * the server doesn't list fails without connecting. Dispatchers passed in `dispatchers` are
+     * always used.
      */
-    transports?: TransportDefinitions;
+    transports: TransportDefinitions;
 }
 
 /**
@@ -266,17 +265,11 @@ export class ArriClientContext {
 
     readonly clientVersion: string | undefined;
     readonly transports: TransportDefinitions;
-    /** Whether {@link transports} came from an app definition, and so limits the built-in transports */
-    private readonly hasTransportDefinitions: boolean;
 
-    constructor(
-        config: ArriClientConfig = {},
-        options: ArriClientContextOptions = {},
-    ) {
+    constructor(config: ArriClientConfig, options: ArriClientContextOptions) {
         this.config = config;
         this.clientVersion = options.clientVersion;
-        this.transports = options.transports ?? {};
-        this.hasTransportDefinitions = options.transports !== undefined;
+        this.transports = options.transports;
         for (const dispatcher of config.dispatchers ?? []) {
             this.dispatchers.set(dispatcher.transport, dispatcher);
         }
@@ -309,7 +302,6 @@ export class ArriClientContext {
             }
             return explicit;
         }
-        if (!this.hasTransportDefinitions) return this.fallbackTransport();
         const usable = Object.keys(this.transports).filter((t) =>
             this.canUse(t),
         );
@@ -329,7 +321,6 @@ export class ArriClientContext {
         const existing = this.dispatchers.get(transport);
         if (existing) return existing;
         if (
-            this.hasTransportDefinitions &&
             (transport === 'http' || transport === 'ws') &&
             !(transport in this.transports)
         ) {
@@ -362,8 +353,8 @@ export class ArriClientContext {
 
     /**
      * Whether the server serves `kind` over `transport`, as far as the definition says. Transports
-     * it doesn't list, and every transport when there's no definition, aren't restricted here:
-     * {@link getDispatcher} decides whether they can be used at all.
+     * it doesn't list aren't restricted here: {@link getDispatcher} decides whether they can be used
+     * at all.
      */
     private carries(transport: string, kind: RpcKind): boolean {
         const entry = this.transports[transport];
@@ -382,16 +373,9 @@ export class ArriClientContext {
     }
 
     private firstUsableTransport(): string {
-        if (!this.hasTransportDefinitions) return this.fallbackTransport();
         const usable = Object.keys(this.transports).find((t) => this.canUse(t));
         if (usable === undefined) throw this.noUsableTransport();
         return usable;
-    }
-
-    /** Without an app definition there's no order to go by */
-    private fallbackTransport(): string {
-        if (this.canUse('http')) return 'http';
-        return this.config.dispatchers?.[0]?.transport ?? 'http';
     }
 
     private unsupportedKind(

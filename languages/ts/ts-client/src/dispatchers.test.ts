@@ -31,6 +31,11 @@ interface Num {
     n: number;
 }
 
+const everyKind = { supportedKinds: [...RPC_KINDS] };
+
+/** The test servers' transports, in the order their app definitions list them */
+const servedTransports = { http: everyKind, ws: everyKind };
+
 function json<TIn, TOut>(rpcName: string): ProcedureCodec<TIn, TOut> {
     return {
         rpcName,
@@ -340,11 +345,14 @@ async function setup(
     config: ArriClientConfig = {},
 ) {
     const server = await serve(httpOptions);
-    const ctx = new ArriClientContext({
-        baseUrl: `http://127.0.0.1:${server.port}`,
-        transport,
-        ...config,
-    });
+    const ctx = new ArriClientContext(
+        {
+            baseUrl: `http://127.0.0.1:${server.port}`,
+            transport,
+            ...config,
+        },
+        { transports: servedTransports },
+    );
     cleanup.push(server.close, () => ctx.close());
     return { ...server, ctx };
 }
@@ -784,15 +792,18 @@ describe.each(['http', 'ws'] as const)('%s dispatcher', (transport) => {
         const { ctx: base, port } = await setup(transport);
         await base.close();
         let token = 0;
-        const ctx = new ArriClientContext({
-            baseUrl: `http://127.0.0.1:${port}`,
-            transport,
-            headers: async () => {
-                await sleep(1);
-                token++;
-                return { authorization: `Bearer ${token}` };
+        const ctx = new ArriClientContext(
+            {
+                baseUrl: `http://127.0.0.1:${port}`,
+                transport,
+                headers: async () => {
+                    await sleep(1);
+                    token++;
+                    return { authorization: `Bearer ${token}` };
+                },
             },
-        });
+            { transports: servedTransports },
+        );
         cleanup.push(() => ctx.close());
         expect(await ctx.unary(json('whoami'), undefined)).toMatchObject({
             authorization: 'Bearer 1',
@@ -821,10 +832,13 @@ describe.each(['http', 'ws'] as const)('%s dispatcher', (transport) => {
     });
 
     test('an unreachable server is a CONNECTION_ERROR', async () => {
-        const ctx = new ArriClientContext({
-            baseUrl: 'http://127.0.0.1:1',
-            transport,
-        });
+        const ctx = new ArriClientContext(
+            {
+                baseUrl: 'http://127.0.0.1:1',
+                transport,
+            },
+            { transports: servedTransports },
+        );
         await expectError(ctx.unary(json<Num, Num>('echo'), { n: 1 }), {
             code: 'CONNECTION_ERROR',
         });
@@ -938,10 +952,13 @@ describe.each(['http', 'ws'] as const)(
                 { heartbeatIntervalMs: 20 },
             );
             cleanup.push(server.close);
-            const ctx = new ArriClientContext({
-                baseUrl: `http://127.0.0.1:${server.port}`,
-                transport,
-            });
+            const ctx = new ArriClientContext(
+                {
+                    baseUrl: `http://127.0.0.1:${server.port}`,
+                    transport,
+                },
+                { transports: servedTransports },
+            );
             cleanup.push(() => ctx.close());
             const items: number[] = [];
             // the pause is several times longer than a client waits for a heartbeat
@@ -998,14 +1015,17 @@ describe('rejected WebSocket connections', () => {
     }
 
     function client(port: number, query = '') {
-        const ctx = new ArriClientContext({
-            transport: 'ws',
-            dispatchers: [
-                new WsDispatcher({
-                    url: `ws://127.0.0.1:${port}/arri/ws${query}`,
-                }),
-            ],
-        });
+        const ctx = new ArriClientContext(
+            {
+                transport: 'ws',
+                dispatchers: [
+                    new WsDispatcher({
+                        url: `ws://127.0.0.1:${port}/arri/ws${query}`,
+                    }),
+                ],
+            },
+            { transports: servedTransports },
+        );
         cleanup.push(() => ctx.close());
         return ctx;
     }
@@ -1079,34 +1099,37 @@ describe('rejected WebSocket connections', () => {
 describe('missed heartbeats', () => {
     test('[http] a stream silent for two intervals is lost, and reconnects', async () => {
         let requests = 0;
-        const ctx = new ArriClientContext({
-            baseUrl: 'http://example.test',
-            dispatchers: [
-                new HttpDispatcher({
-                    fetch: () => {
-                        requests++;
-                        const body = new ReadableStream<Uint8Array>({
-                            start(controller) {
-                                // one item, then silence
-                                controller.enqueue(
-                                    textEncoder.encode(
-                                        `data: {"n":${requests}}\n\n`,
-                                    ),
-                                );
-                            },
-                        });
-                        return Promise.resolve(
-                            new Response(body, {
-                                headers: {
-                                    'content-type': 'text/event-stream',
-                                    'heartbeat-interval': '20',
+        const ctx = new ArriClientContext(
+            {
+                baseUrl: 'http://example.test',
+                dispatchers: [
+                    new HttpDispatcher({
+                        fetch: () => {
+                            requests++;
+                            const body = new ReadableStream<Uint8Array>({
+                                start(controller) {
+                                    // one item, then silence
+                                    controller.enqueue(
+                                        textEncoder.encode(
+                                            `data: {"n":${requests}}\n\n`,
+                                        ),
+                                    );
                                 },
-                            }),
-                        );
-                    },
-                }),
-            ],
-        });
+                            });
+                            return Promise.resolve(
+                                new Response(body, {
+                                    headers: {
+                                        'content-type': 'text/event-stream',
+                                        'heartbeat-interval': '20',
+                                    },
+                                }),
+                            );
+                        },
+                    }),
+                ],
+            },
+            { transports: servedTransports },
+        );
         const items: number[] = [];
         for await (const { n } of ctx.outStream(
             json<undefined, Num>('silent'),
@@ -1166,11 +1189,14 @@ describe('missed heartbeats', () => {
             await new Promise((res) => httpServer.close(res));
         });
         const { port } = httpServer.address() as AddressInfo;
-        const ctx = new ArriClientContext({
-            dispatchers: [
-                new WsDispatcher({ url: `ws://127.0.0.1:${port}/arri/ws` }),
-            ],
-        });
+        const ctx = new ArriClientContext(
+            {
+                dispatchers: [
+                    new WsDispatcher({ url: `ws://127.0.0.1:${port}/arri/ws` }),
+                ],
+            },
+            { transports: servedTransports },
+        );
         cleanup.push(() => ctx.close());
         const err = await expectError(
             ctx.unary(json<Num, Num>('echo'), { n: 1 }),
@@ -1186,8 +1212,6 @@ describe('missed heartbeats', () => {
 });
 
 /** A transport entry for a transport that carries every kind */
-
-const everyKind = { supportedKinds: [...RPC_KINDS] };
 
 describe('idle connections', () => {
     /** A WebSocket that counts the sockets opened and closed */
@@ -1207,12 +1231,15 @@ describe('idle connections', () => {
         const server = await serve();
         cleanup.push(server.close);
         const { counts, WebSocket } = recordingWebSocket();
-        const ctx = new ArriClientContext({
-            baseUrl: `http://127.0.0.1:${server.port}`,
-            transport: 'ws',
-            dispatchers: [new WsDispatcher({ WebSocket })],
-            idleTimeoutMs: 50,
-        });
+        const ctx = new ArriClientContext(
+            {
+                baseUrl: `http://127.0.0.1:${server.port}`,
+                transport: 'ws',
+                dispatchers: [new WsDispatcher({ WebSocket })],
+                idleTimeoutMs: 50,
+            },
+            { transports: servedTransports },
+        );
         cleanup.push(() => ctx.close());
 
         // a call in progress keeps the socket open past the timeout
@@ -1236,12 +1263,15 @@ describe('idle connections', () => {
         const server = await serve();
         cleanup.push(server.close);
         const { counts, WebSocket } = recordingWebSocket();
-        const ctx = new ArriClientContext({
-            baseUrl: `http://127.0.0.1:${server.port}`,
-            transport: 'ws',
-            dispatchers: [new WsDispatcher({ WebSocket })],
-            idleTimeoutMs: 80,
-        });
+        const ctx = new ArriClientContext(
+            {
+                baseUrl: `http://127.0.0.1:${server.port}`,
+                transport: 'ws',
+                dispatchers: [new WsDispatcher({ WebSocket })],
+                idleTimeoutMs: 80,
+            },
+            { transports: servedTransports },
+        );
         cleanup.push(() => ctx.close());
         for (let i = 0; i < 4; i++) {
             await ctx.unary(json<Num, Num>('echo'), { n: i });
@@ -1254,12 +1284,15 @@ describe('idle connections', () => {
         const server = await serve();
         cleanup.push(server.close);
         const { counts, WebSocket } = recordingWebSocket();
-        const ctx = new ArriClientContext({
-            baseUrl: `http://127.0.0.1:${server.port}`,
-            transport: 'ws',
-            dispatchers: [new WsDispatcher({ WebSocket })],
-            idleTimeoutMs: null,
-        });
+        const ctx = new ArriClientContext(
+            {
+                baseUrl: `http://127.0.0.1:${server.port}`,
+                transport: 'ws',
+                dispatchers: [new WsDispatcher({ WebSocket })],
+                idleTimeoutMs: null,
+            },
+            { transports: servedTransports },
+        );
         // the default is 60 seconds, so check null wasn't replaced on its way to the dispatcher
         expect(
             (ctx.getDispatcher('ws') as unknown as { idleTimeoutMs: unknown })
@@ -1276,19 +1309,22 @@ describe('idle connections', () => {
         const server = await serve();
         cleanup.push(server.close);
         const paths: string[] = [];
-        const ctx = new ArriClientContext({
-            baseUrl: `http://127.0.0.1:${server.port}`,
-            idleTimeoutMs: 50,
-            dispatchers: [
-                new HttpDispatcher({
-                    fetch: (input, init) => {
-                        const path = new URL(String(input)).pathname;
-                        if (path.startsWith('/arri/')) paths.push(path);
-                        return fetch(input, init);
-                    },
-                }),
-            ],
-        });
+        const ctx = new ArriClientContext(
+            {
+                baseUrl: `http://127.0.0.1:${server.port}`,
+                idleTimeoutMs: 50,
+                dispatchers: [
+                    new HttpDispatcher({
+                        fetch: (input, init) => {
+                            const path = new URL(String(input)).pathname;
+                            if (path.startsWith('/arri/')) paths.push(path);
+                            return fetch(input, init);
+                        },
+                    }),
+                ],
+            },
+            { transports: servedTransports },
+        );
         cleanup.push(() => ctx.close());
 
         const sum = async (...items: number[]) => {
@@ -1312,23 +1348,28 @@ describe('idle connections', () => {
 
     test('[http] a failed split call still counts as ended', async () => {
         const paths: string[] = [];
-        const ctx = new ArriClientContext({
-            baseUrl: 'http://example.test',
-            idleTimeoutMs: 20,
-            dispatchers: [
-                new HttpDispatcher({
-                    fetch: (input) => {
-                        paths.push(new URL(String(input)).pathname);
-                        if (paths.length === 1) {
-                            return Promise.resolve(
-                                Response.json({ connectionId: 'c1' }),
+        const ctx = new ArriClientContext(
+            {
+                baseUrl: 'http://example.test',
+                idleTimeoutMs: 20,
+                dispatchers: [
+                    new HttpDispatcher({
+                        fetch: (input) => {
+                            paths.push(new URL(String(input)).pathname);
+                            if (paths.length === 1) {
+                                return Promise.resolve(
+                                    Response.json({ connectionId: 'c1' }),
+                                );
+                            }
+                            return Promise.reject(
+                                new TypeError('fetch failed'),
                             );
-                        }
-                        return Promise.reject(new TypeError('fetch failed'));
-                    },
-                }),
-            ],
-        });
+                        },
+                    }),
+                ],
+            },
+            { transports: servedTransports },
+        );
         await expect(
             ctx.inStream(json<Num, Num>('sum')).result,
         ).rejects.toBeInstanceOf(ArriClientError);
@@ -1374,7 +1415,7 @@ describe('app definition transports', () => {
         });
         const ctx = new ArriClientContext(
             { baseUrl: `http://127.0.0.1:${server.port}` },
-            { transports: def.transports },
+            { transports: def.transports! },
         );
         cleanup.push(() => ctx.close());
         const echo = {
@@ -1399,10 +1440,13 @@ describe('app definition transports', () => {
             path: '/arri/ws',
             ...everyKind,
         });
-        const ctx = new ArriClientContext({
-            baseUrl: `http://127.0.0.1:${server.port}/`,
-            transport: 'ws',
-        });
+        const ctx = new ArriClientContext(
+            {
+                baseUrl: `http://127.0.0.1:${server.port}/`,
+                transport: 'ws',
+            },
+            { transports: servedTransports },
+        );
         cleanup.push(() => ctx.close());
         expect(await ctx.unary(json<Num, Num>('echo'), { n: 1 })).toEqual({
             n: 1,
@@ -1505,24 +1549,6 @@ describe('transports the app definition lists', () => {
             ),
         ).toEqual({ n: 2 });
     });
-
-    test('without a definition every built-in transport is used', async () => {
-        const server = await serve();
-        cleanup.push(server.close);
-        const ctx = new ArriClientContext({
-            baseUrl: `http://127.0.0.1:${server.port}`,
-        });
-        cleanup.push(() => ctx.close());
-        for (const transport of ['http', 'ws']) {
-            expect(
-                await ctx.unary(
-                    json<Num, Num>('echo'),
-                    { n: 3 },
-                    { transport },
-                ),
-            ).toEqual({ n: 3 });
-        }
-    });
 });
 
 describe('dispatcher setup', () => {
@@ -1581,7 +1607,7 @@ describe('dispatcher setup', () => {
                 baseUrl: `http://127.0.0.1:${server.port}`,
                 dispatchers: [new HttpDispatcher(), new WsDispatcher()],
             },
-            { transports: server.app.getAppDefinition().transports },
+            { transports: server.app.getAppDefinition().transports! },
         );
         cleanup.push(() => ctx.close());
         for (const transport of ['http', 'ws']) {
@@ -1595,19 +1621,22 @@ describe('dispatcher setup', () => {
     test("a dispatcher's own options win over the client's", async () => {
         const server = await serve();
         cleanup.push(server.close);
-        const ctx = new ArriClientContext({
-            baseUrl: 'http://unreachable.example.test',
-            idleTimeoutMs: 10,
-            dispatchers: [
-                new HttpDispatcher({
-                    baseUrl: `http://127.0.0.1:${server.port}`,
-                }),
-                new WsDispatcher({
-                    url: `ws://127.0.0.1:${server.port}/arri/ws`,
-                    idleTimeoutMs: null,
-                }),
-            ],
-        });
+        const ctx = new ArriClientContext(
+            {
+                baseUrl: 'http://unreachable.example.test',
+                idleTimeoutMs: 10,
+                dispatchers: [
+                    new HttpDispatcher({
+                        baseUrl: `http://127.0.0.1:${server.port}`,
+                    }),
+                    new WsDispatcher({
+                        url: `ws://127.0.0.1:${server.port}/arri/ws`,
+                        idleTimeoutMs: null,
+                    }),
+                ],
+            },
+            { transports: servedTransports },
+        );
         cleanup.push(() => ctx.close());
         for (const transport of ['http', 'ws']) {
             expect(
@@ -1625,11 +1654,14 @@ describe('dispatcher setup', () => {
     });
 
     test("the client's idleTimeoutMs reaches dispatchers that don't set their own", () => {
-        const ctx = new ArriClientContext({
-            baseUrl: 'http://example.test',
-            idleTimeoutMs: 25,
-            dispatchers: [new WsDispatcher()],
-        });
+        const ctx = new ArriClientContext(
+            {
+                baseUrl: 'http://example.test',
+                idleTimeoutMs: 25,
+                dispatchers: [new WsDispatcher()],
+            },
+            { transports: servedTransports },
+        );
         expect(
             (ctx.getDispatcher('ws') as unknown as { idleTimeoutMs: unknown })
                 .idleTimeoutMs,
@@ -1639,10 +1671,17 @@ describe('dispatcher setup', () => {
     test('a dispatcher with no address fails when the client is created', () => {
         expect(
             () =>
-                new ArriClientContext({ dispatchers: [new HttpDispatcher()] }),
+                new ArriClientContext(
+                    { dispatchers: [new HttpDispatcher()] },
+                    { transports: servedTransports },
+                ),
         ).toThrow('The http transport needs a baseUrl');
         expect(
-            () => new ArriClientContext({ dispatchers: [new WsDispatcher()] }),
+            () =>
+                new ArriClientContext(
+                    { dispatchers: [new WsDispatcher()] },
+                    { transports: servedTransports },
+                ),
         ).toThrow(
             'The ws transport needs a url, or a baseUrl to derive it from',
         );
@@ -1880,21 +1919,6 @@ describe('choosing a transport', () => {
             'This client can\'t use any of the server\'s transports ("tcp"). Set baseUrl, or pass a dispatcher for one of them in the dispatchers option.',
         );
     });
-
-    test("without a definition, calls use http, or the first dispatcher if there's no baseUrl", async () => {
-        const { calls, http, ws } = recorder();
-        await callEach(
-            new ArriClientContext({
-                baseUrl: 'http://example.test',
-                dispatchers: [ws, http],
-            }),
-            ['in_stream'],
-        );
-        await callEach(new ArriClientContext({ dispatchers: [ws] }), [
-            'in_stream',
-        ]);
-        expect(calls).toEqual(['http in_stream', 'ws in_stream']);
-    });
 });
 
 describe('http dispatcher', () => {
@@ -1944,20 +1968,23 @@ describe('http dispatcher', () => {
     });
 
     test('a non-Arri error response is mapped from its status', async () => {
-        const ctx = new ArriClientContext({
-            baseUrl: 'http://example.test',
-            dispatchers: [
-                new HttpDispatcher({
-                    fetch: () =>
-                        Promise.resolve(
-                            new Response('<h1>Bad Gateway</h1>', {
-                                status: 502,
-                                statusText: 'Bad Gateway',
-                            }),
-                        ),
-                }),
-            ],
-        });
+        const ctx = new ArriClientContext(
+            {
+                baseUrl: 'http://example.test',
+                dispatchers: [
+                    new HttpDispatcher({
+                        fetch: () =>
+                            Promise.resolve(
+                                new Response('<h1>Bad Gateway</h1>', {
+                                    status: 502,
+                                    statusText: 'Bad Gateway',
+                                }),
+                            ),
+                    }),
+                ],
+            },
+            { transports: servedTransports },
+        );
         const err = await expectError(
             ctx.unary(json<Num, Num>('echo'), { n: 1 }),
             { code: 'UNAVAILABLE', httpStatus: 502 },
@@ -1967,28 +1994,31 @@ describe('http dispatcher', () => {
 
     test('error codes the client does not know are kept', async () => {
         // servers may be newer than their clients
-        const ctx = new ArriClientContext({
-            baseUrl: 'http://example.test',
-            dispatchers: [
-                new HttpDispatcher({
-                    fetch: () =>
-                        Promise.resolve(
-                            new Response(
-                                JSON.stringify({
-                                    code: 'SOME_FUTURE_CODE',
-                                    message: 'from a newer server',
-                                }),
-                                {
-                                    status: 400,
-                                    headers: {
-                                        'content-type': 'application/json',
+        const ctx = new ArriClientContext(
+            {
+                baseUrl: 'http://example.test',
+                dispatchers: [
+                    new HttpDispatcher({
+                        fetch: () =>
+                            Promise.resolve(
+                                new Response(
+                                    JSON.stringify({
+                                        code: 'SOME_FUTURE_CODE',
+                                        message: 'from a newer server',
+                                    }),
+                                    {
+                                        status: 400,
+                                        headers: {
+                                            'content-type': 'application/json',
+                                        },
                                     },
-                                },
+                                ),
                             ),
-                        ),
-                }),
-            ],
-        });
+                    }),
+                ],
+            },
+            { transports: servedTransports },
+        );
         const err = await expectError(
             ctx.unary(json<Num, Num>('echo'), { n: 1 }),
             { code: 'SOME_FUTURE_CODE', httpStatus: 400 },
