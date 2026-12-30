@@ -7,12 +7,16 @@ import {
     int16Min,
     int32Max,
     int32Min,
+    int64Max,
+    int64Min,
     uint8Max,
     uint8Min,
     uint16Max,
     uint16Min,
     uint32Max,
     uint32Min,
+    uint64Max,
+    uint64Min,
 } from '../lib/numberConstants';
 import {
     type AArraySchema,
@@ -111,6 +115,32 @@ function schemaTemplate(input: TemplateInput): string {
     return 'true';
 }
 
+/**
+ * Recursive schemas get their own function, so that a ref can call it.
+ * The function has its own scope, which is why its body has to be built using `input`
+ * instead of whatever expression the schema is being validated at.
+ */
+function subFunctionTemplate(
+    input: TemplateInput,
+    buildMain: (val: string, isSubFunction: boolean) => string,
+): string {
+    const fnName = refFunctionName('validate', input.schema.metadata?.id ?? '');
+    if (input.subFunctions[fnName]) {
+        return `${fnName}(${input.val})`;
+    }
+    // building the template is what registers any refs that point back to this schema
+    const mainTemplate = buildMain(input.val, false);
+    if (!Object.keys(input.subFunctions).includes(fnName)) {
+        return mainTemplate;
+    }
+    if (!input.subFunctions[fnName]) {
+        input.subFunctions[fnName] = `function ${fnName}(input) {
+            return ${buildMain('input', true)};
+        }`;
+    }
+    return `${fnName}(${input.val})`;
+}
+
 function booleanTemplate(
     input: TemplateInput<AScalarSchema<'boolean'>>,
 ): string {
@@ -124,9 +154,9 @@ function floatTemplate(
     input: TemplateInput<AScalarSchema<'float32' | 'float64'>>,
 ): string {
     if (input.schema.isNullable) {
-        return `((typeof ${input.val} === 'number' && !Number.isNaN(${input.val})) || ${input.val} === null)`;
+        return `(Number.isFinite(${input.val}) || ${input.val} === null)`;
     }
-    return `(typeof ${input.val} === 'number' && !Number.isNaN(${input.val}))`;
+    return `Number.isFinite(${input.val})`;
 }
 
 function intTemplate(
@@ -148,9 +178,9 @@ function bigIntTemplate(
     input: TemplateInput<AScalarSchema<'int64' | 'uint64'>>,
     isUnsigned = false,
 ) {
-    const mainTemplate = isUnsigned
-        ? `typeof ${input.val} === 'bigint' && ${input.val} >= BigInt("0") && ${input.val} <= BigInt("18446744073709551615")`
-        : `typeof ${input.val} === 'bigint' && ${input.val} < BigInt("9223372036854775808") && ${input.val} > BigInt("-9223372036854775809")`;
+    const min = isUnsigned ? uint64Min : int64Min;
+    const max = isUnsigned ? uint64Max : int64Max;
+    const mainTemplate = `typeof ${input.val} === 'bigint' && ${input.val} >= ${min}n && ${input.val} <= ${max}n`;
     if (input.schema.isNullable) {
         return `((${mainTemplate}) || ${input.val} === null)`;
     }
@@ -174,14 +204,24 @@ function timestampTemplate(
 }
 
 function objectTemplate(input: TemplateInput<AObjectSchema<any>>): string {
-    const parts: string[] = [];
+    const mainTemplate = subFunctionTemplate(input, (val, isSubFunction) => {
+        const body = objectBodyTemplate({ ...input, val });
+        // the union has already checked that its inlined variants are objects
+        if (input.discriminatorKey && !isSubFunction) return body;
+        return `typeof ${val} === 'object' && ${val} !== null && ${body}`;
+    });
     if (input.discriminatorKey && input.discriminatorValue) {
-        parts.push(
-            `${propertyAccessor(input.val, input.discriminatorKey)} === "${input.discriminatorValue}"`,
-        );
-    } else {
-        parts.push(`typeof ${input.val} === 'object' && ${input.val} !== null`);
+        // refs to a variant don't go through the union, so the tag can't be checked in the shared function
+        return `${propertyAccessor(input.val, input.discriminatorKey)} === "${input.discriminatorValue}" && ${mainTemplate}`;
     }
+    if (input.schema.isNullable) {
+        return `((${mainTemplate}) || ${input.val} === null)`;
+    }
+    return mainTemplate;
+}
+
+function objectBodyTemplate(input: TemplateInput<AObjectSchema<any>>): string {
+    const parts: string[] = [];
     if (input.schema.isStrict) {
         const allowedKeys = Object.keys(input.schema.properties);
         for (const key of Object.keys(input.schema.optionalProperties ?? {})) {
@@ -222,22 +262,7 @@ function objectTemplate(input: TemplateInput<AObjectSchema<any>>): string {
             );
         }
     }
-    let mainTemplate = parts.join(' && ');
-    const fnName = refFunctionName('validate', input.schema.metadata?.id ?? '');
-    if (Object.keys(input.subFunctions).includes(fnName)) {
-        if (!input.subFunctions[fnName]) {
-            input.subFunctions[fnName] = `function ${fnName}(input) {
-            return ${mainTemplate}
-        }`;
-        }
-        mainTemplate = `${fnName}(${input.val})`;
-    }
-
-    if (input.schema.isNullable) {
-        return `((${mainTemplate}) || ${input.val} === null)`;
-    }
-
-    return mainTemplate;
+    return parts.length ? parts.join(' && ') : 'true';
 }
 
 function enumTemplate(
@@ -274,12 +299,12 @@ function recordTemplate(input: TemplateInput<ARecordSchema<any>>): string {
         schema: input.schema.values,
         instancePath: `${input.instancePath}`,
         schemaPath: `${input.schemaPath}/values`,
-        val: `${input.val}[key]`,
+        val: 'value',
         targetVal: '',
         subFunctions: input.subFunctions,
         shouldCoerce: undefined,
     });
-    const mainTemplate = `typeof ${input.val} === 'object' && ${input.val} !== null && Object.keys(${input.val}).every((key) => ${subTemplate})`;
+    const mainTemplate = `typeof ${input.val} === 'object' && ${input.val} !== null && Object.values(${input.val}).every((value) => ${subTemplate})`;
     if (input.schema.isNullable) {
         return `((${mainTemplate}) || ${input.val} === null)`;
     }
@@ -303,41 +328,24 @@ function unionTemplate(input: TemplateInput<AUnionSchema<any>>): string {
 function unionTemplateExternallyTagged(
     input: TemplateInput<AUnionSchema<any>>,
 ): string {
-    function buildMain(inputName: string): string {
+    const mainTemplate = subFunctionTemplate(input, (val) => {
+        // The first variant with a matching key decides the result, even if other keys are present.
+        // Parsing and serialization pick the variant the same way.
         const parts: string[] = [];
-        const unionKeys = Object.keys(input.schema.union);
-        for (let i = 0; i < unionKeys.length; i++) {
-            const key = unionKeys[i]!;
-            const subSchema = input.schema.union[key]!;
-            if (i > 0) parts.push(' || ');
-            parts.push('(');
-            parts.push(`\`${key}\` in ${input.val} && `);
-            parts.push(
-                schemaTemplate({
-                    schema: subSchema,
-                    val: propertyAccessor(inputName, key),
-                    targetVal: '',
-                    instancePath: `${input.instancePath}/${key}`,
-                    schemaPath: `${input.schemaPath}/union/${key}`,
-                    subFunctions: input.subFunctions,
-                    shouldCoerce: undefined,
-                }),
-            );
-            parts.push(')');
+        for (const key of Object.keys(input.schema.union)) {
+            const template = schemaTemplate({
+                schema: input.schema.union[key]!,
+                val: propertyAccessor(val, key),
+                targetVal: '',
+                instancePath: `${input.instancePath}/${key}`,
+                schemaPath: `${input.schemaPath}/union/${key}`,
+                subFunctions: input.subFunctions,
+                shouldCoerce: undefined,
+            });
+            parts.push(`\`${key}\` in ${val} ? (${template}) : `);
         }
-        const mainTemplate = `typeof ${inputName} === 'object' && ${inputName} !== null && (${parts.join('')})`;
-        return mainTemplate;
-    }
-    const fnName = refFunctionName('validate', input.schema.metadata?.id ?? '');
-    let mainTemplate = buildMain(input.val);
-    if (Object.keys(input.subFunctions).includes(fnName)) {
-        if (!input.subFunctions[fnName]) {
-            input.subFunctions[fnName] = `function ${fnName}(input) {
-                return ${buildMain('input')};
-            }`;
-        }
-        mainTemplate = `${fnName}(${input.val})`;
-    }
+        return `typeof ${val} === 'object' && ${val} !== null && (${parts.join('')}false)`;
+    });
     if (input.schema.isNullable) {
         return `(${input.val} === null || (${mainTemplate}))`;
     }
@@ -348,40 +356,31 @@ function unionTemplateInternallyTagged(
     input: TemplateInput<AUnionSchema<any>>,
     tagKey: string,
 ): string {
-    const parts: string[] = [];
-    for (const variantName of Object.keys(input.schema.union)) {
-        const subSchema = input.schema.union[variantName] as AObjectSchema<any>;
-        if (!subSchema) {
-            continue;
+    const mainTemplate = subFunctionTemplate(input, (val) => {
+        const parts: string[] = [];
+        for (const variantName of Object.keys(input.schema.union)) {
+            const subSchema = input.schema.union[
+                variantName
+            ] as AObjectSchema<any>;
+            if (!subSchema) {
+                continue;
+            }
+            parts.push(
+                objectTemplate({
+                    val,
+                    targetVal: '',
+                    schema: subSchema,
+                    schemaPath: `${input.schemaPath}/union/${variantName}`,
+                    instancePath: input.instancePath,
+                    discriminatorKey: tagKey,
+                    discriminatorValue: variantName,
+                    subFunctions: input.subFunctions,
+                    shouldCoerce: undefined,
+                }),
+            );
         }
-        parts.push(
-            objectTemplate({
-                val: input.val,
-                targetVal: '',
-                schema: subSchema,
-                schemaPath: `${input.schemaPath}/union/${variantName}`,
-                instancePath: input.instancePath,
-                discriminatorKey: tagKey,
-                discriminatorValue: variantName,
-                subFunctions: input.subFunctions,
-                shouldCoerce: undefined,
-            }),
-        );
-    }
-    let mainTemplate = `typeof ${input.val} === 'object' && ${
-        input.val
-    } !== null && (${parts.join(' || ')})`;
-    const fnName = refFunctionName('validate', input.schema.metadata?.id ?? '');
-
-    if (Object.keys(input.subFunctions).includes(fnName)) {
-        if (!input.subFunctions[fnName]) {
-            input.subFunctions[fnName] = `function ${fnName}(input) {
-            return ${mainTemplate}
-        }`;
-        }
-        mainTemplate = `${fnName}(${input.val})`;
-    }
-
+        return `typeof ${val} === 'object' && ${val} !== null && (${parts.join(' || ')})`;
+    });
     if (input.schema.isNullable) {
         return `((${mainTemplate}) || ${input.val} === null)`;
     }
@@ -393,7 +392,7 @@ function unionTemplateInternallyTaggedWithValueKey(
     tagKey: string,
     valueKey: string,
 ): string {
-    function buildMain(inputName: string) {
+    const mainTemplate = subFunctionTemplate(input, (inputName) => {
         const parts: string[] = [];
         const unionTags = Object.keys(input.schema.union);
         for (let i = 0; i < unionTags.length; i++) {
@@ -415,19 +414,8 @@ function unionTemplateInternallyTaggedWithValueKey(
             );
             parts.push(')');
         }
-        const mainTemplate = `typeof ${inputName} === 'object' && ${inputName} !== null && \`${tagKey}\` in ${inputName} && \`${valueKey}\` in ${inputName} && (${parts.join('')})`;
-        return mainTemplate;
-    }
-    const fnName = refFunctionName('validate', input.schema.metadata?.id ?? '');
-    let mainTemplate = buildMain(input.val);
-    if (Object.keys(input.subFunctions).includes(fnName)) {
-        if (!input.subFunctions[fnName]) {
-            input.subFunctions[fnName] = `function ${fnName}(input) {
-                return ${buildMain('input')}
-            }`;
-        }
-        mainTemplate = `${fnName}(${input.val})`;
-    }
+        return `typeof ${inputName} === 'object' && ${inputName} !== null && \`${tagKey}\` in ${inputName} && \`${valueKey}\` in ${inputName} && (${parts.join('')})`;
+    });
     if (input.schema.isNullable) {
         return `(${input.val} === null || (${mainTemplate}))`;
     }
