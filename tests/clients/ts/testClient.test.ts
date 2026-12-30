@@ -1,4 +1,4 @@
-import { ArriClientError } from '@arrirpc/client';
+import { ArriClientError, WsDispatcher } from '@arrirpc/client';
 import { randomUUID } from 'crypto';
 import { request as httpRequest } from 'http';
 import { afterAll, assertType, describe, expect, test } from 'vitest';
@@ -1564,7 +1564,11 @@ describe('rejected WebSocket connections', () => {
             baseUrl,
             headers,
             transport: 'ws',
-            wsUrl: `ws://127.0.0.1:2020/rpcs/arri/ws?reject-connection=${code}`,
+            dispatchers: [
+                new WsDispatcher({
+                    url: `ws://127.0.0.1:2020/rpcs/arri/ws?reject-connection=${code}`,
+                }),
+            ],
         });
     }
 

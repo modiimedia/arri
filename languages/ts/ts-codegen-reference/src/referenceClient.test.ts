@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { HttpDispatcher } from '@arrirpc/client';
 import { describe, expect, test, vi } from 'vitest';
 
 import {
@@ -778,18 +779,22 @@ describe('client', () => {
         const requests: Request[] = [];
         const client = new ExampleClient({
             baseUrl: 'https://example.test',
-            fetch: async (input, init) => {
-                requests.push(new Request(input, init));
-                return new Response(
-                    JSON.stringify({
-                        id: '1',
-                        name: 'Dune',
-                        createdAt: '2001-01-01T00:00:00.000Z',
-                        updatedAt: '2001-01-01T00:00:00.000Z',
-                    }),
-                    { headers: { 'content-type': 'application/json' } },
-                );
-            },
+            dispatchers: [
+                new HttpDispatcher({
+                    fetch: async (input, init) => {
+                        requests.push(new Request(input, init));
+                        return new Response(
+                            JSON.stringify({
+                                id: '1',
+                                name: 'Dune',
+                                createdAt: '2001-01-01T00:00:00.000Z',
+                                updatedAt: '2001-01-01T00:00:00.000Z',
+                            }),
+                            { headers: { 'content-type': 'application/json' } },
+                        );
+                    },
+                }),
+            ],
         });
         const book = await client.books.getBook(
             { bookId: '1' },
@@ -809,7 +814,11 @@ describe('client', () => {
         const errors: unknown[] = [];
         const client = new ExampleClient({
             baseUrl: 'https://example.test',
-            fetch: () => Promise.reject(new TypeError('fetch failed')),
+            dispatchers: [
+                new HttpDispatcher({
+                    fetch: () => Promise.reject(new TypeError('fetch failed')),
+                }),
+            ],
             onError: (err) => errors.push(err),
         });
         await expect(

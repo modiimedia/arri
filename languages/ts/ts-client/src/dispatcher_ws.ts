@@ -12,6 +12,7 @@ import {
     CallRequest,
     CallResponse,
     DispatchedCall,
+    DispatcherSetup,
     isInputStream,
     RpcDispatcher,
 } from './dispatcher';
@@ -29,6 +30,7 @@ import {
     IdleTimer,
     linkSignal,
     MISSED_HEARTBEATS_BEFORE_DEAD,
+    trimTrailingSlashes,
 } from './utils';
 
 /**
@@ -43,10 +45,12 @@ export const DEFAULT_WEBSOCKET_PATH = '/arri/ws';
 
 export interface WsDispatcherOptions {
     /**
-     * The full URL of the server's WebSocket endpoint, e.g. `wss://api.example.com/arri/ws`. Its
-     * path is in the app definition's `transports.ws.path`.
+     * The full URL of the server's WebSocket endpoint, e.g. `wss://api.example.com/arri/ws`.
+     * Defaults to the client's `baseUrl` with a `ws://` or `wss://` scheme, plus the app
+     * definition's `transports.ws.path` (`/arri/ws` if it has none). Required when the dispatcher
+     * is used on its own.
      */
-    url: string;
+    url?: string;
     /**
      * Defaults to the global `WebSocket`
      */
@@ -57,7 +61,8 @@ export interface WsDispatcherOptions {
     name?: string;
     /**
      * How long the socket stays open with no calls in progress. The next call opens a new one.
-     * Defaults to 60 seconds. `null` keeps it open until {@link WsDispatcher.close}.
+     * Defaults to the client's `idleTimeoutMs`, or 60 seconds. `null` keeps it open until
+     * {@link WsDispatcher.close}.
      */
     idleTimeoutMs?: number | null;
 }
@@ -283,13 +288,17 @@ class Socket {
  */
 export class WsDispatcher implements RpcDispatcher {
     readonly transport: string;
-    private readonly url: string;
+    private readonly options: WsDispatcherOptions;
+    /** From the options, or else from {@link setup} */
+    private url: string | undefined;
+    private isSetUp = false;
     private readonly WebSocketImpl: typeof WebSocket;
-    private readonly idleTimeoutMs: number | null;
+    private idleTimeoutMs: number | null;
     private current: Socket | undefined;
     private readonly sockets = new Set<Socket>();
 
-    constructor(options: WsDispatcherOptions) {
+    constructor(options: WsDispatcherOptions = {}) {
+        this.options = options;
         this.transport = options.name ?? 'ws';
         this.url = options.url;
         this.idleTimeoutMs = idleTimeoutOption(options.idleTimeoutMs);
@@ -302,8 +311,44 @@ export class WsDispatcher implements RpcDispatcher {
         this.WebSocketImpl = impl;
     }
 
+    setup({ entry, baseUrl, idleTimeoutMs }: DispatcherSetup): void {
+        const entryPath = entry?.['path'];
+        const url =
+            this.options.url ??
+            (baseUrl === undefined
+                ? undefined
+                : `${trimTrailingSlashes(baseUrl).replace(/^http(s?):\/\//i, 'ws$1://')}${
+                      typeof entryPath === 'string'
+                          ? entryPath
+                          : DEFAULT_WEBSOCKET_PATH
+                  }`);
+        if (url === undefined) {
+            throw new Error(
+                `The ${this.transport} transport needs a url, or a baseUrl to derive it from`,
+            );
+        }
+        if (this.isSetUp) {
+            if (url !== this.url) {
+                throw new Error(
+                    `This ${this.transport} dispatcher is already set up for ${this.url}, so it can't also be used for ${url}. Give each client its own dispatcher.`,
+                );
+            }
+            return;
+        }
+        this.isSetUp = true;
+        this.url = url;
+        if (this.options.idleTimeoutMs === undefined) {
+            this.idleTimeoutMs = idleTimeoutOption(idleTimeoutMs);
+        }
+    }
+
     dispatch(request: CallRequest): DispatchedCall {
-        const socket = this.socket();
+        if (this.url === undefined) {
+            throw new Error(
+                `The ${this.transport} transport needs a url. Pass one, or pass the dispatcher to a client that has a baseUrl.`,
+            );
+        }
+        const socket = this.socket(this.url);
         const reqId = socket.allocateReqId();
         const controller = new AbortController();
         const queue = new AsyncQueue<CallResponse>(() =>
@@ -388,10 +433,10 @@ export class WsDispatcher implements RpcDispatcher {
         return Promise.resolve();
     }
 
-    private socket(): Socket {
+    private socket(url: string): Socket {
         if (this.current?.isUsable) return this.current;
         const socket = new Socket(
-            this.url,
+            url,
             this.WebSocketImpl,
             this.idleTimeoutMs,
             (closed) => {

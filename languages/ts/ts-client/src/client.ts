@@ -4,12 +4,14 @@ import {
     CallRequest,
     CallResponse,
     DispatchedCall,
+    DispatcherSetup,
     failedCall,
     RpcDispatcher,
     RpcKind,
+    TransportDefinition,
 } from './dispatcher';
 import { HttpDispatcher } from './dispatcher_http';
-import { DEFAULT_WEBSOCKET_PATH, WsDispatcher } from './dispatcher_ws';
+import { WsDispatcher } from './dispatcher_ws';
 import { ArriClientError, toClientError } from './errors';
 import { textDecoder, textEncoder } from './utils';
 
@@ -24,18 +26,14 @@ export interface ArriClientConfig {
      */
     baseUrl?: string;
     /**
-     * The full URL of the server's WebSocket endpoint. Defaults to `baseUrl` with a `ws://` or
-     * `wss://` scheme, plus the app definition's WebSocket path (`/arri/ws` if it has none).
-     */
-    wsUrl?: string;
-    /**
      * The transport every call uses unless it says otherwise: `http`, `ws`, or the name of one of
      * `dispatchers`. Calls fail rather than switch to another transport if this one can't carry
      * them.
      *
      * Leave it unset to let the app definition decide: each call uses the first of the server's
      * transports, in the order it lists them, that this client can use and that carries the call's
-     * kind. Without an app definition, calls use `http`, or `ws` if only `wsUrl` is set.
+     * kind. Without an app definition, calls use `http`, or the first of `dispatchers` if there's
+     * no `baseUrl`.
      */
     transport?: string;
     /**
@@ -44,26 +42,24 @@ export interface ArriClientConfig {
      */
     headers?: HeaderInput | (() => MaybePromise<HeaderInput>);
     /**
-     * Used by the HTTP transport. Defaults to the global `fetch`.
-     */
-    fetch?: typeof fetch;
-    /**
-     * Used by the WebSocket transport. Defaults to the global `WebSocket`.
-     */
-    WebSocket?: typeof WebSocket;
-    /**
      * How long the built-in transports keep a connection open with no calls in progress: the
      * WebSocket, and the HTTP logical connection that input and bidirectional streams use. The next
      * call opens a new one. Defaults to 60 seconds. `null` keeps connections open until
-     * {@link ArriClientContext.close}. Custom dispatchers take their own option.
+     * {@link ArriClientContext.close}. Dispatchers in `dispatchers` get it in
+     * {@link RpcDispatcher.setup}, and their own option wins over it.
      *
      * Output streams count as calls in progress, so a client that keeps one open always has its
      * connection.
      */
     idleTimeoutMs?: number | null;
     /**
-     * Custom dispatchers. One with the same `transport` name as a built-in one replaces it. A
-     * generated client's `transports` holds the app definition's settings for each transport.
+     * Dispatchers for transports other than the built-in ones, or built-in ones configured your way
+     * (e.g. `new HttpDispatcher({ fetch })`, `new WsDispatcher({ WebSocket })`). One with the same
+     * `transport` name as a built-in one replaces it. The built-in `http` and `ws` dispatchers are
+     * otherwise created when first needed, if the app definition lists them.
+     *
+     * Each is set up with its entry from the app definition, and with `baseUrl` and
+     * `idleTimeoutMs`, when the context is created (see {@link RpcDispatcher.setup}).
      */
     dispatchers?: RpcDispatcher[];
     /**
@@ -236,17 +232,6 @@ export interface DuplexStreamCall<TIn, TOut> extends OutputStream<TOut> {
 }
 
 /**
- * The fields any transport's entry in the app definition can have
- */
-export interface TransportDefinition {
-    [key: string]: unknown;
-    /**
-     * The kinds the server serves over this transport
-     */
-    supportedKinds: RpcKind[];
-}
-
-/**
  * The app definition's `transports`: the server's transports in its order of preference, with
  * settings for each one's dispatcher. Generated clients include it.
  */
@@ -295,6 +280,17 @@ export class ArriClientContext {
         for (const dispatcher of config.dispatchers ?? []) {
             this.dispatchers.set(dispatcher.transport, dispatcher);
         }
+        for (const dispatcher of this.dispatchers.values()) {
+            dispatcher.setup?.(this.dispatcherSetup(dispatcher.transport));
+        }
+    }
+
+    private dispatcherSetup(transport: string): DispatcherSetup {
+        return {
+            entry: this.transports[transport],
+            baseUrl: this.config.baseUrl,
+            idleTimeoutMs: this.config.idleTimeoutMs,
+        };
     }
 
     /**
@@ -349,43 +345,17 @@ export class ArriClientContext {
         let dispatcher: RpcDispatcher;
         switch (transport) {
             case 'http':
-                if (this.config.baseUrl === undefined) {
-                    throw new Error('The http transport needs a baseUrl');
-                }
-                dispatcher = new HttpDispatcher({
-                    baseUrl: this.config.baseUrl,
-                    fetch: this.config.fetch,
-                    prefix: this.transports.http?.prefix,
-                    idleTimeoutMs: this.config.idleTimeoutMs,
-                });
+                dispatcher = new HttpDispatcher();
                 break;
-            case 'ws': {
-                const url =
-                    this.config.wsUrl ??
-                    (this.config.baseUrl === undefined
-                        ? undefined
-                        : `${this.config.baseUrl
-                              .replace(/^http(s?):\/\//i, 'ws$1://')
-                              .replace(/\/+$/, '')}${
-                              this.transports.ws?.path ?? DEFAULT_WEBSOCKET_PATH
-                          }`);
-                if (!url) {
-                    throw new Error(
-                        'The ws transport needs a wsUrl or baseUrl',
-                    );
-                }
-                dispatcher = new WsDispatcher({
-                    url,
-                    WebSocket: this.config.WebSocket,
-                    idleTimeoutMs: this.config.idleTimeoutMs,
-                });
+            case 'ws':
+                dispatcher = new WsDispatcher();
                 break;
-            }
             default:
                 throw new Error(
                     `No dispatcher for transport "${transport}". Pass one in the dispatchers option.`,
                 );
         }
+        dispatcher.setup?.(this.dispatcherSetup(transport));
         this.dispatchers.set(transport, dispatcher);
         return dispatcher;
     }
@@ -405,12 +375,8 @@ export class ArriClientContext {
     /** Whether this client has, or can create, a dispatcher for `transport` */
     private canUse(transport: string): boolean {
         if (this.dispatchers.has(transport)) return true;
-        if (transport === 'http') return this.config.baseUrl !== undefined;
-        if (transport === 'ws') {
-            return (
-                this.config.wsUrl !== undefined ||
-                this.config.baseUrl !== undefined
-            );
+        if (transport === 'http' || transport === 'ws') {
+            return this.config.baseUrl !== undefined;
         }
         return false;
     }
@@ -424,10 +390,8 @@ export class ArriClientContext {
 
     /** Without an app definition there's no order to go by */
     private fallbackTransport(): string {
-        return this.config.baseUrl === undefined &&
-            this.config.wsUrl !== undefined
-            ? 'ws'
-            : 'http';
+        if (this.canUse('http')) return 'http';
+        return this.config.dispatchers?.[0]?.transport ?? 'http';
     }
 
     private unsupportedKind(

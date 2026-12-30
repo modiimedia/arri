@@ -12,6 +12,7 @@ import {
     CallRequest,
     CallResponse,
     DispatchedCall,
+    DispatcherSetup,
     isInputStream,
     isOutputStream,
     RpcDispatcher,
@@ -34,6 +35,7 @@ import {
     linkSignal,
     MISSED_HEARTBEATS_BEFORE_DEAD,
     textEncoder,
+    trimTrailingSlashes,
 } from './utils';
 
 const CONNECTION_ID_HEADER = 'arri-connection-id';
@@ -66,13 +68,13 @@ export interface HttpDispatcherOptions {
     /**
      * The server's origin, plus any path a proxy in front of the server adds (e.g.
      * `https://api.example.com`). Procedure paths from the app definition (`httpPath`) are relative
-     * to it.
+     * to it. Defaults to the client's `baseUrl`; required when the dispatcher is used on its own.
      */
-    baseUrl: string;
+    baseUrl?: string;
     /**
-     * The server's HTTP adapter prefix, from the app definition's `transports.http.prefix`. The
-     * binding's endpoints live under it (`{prefix}/arri/connect`, ...), and so do procedure paths
-     * derived from the name when a call has no `httpPath`. Defaults to `""`.
+     * The server's HTTP adapter prefix. The binding's endpoints live under it
+     * (`{prefix}/arri/connect`, ...), and so do procedure paths derived from the name when a call
+     * has no `httpPath`. Defaults to the app definition's `transports.http.prefix`, or `""`.
      */
     prefix?: string;
     /**
@@ -91,8 +93,8 @@ export interface HttpDispatcherOptions {
     /**
      * How long the logical connection that split calls use stays open with no split calls in
      * progress. The dispatcher then disconnects, and the next split call opens a new one. Defaults
-     * to 60 seconds. `null` keeps it until {@link HttpDispatcher.close}, or until the server
-     * forgets it.
+     * to the client's `idleTimeoutMs`, or 60 seconds. `null` keeps it until
+     * {@link HttpDispatcher.close}, or until the server forgets it.
      */
     idleTimeoutMs?: number | null;
 }
@@ -117,10 +119,13 @@ export function defaultRpcPath(rpcName: string): string {
  */
 export class HttpDispatcher implements RpcDispatcher {
     readonly transport: string;
-    private readonly baseUrl: string;
+    private readonly options: HttpDispatcherOptions;
+    /** From the options, or else from {@link setup} */
+    private baseUrl: string | undefined;
+    private prefix: string;
+    private isSetUp = false;
     private readonly fetch: typeof fetch;
     private readonly getRpcPath: (rpcName: string) => string;
-    private readonly prefix: string;
     private readonly activeCalls = new Set<{ cancel(reason?: string): void }>();
     private logicalConnection: Promise<string> | undefined;
     /**
@@ -131,21 +136,62 @@ export class HttpDispatcher implements RpcDispatcher {
     /** Never reused, as split calls require */
     private nextReqId = 1;
     private splitCallsInProgress = 0;
-    private readonly idleTimer: IdleTimer;
+    private idleTimer: IdleTimer;
 
-    constructor(options: HttpDispatcherOptions) {
+    constructor(options: HttpDispatcherOptions = {}) {
+        this.options = options;
         this.transport = options.name ?? 'http';
-        this.baseUrl = options.baseUrl.replace(/\/+$/, '');
+        this.baseUrl =
+            options.baseUrl === undefined
+                ? undefined
+                : trimTrailingSlashes(options.baseUrl);
+        this.prefix = trimTrailingSlashes(options.prefix ?? '');
         this.fetch = options.fetch ?? ((...args) => fetch(...args));
         this.getRpcPath = options.getRpcPath ?? defaultRpcPath;
-        this.prefix = (options.prefix ?? '').replace(/\/+$/, '');
-        this.idleTimer = new IdleTimer(
-            idleTimeoutOption(options.idleTimeoutMs),
+        this.idleTimer = this.createIdleTimer(options.idleTimeoutMs);
+    }
+
+    setup({ entry, baseUrl, idleTimeoutMs }: DispatcherSetup): void {
+        const base = this.options.baseUrl ?? baseUrl;
+        if (base === undefined) {
+            throw new Error(`The ${this.transport} transport needs a baseUrl`);
+        }
+        const entryPrefix = entry?.['prefix'];
+        const resolvedBase = trimTrailingSlashes(base);
+        const prefix = trimTrailingSlashes(
+            this.options.prefix ??
+                (typeof entryPrefix === 'string' ? entryPrefix : ''),
+        );
+        if (this.isSetUp) {
+            if (resolvedBase !== this.baseUrl || prefix !== this.prefix) {
+                throw new Error(
+                    `This ${this.transport} dispatcher is already set up for ${this.baseUrl}${this.prefix}, so it can't also be used for ${resolvedBase}${prefix}. Give each client its own dispatcher.`,
+                );
+            }
+            return;
+        }
+        this.isSetUp = true;
+        this.baseUrl = resolvedBase;
+        this.prefix = prefix;
+        if (this.options.idleTimeoutMs === undefined) {
+            this.idleTimer.stop();
+            this.idleTimer = this.createIdleTimer(idleTimeoutMs);
+        }
+    }
+
+    private createIdleTimer(idleTimeoutMs: number | null | undefined) {
+        return new IdleTimer(
+            idleTimeoutOption(idleTimeoutMs),
             () => void this.disconnect(),
         );
     }
 
     dispatch(request: CallRequest): DispatchedCall {
+        if (this.baseUrl === undefined) {
+            throw new Error(
+                `The ${this.transport} transport needs a baseUrl. Pass one, or pass the dispatcher to a client that has one.`,
+            );
+        }
         return isInputStream(request.kind)
             ? this.dispatchSplitCall(request)
             : this.dispatchSingleCall(request);

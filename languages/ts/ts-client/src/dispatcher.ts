@@ -86,6 +86,39 @@ export interface DispatchedCall {
 }
 
 /**
+ * The fields any transport's entry in the app definition can have
+ */
+export interface TransportDefinition {
+    [key: string]: unknown;
+    /**
+     * The kinds the server serves over this transport
+     */
+    supportedKinds: RpcKind[];
+}
+
+/**
+ * What an {@link ArriClientContext} hands each of its dispatchers in {@link RpcDispatcher.setup}
+ */
+export interface DispatcherSetup {
+    /**
+     * This transport's entry in the app definition's `transports`, with the settings the server's
+     * adapter published (e.g. the WebSocket path). `undefined` when the definition doesn't list
+     * the transport, or the client has no definition.
+     */
+    entry: TransportDefinition | undefined;
+    /**
+     * {@link ArriClientConfig.baseUrl}: where the server is. Dispatchers that need an address can
+     * start from it, e.g. its hostname.
+     */
+    baseUrl: string | undefined;
+    /**
+     * {@link ArriClientConfig.idleTimeoutMs}, for dispatchers that keep connections open. Use it
+     * when the dispatcher's own option is left out. `undefined` when the client doesn't set it.
+     */
+    idleTimeoutMs: number | null | undefined;
+}
+
+/**
  * Carries calls over one transport. The client side of a server's transport adapter.
  */
 export interface RpcDispatcher {
@@ -93,6 +126,19 @@ export interface RpcDispatcher {
      * Matches the server's transport adapter name (e.g. `http`, `ws`)
      */
     readonly transport: string;
+    /**
+     * Called by each {@link ArriClientContext} the dispatcher is passed to, when the context is
+     * created and before any call, with the app definition's entry for this transport and the
+     * client's shared settings. Options passed to the dispatcher itself should win over these.
+     *
+     * Throw if the dispatcher can't work with what it's given (e.g. no address), so the mistake
+     * shows when the client is created rather than on the first call.
+     *
+     * A dispatcher shared by several contexts is set up once by each, and its calls share
+     * connections, so each setup should give the same result. The built-in dispatchers throw if a
+     * later one would point them somewhere else.
+     */
+    setup?(setup: DispatcherSetup): void;
     dispatch(request: CallRequest): DispatchedCall;
     /**
      * Cancel every call in progress and release connections. The dispatcher can still be used
