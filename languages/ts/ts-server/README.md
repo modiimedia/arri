@@ -24,6 +24,7 @@ The server works on web standard `Request` and `Response` objects, so it runs on
 - [Transports](#transports)
     - [HTTP](#http)
     - [WebSockets](#websockets)
+    - [Slow Clients](#slow-clients)
     - [Browser Origins](#browser-origins)
     - [Authentication](#authentication)
     - [Split Calls and Connection Identity](#split-calls-and-connection-identity)
@@ -37,6 +38,7 @@ The server works on web standard `Request` and `Response` objects, so it runs on
     - [Workers](#workers)
 - [App Options](#app-options)
 - [The App Definition](#the-app-definition)
+- [Testing](#testing)
 - [Arri CLI](#arri-cli)
 - [Development](#development)
 
@@ -449,20 +451,21 @@ Both are described in the app definition, so generated clients find them without
 
 Every call is a `POST` to the procedure's path: `users.getUser` is `/users/get-user`, after the prefix. Output streams are sent as Server-Sent Events. Input and bidirectional streams are [split calls](#split-calls-and-connection-identity), spread over several requests.
 
-| Option                     | Description                                                                                                                                                |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `prefix`                   | Prepended to every path the adapter serves, e.g. `/rpcs`. Defaults to none.                                                                                |
-| `getRpcPath`               | Maps a procedure name to its path. Defaults to kebab-casing each part (`users.getUser` → `/users/get-user`).                                               |
-| `allowedOrigins`           | Browser origins that may call the server, besides its own. See [Browser Origins](#browser-origins).                                                        |
-| `cors`                     | The CORS headers sent to allowed origins: `allowCredentials`, `allowedHeaders`, `exposedHeaders`, `maxAgeSeconds`.                                         |
-| `onConnectionOpen`         | Runs with the request that opens each connection. See [Authentication](#authentication).                                                                   |
-| `getConnectionIdentity`    | Binds split calls to whoever started them. See [Split Calls](#split-calls-and-connection-identity).                                                        |
-| `splitCalls`               | Serve input and bidirectional streams. Defaults to true. See [Split Calls](#split-calls-and-connection-identity).                                          |
-| `heartbeatIntervalMs`      | How often open output streams get a heartbeat, so proxies don't close them and clients notice dead ones. Defaults to 20 seconds. `0` turns heartbeats off. |
-| `maxBodyBytes`             | Larger request bodies are rejected with `MESSAGE_TOO_LARGE`. Defaults to 16 MiB.                                                                           |
-| `connectionIdleTimeoutMs`  | How long an idle split call connection is kept. Defaults to 60 seconds.                                                                                    |
-| `pendingInputTimeoutMs`    | How long input that arrives before its split call starts is held. Defaults to 10 seconds.                                                                  |
-| `maxBufferedInputMessages` | The most out-of-order input messages a split call connection holds. Defaults to 128.                                                                       |
+| Option                     | Description                                                                                                                                                                  |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prefix`                   | Prepended to every path the adapter serves, e.g. `/rpcs`. Defaults to none.                                                                                                  |
+| `getRpcPath`               | Maps a procedure name to its path. Defaults to kebab-casing each part (`users.getUser` → `/users/get-user`).                                                                 |
+| `allowedOrigins`           | Browser origins that may call the server, besides its own. See [Browser Origins](#browser-origins).                                                                          |
+| `cors`                     | The CORS headers sent to allowed origins: `allowCredentials`, `allowedHeaders`, `exposedHeaders`, `maxAgeSeconds`.                                                           |
+| `onConnectionOpen`         | Runs with the request that opens each connection. See [Authentication](#authentication).                                                                                     |
+| `getConnectionIdentity`    | Binds split calls to whoever started them. See [Split Calls](#split-calls-and-connection-identity).                                                                          |
+| `splitCalls`               | Serve input and bidirectional streams. Defaults to true. See [Split Calls](#split-calls-and-connection-identity).                                                            |
+| `heartbeatIntervalMs`      | How often open output streams get a heartbeat, so proxies don't close them and clients notice dead ones. Defaults to 20 seconds. `0` turns heartbeats off.                   |
+| `maxBodyBytes`             | Larger request bodies are rejected with `MESSAGE_TOO_LARGE`. Defaults to 16 MiB.                                                                                             |
+| `maxBufferedOutputBytes`   | How much of an output stream may wait for the client to read it before the call stops getting the handler's next item. Defaults to 1 MiB. See [Slow Clients](#slow-clients). |
+| `connectionIdleTimeoutMs`  | How long an idle split call connection is kept. Defaults to 60 seconds.                                                                                                      |
+| `pendingInputTimeoutMs`    | How long input that arrives before its split call starts is held. Defaults to 10 seconds.                                                                                    |
+| `maxBufferedInputMessages` | The most out-of-order input messages a split call connection holds. Defaults to 128.                                                                                         |
 
 Request bodies are read as JSON when their content type is `application/json`, `text/plain`, or missing. `curl -d` sends `application/x-www-form-urlencoded`, which is rejected, so use `--json` instead:
 
@@ -474,14 +477,24 @@ curl http://localhost:3000/say-hello --json '{"name":"world"}'
 
 The WebSocket transport carries every call on a client's single socket.
 
-| Option                | Description                                                                                                                                                          |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `path`                | The path that accepts upgrades. Defaults to `/arri/ws`.                                                                                                              |
-| `allowedOrigins`      | Browser origins that may open a socket, besides the server's own. See [Browser Origins](#browser-origins).                                                           |
-| `onConnectionOpen`    | Runs with the upgrade request when a socket opens. See [Authentication](#authentication).                                                                            |
-| `onUpgradeRequest`    | Runs before the socket opens. Return a `Response` to reject the upgrade. Browsers can't see why an upgrade was rejected, so prefer throwing from `onConnectionOpen`. |
-| `heartbeatIntervalMs` | How often each socket gets a heartbeat, so clients notice dead ones. Defaults to 20 seconds. `0` turns heartbeats off.                                               |
-| `maxMessageBytes`     | Larger messages are rejected with `MESSAGE_TOO_LARGE`. Defaults to 16 MiB.                                                                                           |
+| Option                   | Description                                                                                                                                                          |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `path`                   | The path that accepts upgrades. Defaults to `/arri/ws`.                                                                                                              |
+| `allowedOrigins`         | Browser origins that may open a socket, besides the server's own. See [Browser Origins](#browser-origins).                                                           |
+| `onConnectionOpen`       | Runs with the upgrade request when a socket opens. See [Authentication](#authentication).                                                                            |
+| `onUpgradeRequest`       | Runs before the socket opens. Return a `Response` to reject the upgrade. Browsers can't see why an upgrade was rejected, so prefer throwing from `onConnectionOpen`. |
+| `heartbeatIntervalMs`    | How often each socket gets a heartbeat, so clients notice dead ones. Defaults to 20 seconds. `0` turns heartbeats off.                                               |
+| `maxMessageBytes`        | Larger messages are rejected with `MESSAGE_TOO_LARGE`. Defaults to 16 MiB.                                                                                           |
+| `maxBufferedOutputBytes` | How much may wait to be sent on a socket before its calls stop getting their handlers' next items. Defaults to 1 MiB. See [Slow Clients](#slow-clients).             |
+
+### Slow Clients
+
+A client that reads more slowly than a handler yields would otherwise make the server hold everything it hasn't read yet. Instead, once more than `maxBufferedOutputBytes` is waiting, the call stops getting items from its handler until the client catches up: `yield` (or the iterator's `next()`) doesn't return until there's room. Write output streams so that waiting there is fine, e.g. don't hold a lock across a `yield`.
+
+- **HTTP:** each output stream has its own limit, so a slow stream only slows itself.
+- **WebSockets:** the limit is per socket, so a client that reads slowly slows all of its calls.
+- Errors, `GOAWAY` and the other messages that end or manage calls are never held back, so stopping the app and cancelling calls still work while a client isn't reading.
+- `Infinity` turns this off.
 
 ### Browser Origins
 
@@ -718,6 +731,7 @@ const app = new ArriApp({
 | `exposeUnexpectedErrors` | Send the details of unexpected errors to clients. For development only. See [Unexpected Errors](#unexpected-errors).                                             |
 | `maxQueuedInputItems`    | How many input stream items a call may have waiting for its handler. Defaults to 1000. `Infinity` turns the limit off.                                           |
 | `onStart`, `onStop`      | Lifecycle hooks. See [Lifecycle Hooks](#lifecycle-hooks).                                                                                                        |
+| `discovery`              | Set to `false` to stop serving the app definition from `arri.describe`. See [The App Definition](#the-app-definition).                                           |
 
 Validators are compiled the first time a procedure is called, so importing an app (e.g. to read its definition) doesn't pay for compiling them.
 
@@ -758,6 +772,37 @@ The app definition describes the app's procedures, types and transports. The CLI
 ```
 
 Running servers serve it as the built-in `arri.describe` procedure, at `POST /arri/describe` (after the HTTP prefix). `app.getAppDefinition()` returns it in code. Types that no procedure uses can be added with `app.registerDefinitions({ MyType })`.
+
+To keep the definition private, either:
+
+- **Restrict it** with middleware, e.g. require auth for `arri.describe`. Your own tools can still discover the API by sending credentials.
+- **Turn it off** with `new ArriApp({ discovery: false })`. `arri.describe` then fails with `UNIMPLEMENTED`, and anything that discovers the API from the server stops working, such as running `arri codegen` against the server's URL or the Arri CLI's generic client. Give those tools the definition as a file instead. The CLI still writes it during `arri build`.
+
+## Testing
+
+`TestAdapter` is an in-memory transport for testing an app without a network. Each client it creates is one connection, which sends Arri messages straight to the app and records the ones sent back. Calls go through the app's middleware, validation and error handling like any other.
+
+```ts
+import { TestAdapter } from '@arrirpc/server';
+
+test('getUser', async () => {
+    const app = createApp(); // however your app is built
+    const transport = new TestAdapter();
+    app.transport(transport);
+    const client = transport.connect();
+    // what onConnectionOpen would read from the request (see Authentication)
+    client.connection.data.sessionToken = 'test-session';
+
+    await client.invoke('1', 'users.getUser', { id: '1' });
+    const result = await client.waitForEnd('1'); // OK, ERROR or STREAM_END
+    expect(result.type).toBe('OK');
+});
+```
+
+- `client.invoke()`, `startStream()`, `sendData()`, `endStream()` and `cancel()` send messages for a call.
+- `client.messages` has every message the server sent, and `client.messagesFor(reqId)` those for one call.
+- `client.waitFor(predicate)`, `waitForEnd(reqId)` and `waitForData(reqId, count)` wait for messages to arrive.
+- Message bodies are encoded bytes: `JSON.parse(new TextDecoder().decode(msg.body))` reads a JSON one.
 
 ## Arri CLI
 

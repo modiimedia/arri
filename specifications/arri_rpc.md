@@ -174,9 +174,9 @@ Names that start with `arri.`, compared case-insensitively, are reserved for bui
 - Built-in procedures behave like any other procedure and are available on every binding. They are not listed in the app definition.
 - Bindings that derive routes from names may place their own endpoints in the routes reserved names map to (e.g. HTTP's `/arri/connect`). Those endpoints are part of the binding, not procedures, and are only described in that binding's spec.
 
-| Name            | Description                                                                                                     |
-| --------------- | --------------------------------------------------------------------------------------------------------------- |
-| `arri.describe` | A unary procedure that takes no input and returns the [app definition](/specifications/arri_app_definition.md). |
+| Name            | Description                                                                                                                                                                                                              |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `arri.describe` | A unary procedure that takes no input and returns the [app definition](/specifications/arri_app_definition.md). Servers may restrict it like any procedure, or turn it off, in which case it fails with `UNIMPLEMENTED`. |
 
 ## Message Types
 
@@ -279,6 +279,7 @@ The client and server streams are independent. Either side's messages may be int
 - A `CANCEL` from the client terminates the call. The server should stop executing the procedure.
 - If a connection is closed, every call on that connection is terminated.
 - Servers should limit how many input stream items a call may have waiting for the procedure to read them. A call whose client sends more fails with `RATE_LIMITED`. Until there is [flow control](#open-questions), this keeps a slow procedure from having to buffer unbounded input.
+- Servers should stop taking output stream items from a procedure while a client isn't reading them fast enough (e.g. a socket's send buffer is full), rather than buffer them without limit. Messages that terminate or manage calls (`ERROR`, `GOAWAY`, ...) should not wait behind it, so a client that has stopped reading can still be disconnected and its calls cancelled.
 
 ## Connection Liveness
 
