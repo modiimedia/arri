@@ -6,6 +6,7 @@ import { createParsingTemplate as getSchemaDecodingCode } from './compiler/parse
 import { createSerializationV2Template as getSchemaSerializationCode } from './compiler/serialize';
 import { createValidationTemplate as getSchemaValidationCode } from './compiler/validate';
 import { Result, ValidationException } from './errors';
+import { assertJsonNumber } from './lib/assertJsonNumber';
 import {
     int8Max,
     int8Min,
@@ -792,7 +793,7 @@ function compiledFloatDecoder(
 ): number | undefined {
     if (typeof input === 'string') {
         const decodedVal = Number(input);
-        if (!Number.isNaN(decodedVal)) {
+        if (Number.isFinite(decodedVal)) {
             return decodedVal;
         }
         context.errors.push({
@@ -802,7 +803,7 @@ function compiledFloatDecoder(
         });
         return undefined;
     }
-    if (typeof input === 'number' && !Number.isNaN(input)) {
+    if (typeof input === 'number' && Number.isFinite(input)) {
         return input;
     }
     context.errors.push({
@@ -819,7 +820,7 @@ function nullableFloatDecoder(
 ): number | null | undefined {
     if (typeof input === 'string') {
         const decodedVal = Number(input);
-        if (!Number.isNaN(decodedVal)) {
+        if (Number.isFinite(decodedVal)) {
             return decodedVal;
         }
         if (input === 'null') {
@@ -832,7 +833,7 @@ function nullableFloatDecoder(
         });
         return undefined;
     }
-    if (typeof input === 'number' && !Number.isNaN(input)) {
+    if (typeof input === 'number' && Number.isFinite(input)) {
         return input;
     }
     if (input === null) {
@@ -1065,6 +1066,7 @@ export function getCompiledSerializer<TSchema extends ASchema>(
                     return {
                         fn(input: number) {
                             if (typeof input === 'number') {
+                                assertJsonNumber(input, '');
                                 return `${input}`;
                             }
                             return `null`;
@@ -1074,6 +1076,7 @@ export function getCompiledSerializer<TSchema extends ASchema>(
                 }
                 return {
                     fn(input: number) {
+                        assertJsonNumber(input, '');
                         return `${input}`;
                     },
                     code,

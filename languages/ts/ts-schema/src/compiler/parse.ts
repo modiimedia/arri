@@ -285,7 +285,7 @@ export function floatTemplate(input: TemplateInput<SchemaFormType>): string {
     if (input.instancePath.length === 0 || input.shouldCoerce) {
         templateParts.push(`if (typeof ${input.val} === 'string') {
             const ${valName} = Number(${input.val});
-            if (!Number.isNaN(${valName})) {
+            if (Number.isFinite(${valName})) {
                 ${input.targetVal} = ${valName};
             }`);
         if (input.schema.isNullable) {
@@ -301,7 +301,7 @@ export function floatTemplate(input: TemplateInput<SchemaFormType>): string {
         templateParts.push('}');
     }
     const errorMessage = `Expected number at ${input.instancePath}`;
-    const mainTemplate = `if (typeof ${input.val} === 'number' && !Number.isNaN(${input.val})) {
+    const mainTemplate = `if (Number.isFinite(${input.val})) {
         ${input.targetVal} = ${input.val};
     } else {
         $fallback("${input.instancePath}", "${input.schemaPath}/type", "${errorMessage}");
