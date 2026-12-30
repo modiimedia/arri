@@ -481,6 +481,8 @@ export class HttpAdapter implements TransportAdapter {
             send: (msg) => output.write(msg),
         });
         connection.onClose((event) => {
+            // usually the call is over and its response sent, so there's nothing to fail
+            if (output.isDone) return;
             output.abort(
                 new ArriError('UNAVAILABLE', {
                     message: event.reason ?? 'connection closed',
@@ -1136,8 +1138,17 @@ async function readBody(
             }),
         );
     }
-    const declaredLength = Number(request.headers.get('content-length'));
+    const lengthHeader = request.headers.get('content-length');
+    const declaredLength = lengthHeader === null ? NaN : Number(lengthHeader);
     if (declaredLength > maxBytes) return tooLarge();
+    if (Number.isInteger(declaredLength) && declaredLength >= 0) {
+        // The runtime's HTTP parser reads exactly the declared length, so the limit is already
+        // enforced, and reading it all at once skips making a web stream for the body, which
+        // on Node is a large part of a small call's cost.
+        if (declaredLength === 0) return Ok(undefined);
+        const body = new Uint8Array(await request.arrayBuffer());
+        return Ok(body.byteLength === 0 ? undefined : body);
+    }
     if (!request.body) return Ok(undefined);
     const reader = request.body.getReader();
     const chunks: Uint8Array[] = [];

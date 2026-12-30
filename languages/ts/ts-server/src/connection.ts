@@ -170,11 +170,15 @@ export class ArriConnection implements Connection {
     close(reason?: string): void {
         if (this._isClosed) return;
         this._isClosed = true;
-        const err = new ArriError('CANCELLED', {
-            message: reason ?? 'connection closed',
-        });
-        for (const call of [...this.calls.values()]) {
-            void this.terminate(call, undefined, err);
+        // most connections close with no calls left (e.g. every HTTP call that isn't split), so the
+        // error, and its stack trace, are only made when there's a call to give it to
+        if (this.calls.size > 0) {
+            const err = new ArriError('CANCELLED', {
+                message: reason ?? 'connection closed',
+            });
+            for (const call of [...this.calls.values()]) {
+                void this.terminate(call, undefined, err);
+            }
         }
         const event: ConnectionCloseEvent = {
             connectionId: this.id,

@@ -230,7 +230,11 @@ function setup(options?: HttpAdapterOptions) {
                         ...init.headers,
                     },
                     signal: init.signal,
-                }),
+                    // required for a stream body
+                    ...(body instanceof ReadableStream
+                        ? { duplex: 'half' }
+                        : {}),
+                } as RequestInit),
             );
         },
         async connect(headers?: Record<string, string>): Promise<string> {
@@ -803,6 +807,45 @@ describe('unary calls', () => {
         });
         expect(res.status).toBe(413);
         expect(await res.json()).toMatchObject({ code: 'MESSAGE_TOO_LARGE' });
+    });
+
+    test('bodies with a content-length are read whole, and checked against maxBodyBytes first', async () => {
+        const { post } = setup({ maxBodyBytes: 64 });
+        const fits = JSON.stringify({ id: '1' });
+        const ok = await post('/users/get-user', {
+            rawBody: fits,
+            headers: {
+                'content-type': 'application/json',
+                'content-length': String(fits.length),
+            },
+        });
+        expect(ok.status).toBe(200);
+        expect(await ok.json()).toStrictEqual({ id: '1', name: 'John' });
+
+        const tooLarge = JSON.stringify({ id: 'x'.repeat(100) });
+        const res = await post('/users/get-user', {
+            rawBody: tooLarge,
+            headers: {
+                'content-type': 'application/json',
+                'content-length': String(tooLarge.length),
+            },
+        });
+        expect(res.status).toBe(413);
+    });
+
+    test('chunked bodies over maxBodyBytes are 413', async () => {
+        const { post } = setup({ maxBodyBytes: 16 });
+        const chunk = new TextEncoder().encode('{"id":"' + 'x'.repeat(10));
+        const res = await post('/users/get-user', {
+            rawBody: new ReadableStream({
+                start(controller) {
+                    for (let i = 0; i < 5; i++) controller.enqueue(chunk);
+                    controller.close();
+                },
+            }),
+            headers: { 'content-type': 'application/json' },
+        });
+        expect(res.status).toBe(413);
     });
 
     test('headers', async () => {
