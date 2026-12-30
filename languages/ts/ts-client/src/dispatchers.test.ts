@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import { encodeMessage } from '@arrirpc/core';
+import { encodeMessage, RPC_KINDS } from '@arrirpc/core';
 import { a } from '@arrirpc/schema';
 import {
     ArriApp,
@@ -21,6 +21,7 @@ import { serve as serveApp } from '@arrirpc/server/serve';
 import nodeAdapter from 'crossws/adapters/node';
 
 import { ArriClientConfig, ArriClientContext, ProcedureCodec } from './client';
+import { failedCall, RpcDispatcher } from './dispatcher';
 import { WEBSOCKET_SUBPROTOCOL } from './dispatcher_ws';
 import { ArriClientError } from './errors';
 import { textDecoder, textEncoder } from './utils';
@@ -1171,6 +1172,9 @@ describe('missed heartbeats', () => {
     });
 });
 
+/** A transport entry for a transport that carries every kind */
+const everyKind = { supportedKinds: [...RPC_KINDS] };
+
 describe('app definition transports', () => {
     test('a context built from the app definition reaches every endpoint', async () => {
         const server = await serve(
@@ -1180,8 +1184,8 @@ describe('app definition transports', () => {
         cleanup.push(server.close);
         const def = server.app.getAppDefinition();
         expect(def.transports).toEqual({
-            http: { prefix: '/rpcs', unsupportedKinds: undefined },
-            ws: { path: '/rpcs/socket' },
+            http: { prefix: '/rpcs', ...everyKind },
+            ws: { path: '/rpcs/socket', ...everyKind },
         });
         const ctx = new ArriClientContext(
             { baseUrl: `http://127.0.0.1:${server.port}` },
@@ -1208,6 +1212,7 @@ describe('app definition transports', () => {
         cleanup.push(server.close);
         expect(server.app.getAppDefinition().transports?.ws).toEqual({
             path: '/arri/ws',
+            ...everyKind,
         });
         const ctx = new ArriClientContext({
             baseUrl: `http://127.0.0.1:${server.port}/`,
@@ -1238,7 +1243,7 @@ describe('transports the app definition lists', () => {
                     }
                 } as unknown as typeof WebSocket,
             },
-            { transports: { http: {} } },
+            { transports: { http: everyKind } },
         );
         const options = { transport: 'ws' };
         await expectError(
@@ -1281,10 +1286,16 @@ describe('transports the app definition lists', () => {
             { transports: {} },
         );
         await expectError(ctx.unary(json<Num, Num>('echo'), { n: 1 }), {
-            code: 'UNIMPLEMENTED',
-            message:
-                'The server doesn\'t offer the "http" transport. Its app definition lists none.',
+            message: "The server's app definition lists no transports",
         });
+        await expectError(
+            ctx.unary(json<Num, Num>('echo'), { n: 1 }, { transport: 'http' }),
+            {
+                code: 'UNIMPLEMENTED',
+                message:
+                    'The server doesn\'t offer the "http" transport. Its app definition lists none.',
+            },
+        );
     });
 
     test('custom dispatchers are used whatever the definition lists', async () => {
@@ -1296,7 +1307,7 @@ describe('transports the app definition lists', () => {
         }).getDispatcher();
         const ctx = new ArriClientContext(
             { baseUrl: 'http://example.test', dispatchers: [ws] },
-            { transports: { http: {} } },
+            { transports: { http: everyKind } },
         );
         cleanup.push(() => ctx.close());
         expect(
@@ -1327,6 +1338,211 @@ describe('transports the app definition lists', () => {
     });
 });
 
+describe('choosing a transport', () => {
+    type Kind = 'unary' | 'out_stream' | 'in_stream' | 'duplex_stream';
+
+    /**
+     * Dispatchers that record which transport each call went to, standing in for the built-in ones
+     */
+    function recorder() {
+        const calls: string[] = [];
+        const fake = (transport: string): RpcDispatcher => ({
+            transport,
+            dispatch(request) {
+                calls.push(`${transport} ${request.kind}`);
+                return failedCall(
+                    new ArriClientError('CANCELLED', { message: 'recorded' }),
+                );
+            },
+            close: () => Promise.resolve(),
+        });
+        return { calls, http: fake('http'), ws: fake('ws') };
+    }
+
+    async function callEach(ctx: ArriClientContext, kinds: Kind[]) {
+        const errors: ArriClientError[] = [];
+        const capture = (err: unknown) => {
+            errors.push(err as ArriClientError);
+        };
+        for (const kind of kinds) {
+            const codec = json<Num, Num>(`proc.${kind}`);
+            switch (kind) {
+                case 'unary':
+                    await ctx.unary(codec, { n: 1 }).catch(capture);
+                    break;
+                case 'out_stream':
+                    await (async () => {
+                        for await (const _ of ctx.outStream(codec, { n: 1 })) {
+                            // nothing
+                        }
+                    })().catch(capture);
+                    break;
+                case 'in_stream':
+                    await ctx.inStream(codec).result.catch(capture);
+                    break;
+                case 'duplex_stream':
+                    await (async () => {
+                        for await (const _ of ctx.duplexStream(codec)) {
+                            // nothing
+                        }
+                    })().catch(capture);
+                    break;
+            }
+        }
+        return errors;
+    }
+
+    const allKinds: Kind[] = [
+        'unary',
+        'out_stream',
+        'in_stream',
+        'duplex_stream',
+    ];
+
+    test("calls use the definition's first transport", async () => {
+        const { calls, http, ws } = recorder();
+        const ctx = new ArriClientContext(
+            { baseUrl: 'http://example.test', dispatchers: [http, ws] },
+            { transports: { ws: everyKind, http: everyKind } },
+        );
+        await callEach(ctx, allKinds);
+        expect(calls).toEqual([
+            'ws unary',
+            'ws out_stream',
+            'ws in_stream',
+            'ws duplex_stream',
+        ]);
+        expect(ctx.getDispatcher()).toBe(ws);
+    });
+
+    test('each call uses the first transport that carries its kind', async () => {
+        const { calls, http, ws } = recorder();
+        const ctx = new ArriClientContext(
+            { baseUrl: 'http://example.test', dispatchers: [http, ws] },
+            {
+                transports: {
+                    http: { supportedKinds: ['unary', 'out_stream'] },
+                    ws: everyKind,
+                },
+            },
+        );
+        await callEach(ctx, allKinds);
+        expect(calls).toEqual([
+            'http unary',
+            'http out_stream',
+            'ws in_stream',
+            'ws duplex_stream',
+        ]);
+    });
+
+    test("transports the client can't use are skipped", async () => {
+        const { calls, ws } = recorder();
+        // no baseUrl, so the built-in http dispatcher can't be created
+        const ctx = new ArriClientContext(
+            { dispatchers: [ws] },
+            { transports: { http: everyKind, tcp: everyKind, ws: everyKind } },
+        );
+        await callEach(ctx, ['unary']);
+        expect(calls).toEqual(['ws unary']);
+    });
+
+    test('a transport the client asks for is never swapped for another', async () => {
+        const { calls, http, ws } = recorder();
+        const transports = {
+            http: { supportedKinds: ['unary' as const] },
+            ws: everyKind,
+        };
+        const expected = {
+            code: 'UNIMPLEMENTED',
+            message:
+                '"proc.in_stream" is an input stream, which the server doesn\'t serve over "http". It\'s available over "ws".',
+            data: {
+                transport: 'http',
+                kind: 'in_stream',
+                availableTransports: ['ws'],
+            },
+        };
+        const configured = new ArriClientContext(
+            {
+                baseUrl: 'http://example.test',
+                dispatchers: [http, ws],
+                transport: 'http',
+            },
+            { transports },
+        );
+        const [configuredError] = await callEach(configured, ['in_stream']);
+        expect(configuredError).toMatchObject(expected);
+
+        const perCall = new ArriClientContext(
+            { baseUrl: 'http://example.test', dispatchers: [http, ws] },
+            { transports },
+        );
+        await expectError(
+            perCall.inStream(json<Num, Num>('proc.in_stream'), {
+                transport: 'http',
+            }).result,
+            expected,
+        );
+        expect(calls).toEqual([]);
+    });
+
+    test('a kind no transport carries fails without a request', async () => {
+        const { calls, http } = recorder();
+        const ctx = new ArriClientContext(
+            { baseUrl: 'http://example.test', dispatchers: [http] },
+            { transports: { http: { supportedKinds: ['unary'] } } },
+        );
+        const [error] = await callEach(ctx, ['duplex_stream']);
+        expect(error).toMatchObject({
+            code: 'UNIMPLEMENTED',
+            message:
+                '"proc.duplex_stream" is a bidirectional stream, which the server doesn\'t serve over "http". None of the server\'s transports carry it.',
+        });
+        expect(calls).toEqual([]);
+    });
+
+    test('an entry without supportedKinds is taken to carry nothing', async () => {
+        const { calls, http, ws } = recorder();
+        const ctx = new ArriClientContext(
+            { baseUrl: 'http://example.test', dispatchers: [http, ws] },
+            // e.g. a definition from a server that predates supportedKinds
+            { transports: { http: {} as never, ws: everyKind } },
+        );
+        await callEach(ctx, ['unary']);
+        expect(calls).toEqual(['ws unary']);
+    });
+
+    test("a client that can't use any of the server's transports says so", async () => {
+        const ctx = new ArriClientContext(
+            {},
+            { transports: { tcp: everyKind } },
+        );
+        const [error] = await callEach(ctx, ['unary']);
+        expect(error!.message).toBe(
+            'This client can\'t use any of the server\'s transports ("tcp"). Set baseUrl, or pass a dispatcher for one of them in the dispatchers option.',
+        );
+    });
+
+    test('without a definition, calls use http, or ws if only wsUrl is set', async () => {
+        const { calls, http, ws } = recorder();
+        await callEach(
+            new ArriClientContext({
+                baseUrl: 'http://example.test',
+                dispatchers: [http, ws],
+            }),
+            ['in_stream'],
+        );
+        await callEach(
+            new ArriClientContext({
+                wsUrl: 'ws://example.test/arri/ws',
+                dispatchers: [http, ws],
+            }),
+            ['in_stream'],
+        );
+        expect(calls).toEqual(['http in_stream', 'ws in_stream']);
+    });
+});
+
 describe('http dispatcher', () => {
     test("uses the definition's httpPath when given", async () => {
         const { ctx } = await setup('http', {
@@ -1348,7 +1564,7 @@ describe('http dispatcher', () => {
         cleanup.push(server.close);
         const ctx = new ArriClientContext(
             { baseUrl: `http://127.0.0.1:${server.port}` },
-            { transports: { http: { prefix: '/api' } } },
+            { transports: { http: { prefix: '/api', ...everyKind } } },
         );
         cleanup.push(() => ctx.close());
         expect(await ctx.unary(json<Num, Num>('echo'), { n: 1 })).toEqual({
@@ -1358,36 +1574,6 @@ describe('http dispatcher', () => {
         const call = ctx.inStream(json<Num, Num>('sum'));
         await call.send({ n: 2 });
         expect(await call.end()).toEqual({ n: 2 });
-    });
-
-    test('unsupported kinds fail with UNIMPLEMENTED without a request', async () => {
-        let requests = 0;
-        const ctx = new ArriClientContext(
-            {
-                baseUrl: 'http://example.test',
-                fetch: () => {
-                    requests++;
-                    return Promise.resolve(new Response(null));
-                },
-            },
-            {
-                transports: {
-                    http: { unsupportedKinds: ['in_stream', 'duplex_stream'] },
-                },
-            },
-        );
-        const call = ctx.inStream(json<Num, Num>('sum'));
-        await expectError(call.result, { code: 'UNIMPLEMENTED' });
-        const duplex = ctx.duplexStream(json<Num, Num>('times10'));
-        await expectError(
-            (async () => {
-                for await (const _ of duplex) {
-                    // nothing
-                }
-            })(),
-            { code: 'UNIMPLEMENTED' },
-        );
-        expect(requests).toBe(0);
     });
 
     test('an expired logical connection is replaced without failing the call', async () => {

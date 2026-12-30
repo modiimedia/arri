@@ -62,8 +62,14 @@ export type TestClientEnumValidator<T> = ArriEnumValidator<
     'new' | 'validate' | 'values' | 'fromSerialValue'
 >;
 const $$transports: ArriTransportDefinitions = {
-    http: { prefix: '/rpcs' },
-    ws: { path: '/rpcs/arri/ws' },
+    http: {
+        prefix: '/rpcs',
+        supportedKinds: ['unary', 'out_stream', 'in_stream', 'duplex_stream'],
+    },
+    ws: {
+        path: '/rpcs/arri/ws',
+        supportedKinds: ['unary', 'out_stream', 'in_stream', 'duplex_stream'],
+    },
 };
 
 export class TestClient {

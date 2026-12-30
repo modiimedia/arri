@@ -11,6 +11,8 @@ import {
     Ok,
     parseClientMessage,
     Result,
+    RPC_KINDS,
+    RpcKind,
     ServerMessage,
 } from '@arrirpc/core';
 import type { HttpTransportDefinition } from '@arrirpc/type-defs';
@@ -79,9 +81,10 @@ export interface HttpAdapterOptions {
      * several requests). Defaults to true.
      *
      * Split calls only work when every request of a logical connection reaches the same server
-     * instance. Behind a load balancer without sticky sessions, set this to false: calls of those
-     * kinds then fail with `UNIMPLEMENTED`, and the app definition tells clients so they can use
-     * another transport.
+     * instance. Behind a load balancer without sticky sessions, set this to false: the app
+     * definition then lists only `unary` and `out_stream` in this transport's `supportedKinds`, so
+     * clients use another transport for the rest, and calls of the other kinds over HTTP fail with
+     * `UNIMPLEMENTED`.
      */
     splitCalls?: boolean;
     /**
@@ -444,17 +447,11 @@ export class HttpAdapter implements TransportAdapter {
             if (rejection) return rejection;
             return logical.invoke(request, invocation);
         }
+        // without split calls, core rejects these kinds (see supportedKinds)
         if (
-            !this.splitCalls &&
+            this.splitCalls &&
             (rpc.type === 'in_stream' || rpc.type === 'duplex_stream')
         ) {
-            return errorResponse(
-                new ArriError('UNIMPLEMENTED', {
-                    message: `"${rpcName}" takes a stream of inputs, which this server doesn't serve over HTTP`,
-                }),
-            );
-        }
-        if (rpc.type === 'in_stream' || rpc.type === 'duplex_stream') {
             return errorResponse(
                 new ArriError('PROTOCOL_ERROR', {
                     message: `"${rpcName}" takes a stream of inputs, which must be sent as a split call. Open a logical connection at ${this.paths.connect} and send its id in the "${CONNECTION_ID_HEADER}" header.`,
@@ -695,13 +692,15 @@ export class HttpAdapter implements TransportAdapter {
         return normalizePathname(`${this.prefix}${this.getRpcPath(rpcName)}`);
     }
 
-    describe(): HttpTransportDefinition {
-        return {
-            prefix: this.prefix || undefined,
-            unsupportedKinds: this.splitCalls
-                ? undefined
-                : ['in_stream', 'duplex_stream'],
-        };
+    /**
+     * Input and bidirectional streams take split calls, so they're left out when those are off
+     */
+    get supportedKinds(): readonly RpcKind[] {
+        return this.splitCalls ? RPC_KINDS : ['unary', 'out_stream'];
+    }
+
+    describe(): Omit<HttpTransportDefinition, 'supportedKinds'> {
+        return { prefix: this.prefix || undefined };
     }
 
     private buildRoutes(): Map<string, string> {

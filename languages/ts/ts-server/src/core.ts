@@ -1,7 +1,9 @@
 import {
     isReservedRpcName,
+    isRpcKind,
     isValidRpcName,
     RESERVED_RPC_NAME_PREFIX,
+    RpcKind,
 } from '@arrirpc/core';
 import { ASchema } from '@arrirpc/schema';
 import {
@@ -143,6 +145,11 @@ export class ArriApp {
     private readonly extraDefinitions = new Map<string, ASchema>();
     private readonly middlewares: Middleware[] = [];
     private readonly transports: TransportAdapter[] = [];
+    /** Each adapter's `supportedKinds` */
+    private readonly supportedKinds = new Map<
+        TransportAdapter,
+        ReadonlySet<RpcKind>
+    >();
     private readonly connections = new Set<ArriConnection>();
     private readonly connectionCloseListeners =
         new Set<ConnectionCloseListener>();
@@ -198,6 +205,12 @@ export class ArriApp {
             exposeUnexpectedErrors: options.exposeUnexpectedErrors ?? false,
             reportError: this.reportError,
             getRpc: (name) => this.getPreparedRpc(name),
+            transportsSupporting: (kind) => {
+                const names = this.transports
+                    .filter((t) => t.supportedKinds.includes(kind))
+                    .map((t) => t.name);
+                return [...new Set(names)];
+            },
             isAccepting: () =>
                 this._state === 'idle' || this._state === 'running',
             onClose: (connection, event) => {
@@ -337,7 +350,10 @@ export class ArriApp {
         for (const transport of this.transports) {
             // like httpPath, the first adapter with a name wins
             if (transport.name in transports) continue;
-            transports[transport.name] = transport.describe?.() ?? {};
+            transports[transport.name] = {
+                ...transport.describe?.(),
+                supportedKinds: [...transport.supportedKinds],
+            };
         }
         return {
             schemaVersion: SCHEMA_VERSION,
@@ -430,9 +446,11 @@ export class ArriApp {
                 `Transports must be registered before the app is started`,
             );
         }
+        validateSupportedKinds(adapter);
         this.transports.push(adapter);
+        this.supportedKinds.set(adapter, new Set(adapter.supportedKinds));
         adapter.attach({
-            openConnection: (sink) => this.openConnection(adapter.name, sink),
+            openConnection: (sink) => this.openConnection(adapter, sink),
             reportError: (error, context) =>
                 this.reportError(error, {
                     ...context,
@@ -538,20 +556,42 @@ export class ArriApp {
     }
 
     private openConnection(
-        transport: string,
+        adapter: TransportAdapter,
         sink: ConnectionSink,
     ): Connection {
         const connection = new ArriConnection(
             randomUUID(),
-            transport,
+            adapter.name,
             sink,
             this.connectionContext,
+            this.supportedKinds.get(adapter)!,
         );
         this.connections.add(connection);
         if (!this.connectionContext.isAccepting()) {
             void connection.goAway('server is shutting down');
         }
         return connection;
+    }
+}
+
+function validateSupportedKinds(adapter: TransportAdapter) {
+    const kinds: unknown = adapter.supportedKinds;
+    if (!Array.isArray(kinds)) {
+        throw new Error(
+            `Transport "${adapter.name}" must list the kinds of procedure it carries in supportedKinds`,
+        );
+    }
+    if (kinds.length === 0) {
+        throw new Error(
+            `Transport "${adapter.name}" must support at least one kind of procedure`,
+        );
+    }
+    for (const kind of kinds) {
+        if (!isRpcKind(kind)) {
+            throw new Error(
+                `Transport "${adapter.name}" lists an unknown procedure kind: ${JSON.stringify(kind)}`,
+            );
+        }
     }
 }
 

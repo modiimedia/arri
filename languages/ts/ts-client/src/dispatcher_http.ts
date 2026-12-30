@@ -12,11 +12,9 @@ import {
     CallRequest,
     CallResponse,
     DispatchedCall,
-    failedCall,
     isInputStream,
     isOutputStream,
     RpcDispatcher,
-    RpcKind,
 } from './dispatcher';
 import {
     ArriClientError,
@@ -76,12 +74,6 @@ export interface HttpDispatcherOptions {
      */
     prefix?: string;
     /**
-     * Procedure kinds the server doesn't serve over HTTP, from the app definition's
-     * `transports.http.unsupportedKinds`. Calls of these kinds fail with `UNIMPLEMENTED` without
-     * sending a request.
-     */
-    unsupportedKinds?: readonly RpcKind[];
-    /**
      * Defaults to the global `fetch`
      */
     fetch?: typeof fetch;
@@ -119,7 +111,6 @@ export class HttpDispatcher implements RpcDispatcher {
     private readonly fetch: typeof fetch;
     private readonly getRpcPath: (rpcName: string) => string;
     private readonly prefix: string;
-    private readonly unsupportedKinds: ReadonlySet<RpcKind>;
     private readonly activeCalls = new Set<{ cancel(reason?: string): void }>();
     private logicalConnection: Promise<string> | undefined;
     /**
@@ -136,17 +127,9 @@ export class HttpDispatcher implements RpcDispatcher {
         this.fetch = options.fetch ?? ((...args) => fetch(...args));
         this.getRpcPath = options.getRpcPath ?? defaultRpcPath;
         this.prefix = (options.prefix ?? '').replace(/\/+$/, '');
-        this.unsupportedKinds = new Set(options.unsupportedKinds);
     }
 
     dispatch(request: CallRequest): DispatchedCall {
-        if (this.unsupportedKinds.has(request.kind)) {
-            return failedCall(
-                new ArriClientError('UNIMPLEMENTED', {
-                    message: `The server doesn't serve ${request.kind} procedures over HTTP`,
-                }),
-            );
-        }
         return isInputStream(request.kind)
             ? this.dispatchSplitCall(request)
             : this.dispatchSingleCall(request);

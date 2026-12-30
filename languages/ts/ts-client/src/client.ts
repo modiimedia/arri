@@ -1,4 +1,4 @@
-import { ArriHeaders } from '@arrirpc/core';
+import { ArriHeaders, unsupportedKindError } from '@arrirpc/core';
 
 import {
     CallRequest,
@@ -29,8 +29,13 @@ export interface ArriClientConfig {
      */
     wsUrl?: string;
     /**
-     * The transport calls use unless a call says otherwise: `http` (default), `ws`, or the name of
-     * one of `dispatchers`
+     * The transport every call uses unless it says otherwise: `http`, `ws`, or the name of one of
+     * `dispatchers`. Calls fail rather than switch to another transport if this one can't carry
+     * them.
+     *
+     * Leave it unset to let the app definition decide: each call uses the first of the server's
+     * transports, in the order it lists them, that this client can use and that carries the call's
+     * kind. Without an app definition, calls use `http`, or `ws` if only `wsUrl` is set.
      */
     transport?: string;
     /**
@@ -221,20 +226,24 @@ export interface DuplexStreamCall<TIn, TOut> extends OutputStream<TOut> {
 }
 
 /**
- * The app definition's `transports`: settings for each transport's dispatcher, keyed by transport
- * name. Generated clients include it.
+ * The fields any transport's entry in the app definition can have
+ */
+export interface TransportDefinition {
+    [key: string]: unknown;
+    /**
+     * The kinds the server serves over this transport
+     */
+    supportedKinds: RpcKind[];
+}
+
+/**
+ * The app definition's `transports`: the server's transports in its order of preference, with
+ * settings for each one's dispatcher. Generated clients include it.
  */
 export interface TransportDefinitions {
-    http?: {
-        prefix?: string;
-        unsupportedKinds?: RpcKind[];
-        [key: string]: unknown;
-    };
-    ws?: {
-        path?: string;
-        [key: string]: unknown;
-    };
-    [transport: string]: Record<string, unknown> | undefined;
+    http?: TransportDefinition & { prefix?: string };
+    ws?: TransportDefinition & { path?: string };
+    [transport: string]: TransportDefinition | undefined;
 }
 
 export interface ArriClientContextOptions {
@@ -243,10 +252,11 @@ export interface ArriClientContextOptions {
      */
     clientVersion?: string;
     /**
-     * From the app definition. The built-in dispatchers read their entries, and only the
-     * transports listed here are used: a call on a built-in transport the server doesn't list
-     * fails without connecting. Without it (e.g. a hand-written client) any built-in transport is
-     * used. Custom `dispatchers` are always used.
+     * From the app definition. It decides which transport each call uses by default (see
+     * {@link ArriClientConfig.transport}), and the built-in dispatchers read their entries. Only the
+     * built-in transports listed here are used: a call on one the server doesn't list fails without
+     * connecting. Without it (e.g. a hand-written client) any built-in transport is used. Custom
+     * `dispatchers` are always used.
      */
     transports?: TransportDefinitions;
 }
@@ -257,7 +267,6 @@ export interface ArriClientContextOptions {
  */
 export class ArriClientContext {
     private readonly config: ArriClientConfig;
-    private readonly defaultTransport: string;
     private readonly dispatchers = new Map<string, RpcDispatcher>();
 
     readonly clientVersion: string | undefined;
@@ -273,18 +282,44 @@ export class ArriClientContext {
         this.clientVersion = options.clientVersion;
         this.transports = options.transports ?? {};
         this.hasTransportDefinitions = options.transports !== undefined;
-        this.defaultTransport =
-            config.transport ??
-            (!config.baseUrl && config.wsUrl ? 'ws' : 'http');
         for (const dispatcher of config.dispatchers ?? []) {
             this.dispatchers.set(dispatcher.transport, dispatcher);
         }
     }
 
     /**
-     * The dispatcher for a transport, created when first needed
+     * The transport a call of `kind` uses: see {@link ArriClientConfig.transport}. Throws if no
+     * transport can carry it.
      */
-    getDispatcher(transport: string = this.defaultTransport): RpcDispatcher {
+    chooseTransport(
+        kind: RpcKind,
+        rpcName: string,
+        requested?: string,
+    ): string {
+        const explicit = requested ?? this.config.transport;
+        if (explicit !== undefined) {
+            if (!this.carries(explicit, kind)) {
+                throw this.unsupportedKind(rpcName, explicit, kind);
+            }
+            return explicit;
+        }
+        if (!this.hasTransportDefinitions) return this.fallbackTransport();
+        const usable = Object.keys(this.transports).filter((t) =>
+            this.canUse(t),
+        );
+        const chosen = usable.find((t) => this.carries(t, kind));
+        if (chosen) return chosen;
+        if (usable[0] === undefined) throw this.noUsableTransport();
+        throw this.unsupportedKind(rpcName, usable[0], kind);
+    }
+
+    /**
+     * The dispatcher for a transport, created when first needed. Defaults to the transport calls
+     * use when they don't say: {@link ArriClientConfig.transport}, or else the first of the app
+     * definition's transports that this client can use.
+     */
+    getDispatcher(transport?: string): RpcDispatcher {
+        transport ??= this.config.transport ?? this.firstUsableTransport();
         const existing = this.dispatchers.get(transport);
         if (existing) return existing;
         if (
@@ -311,7 +346,6 @@ export class ArriClientContext {
                     baseUrl: this.config.baseUrl,
                     fetch: this.config.fetch,
                     prefix: this.transports.http?.prefix,
-                    unsupportedKinds: this.transports.http?.unsupportedKinds,
                 });
                 break;
             case 'ws': {
@@ -342,6 +376,72 @@ export class ArriClientContext {
         }
         this.dispatchers.set(transport, dispatcher);
         return dispatcher;
+    }
+
+    /**
+     * Whether the server serves `kind` over `transport`, as far as the definition says. Transports
+     * it doesn't list, and every transport when there's no definition, aren't restricted here:
+     * {@link getDispatcher} decides whether they can be used at all.
+     */
+    private carries(transport: string, kind: RpcKind): boolean {
+        const entry = this.transports[transport];
+        if (!entry) return true;
+        // an entry without supportedKinds isn't valid. Assume nothing rather than everything
+        return entry.supportedKinds?.includes(kind) ?? false;
+    }
+
+    /** Whether this client has, or can create, a dispatcher for `transport` */
+    private canUse(transport: string): boolean {
+        if (this.dispatchers.has(transport)) return true;
+        if (transport === 'http') return this.config.baseUrl !== undefined;
+        if (transport === 'ws') {
+            return (
+                this.config.wsUrl !== undefined ||
+                this.config.baseUrl !== undefined
+            );
+        }
+        return false;
+    }
+
+    private firstUsableTransport(): string {
+        if (!this.hasTransportDefinitions) return this.fallbackTransport();
+        const usable = Object.keys(this.transports).find((t) => this.canUse(t));
+        if (usable === undefined) throw this.noUsableTransport();
+        return usable;
+    }
+
+    /** Without an app definition there's no order to go by */
+    private fallbackTransport(): string {
+        return this.config.baseUrl === undefined &&
+            this.config.wsUrl !== undefined
+            ? 'ws'
+            : 'http';
+    }
+
+    private unsupportedKind(
+        rpcName: string,
+        transport: string,
+        kind: RpcKind,
+    ): ArriClientError {
+        return new ArriClientError(
+            'UNIMPLEMENTED',
+            unsupportedKindError(rpcName, {
+                transport,
+                kind,
+                availableTransports: Object.keys(this.transports).filter((t) =>
+                    this.carries(t, kind),
+                ),
+            }),
+        );
+    }
+
+    private noUsableTransport(): Error {
+        const offered = Object.keys(this.transports);
+        return new Error(
+            offered.length
+                ? `This client can't use any of the server's transports (${offered.map((t) => `"${t}"`).join(', ')}). Set baseUrl, or pass a dispatcher for one of them in the dispatchers option.`
+                : "The server's app definition lists no transports",
+        );
     }
 
     /**
@@ -485,7 +585,9 @@ export class ArriClientContext {
     ): DispatchedCall | Promise<DispatchedCall> {
         let dispatcher: RpcDispatcher;
         try {
-            dispatcher = this.getDispatcher(options?.transport);
+            dispatcher = this.getDispatcher(
+                this.chooseTransport(kind, codec.rpcName, options?.transport),
+            );
         } catch (err) {
             // fails like any other call, whichever kind it is
             return failedCall(toClientError(err));

@@ -15,6 +15,7 @@ import {
     defineRpc,
 } from './rpc';
 import { HttpAdapter, HttpAdapterOptions } from './transport_http';
+import { WebSocketAdapter } from './transport_ws';
 import { textDecoder, textEncoder } from './utils';
 
 const Num = a.object({ n: a.int32() });
@@ -485,25 +486,47 @@ describe('routing', () => {
             '/api/users/get-user',
         );
         expect(adapter.getHttpPath('missing')).toBe(undefined);
-        expect(adapter.describe()).toEqual({
-            prefix: '/api',
-            unsupportedKinds: undefined,
-        });
+        expect(adapter.describe()).toEqual({ prefix: '/api' });
     });
 
     test('with splitCalls off, input streams are UNIMPLEMENTED and the binding endpoints are gone', async () => {
-        const { adapter, post } = setup({ splitCalls: false });
-        expect(adapter.describe().unsupportedKinds).toEqual([
-            'in_stream',
-            'duplex_stream',
-        ]);
-        for (const path of ['/sum', '/echo']) {
-            const res = await post(path);
-            expect(await res.json()).toMatchObject({ code: 'UNIMPLEMENTED' });
-        }
+        const { app, adapter, post } = setup({ splitCalls: false });
+        expect(adapter.supportedKinds).toEqual(['unary', 'out_stream']);
+        expect(app.getAppDefinition().transports?.http).toEqual({
+            supportedKinds: ['unary', 'out_stream'],
+        });
+        const sum = await post('/sum');
+        expect(sum.status).toBe(501);
+        expect(await sum.json()).toMatchObject({
+            code: 'UNIMPLEMENTED',
+            message:
+                '"sum" is an input stream, which the server doesn\'t serve over "http". None of the server\'s transports carry it.',
+            data: {
+                transport: 'http',
+                kind: 'in_stream',
+                availableTransports: [],
+            },
+        });
+        const echo = await post('/echo');
+        expect(await echo.json()).toMatchObject({
+            code: 'UNIMPLEMENTED',
+            data: { kind: 'duplex_stream' },
+        });
+        expect(app.connectionCount).toBe(0);
         expect((await post('/arri/connect')).status).toBe(404);
         const res = await post('/users/get-user', { body: { id: '1' } });
         expect(res.status).toBe(200);
+    });
+
+    test('with splitCalls off, the error names the transports that do carry the kind', async () => {
+        const { app, post } = setup({ splitCalls: false });
+        app.transport(new WebSocketAdapter());
+        const res = await post('/sum');
+        expect(await res.json()).toMatchObject({
+            message:
+                '"sum" is an input stream, which the server doesn\'t serve over "http". It\'s available over "ws".',
+            data: { availableTransports: ['ws'] },
+        });
     });
 });
 
@@ -696,10 +719,7 @@ describe('browser origins', () => {
 
     test('an empty prefix is left out of the app definition', () => {
         const { adapter } = setup();
-        expect(adapter.describe()).toStrictEqual({
-            prefix: undefined,
-            unsupportedKinds: undefined,
-        });
+        expect(adapter.describe()).toStrictEqual({ prefix: undefined });
         expect(JSON.stringify(adapter.describe())).toBe('{}');
     });
 });

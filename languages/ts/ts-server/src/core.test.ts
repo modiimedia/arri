@@ -1,4 +1,4 @@
-import { ArriHeaders, ServerMessage } from '@arrirpc/core';
+import { ArriHeaders, RPC_KINDS, ServerMessage } from '@arrirpc/core';
 import { a } from '@arrirpc/schema';
 import { AppDefinition } from '@arrirpc/type-defs';
 
@@ -1429,6 +1429,81 @@ describe('rpc registration', () => {
         ]);
     });
 
+    test("calls of kinds a transport doesn't carry are UNIMPLEMENTED, before middleware", async () => {
+        const app = new ArriApp();
+        const limited = new TestAdapter('limited', {
+            supportedKinds: ['unary'],
+        });
+        app.transport(limited);
+        app.transport(new TestAdapter('full'));
+        app.transport(new TestAdapter('full'));
+        app.transport(
+            new TestAdapter('streams', { supportedKinds: ['out_stream'] }),
+        );
+        const middleware = vi.fn((_: unknown, next: () => unknown) => next());
+        app.use(middleware as any);
+        app.rpc('ping', noop);
+        app.rpc(
+            'ticks',
+            defineOutStreamRpc({
+                input: undefined,
+                output: Num,
+                *handler() {
+                    yield { n: 1 };
+                },
+            }),
+        );
+        expect(app.getAppDefinition().transports).toStrictEqual({
+            limited: { supportedKinds: ['unary'] },
+            full: {
+                supportedKinds: [
+                    'unary',
+                    'out_stream',
+                    'in_stream',
+                    'duplex_stream',
+                ],
+            },
+            streams: { supportedKinds: ['out_stream'] },
+        });
+        const client = limited.connect();
+        await client.invoke('1', 'ticks');
+        const msg = await client.waitForEnd('1');
+        expect(msg.type).toBe('ERROR');
+        expect(decode(msg)).toStrictEqual({
+            code: 'UNIMPLEMENTED',
+            message:
+                '"ticks" is an output stream, which the server doesn\'t serve over "limited". It\'s available over "full" and "streams".',
+            data: {
+                transport: 'limited',
+                kind: 'out_stream',
+                availableTransports: ['full', 'streams'],
+            },
+        });
+        expect(middleware).not.toHaveBeenCalled();
+        await client.invoke('2', 'ping');
+        expect((await client.waitForEnd('2')).type).toBe('OK');
+        expect(middleware).toHaveBeenCalledTimes(1);
+    });
+
+    test('supportedKinds must list known kinds', () => {
+        const app = new ArriApp();
+        expect(() =>
+            app.transport({ name: 'unlisted', attach() {} } as any),
+        ).toThrow(
+            'Transport "unlisted" must list the kinds of procedure it carries in supportedKinds',
+        );
+        expect(() =>
+            app.transport(new TestAdapter('none', { supportedKinds: [] })),
+        ).toThrow(
+            'Transport "none" must support at least one kind of procedure',
+        );
+        expect(() =>
+            app.transport(
+                new TestAdapter('typo', { supportedKinds: ['unry' as any] }),
+            ),
+        ).toThrow('Transport "typo" lists an unknown procedure kind: "unry"');
+    });
+
     test('getAppDefinition describes every procedure and the types they use', () => {
         const User = a.object('User', { id: a.string() });
         const app = new ArriApp({ info: { version: '3' } });
@@ -1469,8 +1544,24 @@ describe('rpc registration', () => {
             schemaVersion: '0.1.0',
             info: { version: '3' },
             transports: {
-                http: { prefix: '/api' },
-                ws: { path: '/api/arri/ws' },
+                http: {
+                    prefix: '/api',
+                    supportedKinds: [
+                        'unary',
+                        'out_stream',
+                        'in_stream',
+                        'duplex_stream',
+                    ],
+                },
+                ws: {
+                    path: '/api/arri/ws',
+                    supportedKinds: [
+                        'unary',
+                        'out_stream',
+                        'in_stream',
+                        'duplex_stream',
+                    ],
+                },
             },
             procedures: {
                 'users.getUser': {
@@ -1699,6 +1790,7 @@ describe('connections', () => {
         let host!: TransportHost;
         const adapter: TransportAdapter = {
             name: 'flaky',
+            supportedKinds: RPC_KINDS,
             attach: (h) => {
                 host = h;
             },
@@ -1961,6 +2053,7 @@ describe('lifecycle', () => {
         app.transport(ok);
         app.transport({
             name: 'broken',
+            supportedKinds: RPC_KINDS,
             attach() {},
             start() {
                 throw new Error('port in use');

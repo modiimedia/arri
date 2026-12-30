@@ -46,10 +46,11 @@ export interface AppDefinition {
         url: string;
     };
     /**
-     * Settings each transport's clients need, keyed by transport name (e.g. `http`, `ws`). Each
-     * server adapter writes its own entry. Code generators copy this into clients as is, and
-     * dispatchers read the entry for their transport, so a custom transport's settings reach its
-     * dispatcher without generator support.
+     * The transports the server offers, keyed by name (e.g. `http`, `ws`), in its order of
+     * preference: clients use the first one they can that carries a call's kind. Each server
+     * adapter writes its own entry. Code generators copy this into clients as is, and dispatchers
+     * read the entry for their transport, so a custom transport's settings reach its dispatcher
+     * without generator support.
      */
     transports?: TransportDefinitions;
     /**
@@ -62,31 +63,36 @@ export interface AppDefinition {
 export interface TransportDefinitions {
     http?: HttpTransportDefinition;
     ws?: WsTransportDefinition;
-    [transport: string]: Record<string, unknown> | undefined;
+    [transport: string]: TransportDefinition | undefined;
+}
+
+/**
+ * The fields any transport's entry can have. Each binding's spec defines the rest of its entry.
+ */
+export interface TransportDefinition {
+    [key: string]: unknown;
+    /**
+     * The procedure kinds the server serves over this transport. Calls of other kinds fail with
+     * `UNIMPLEMENTED`. Never empty.
+     */
+    supportedKinds: RpcKind[];
 }
 
 /**
  * See the HTTP binding spec
  */
-export interface HttpTransportDefinition {
-    [key: string]: unknown;
+export interface HttpTransportDefinition extends TransportDefinition {
     /**
      * Prepended to the binding's own endpoints (`{prefix}/arri/connect`, ...). Procedure paths
      * already include it (see {@link RpcDefinition.httpPath}). Omitted when the server has no prefix.
      */
     prefix?: string;
-    /**
-     * Procedure kinds the server doesn't serve over HTTP. Calls of these kinds fail with
-     * `UNIMPLEMENTED`. Omitted if every kind is served.
-     */
-    unsupportedKinds?: RpcKind[];
 }
 
 /**
  * See the WebSocket binding spec
  */
-export interface WsTransportDefinition {
-    [key: string]: unknown;
+export interface WsTransportDefinition extends TransportDefinition {
     /**
      * The path that accepts WebSocket upgrades. Defaults to `/arri/ws`.
      */

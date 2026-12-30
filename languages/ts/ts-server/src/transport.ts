@@ -1,4 +1,4 @@
-import { ClientMessage, ServerMessage } from '@arrirpc/core';
+import { ClientMessage, RpcKind, ServerMessage } from '@arrirpc/core';
 
 import { ConnectionCloseListener, ConnectionData } from './context';
 import { ErrorContext } from './error_reporting';
@@ -35,6 +35,14 @@ export interface TransportAdapter {
      * dispatcher for this transport reads it.
      */
     describe?(): Record<string, unknown> | undefined;
+
+    /**
+     * The procedure kinds this transport carries (`RPC_KINDS` from `@arrirpc/core` for all of
+     * them). Core publishes it in the app definition as the entry's `supportedKinds`, so clients
+     * pick another transport for the other kinds, and rejects calls of other kinds with
+     * `UNIMPLEMENTED`.
+     */
+    readonly supportedKinds: readonly RpcKind[];
 
     /**
      * Called once, when the adapter is registered with an app. The adapter can accept connections from

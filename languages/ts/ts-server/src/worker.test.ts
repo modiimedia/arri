@@ -1,5 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
+import { RPC_KINDS } from '@arrirpc/core';
+
 import { ArriApp, ArriAppOptions } from './core';
 import { defaultErrorReporter, ErrorContext } from './error_reporting';
 import { ArriService } from './service';
@@ -263,6 +265,7 @@ describe('lifecycle hooks', () => {
         app.registerWorker(worker);
         app.transport({
             name: 'broken',
+            supportedKinds: RPC_KINDS,
             attach() {},
             start() {
                 throw new Error('port in use');

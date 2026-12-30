@@ -1,6 +1,8 @@
 import {
     ArriHeaders,
     ClientMessage,
+    RPC_KINDS,
+    RpcKind,
     ServerMessage,
     unwrapReqId,
 } from '@arrirpc/core';
@@ -32,7 +34,18 @@ export class TestAdapter implements TransportAdapter {
     startCount = 0;
     stopCount = 0;
 
-    constructor(readonly name: string = 'test') {}
+    readonly supportedKinds: readonly RpcKind[];
+
+    /**
+     * @param options.supportedKinds the kinds this transport carries, to test how an app behaves
+     * with a transport that doesn't carry every kind. Defaults to every kind.
+     */
+    constructor(
+        readonly name: string = 'test',
+        options: { supportedKinds?: readonly RpcKind[] } = {},
+    ) {
+        this.supportedKinds = options.supportedKinds ?? RPC_KINDS;
+    }
 
     attach(host: TransportHost): void {
         if (this.host) {

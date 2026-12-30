@@ -1,3 +1,4 @@
+import type { RpcKind } from '@arrirpc/core';
 import {
     ArriHeaders,
     OkMessage,
@@ -7,7 +8,7 @@ import {
 
 import { ArriClientError } from './errors';
 
-export type RpcKind = 'unary' | 'out_stream' | 'in_stream' | 'duplex_stream';
+export type { RpcKind };
 
 /**
  * Everything a dispatcher needs to start a call. Bodies are bytes: dispatchers never encode or

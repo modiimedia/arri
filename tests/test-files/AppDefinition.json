@@ -2,8 +2,14 @@
   "schemaVersion": "0.1.0",
   "info": { "version": "20" },
   "transports": {
-    "http": { "prefix": "/rpcs" },
-    "ws": { "path": "/rpcs/arri/ws" }
+    "http": {
+      "prefix": "/rpcs",
+      "supportedKinds": ["unary", "out_stream", "in_stream", "duplex_stream"]
+    },
+    "ws": {
+      "path": "/rpcs/arri/ws",
+      "supportedKinds": ["unary", "out_stream", "in_stream", "duplex_stream"]
+    }
   },
   "procedures": {
     "sendObject": {

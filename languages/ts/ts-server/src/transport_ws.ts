@@ -2,6 +2,7 @@ import {
     encodeMessage,
     parseClientMessage,
     PROTOCOL_VERSION,
+    RPC_KINDS,
 } from '@arrirpc/core';
 import type { WsTransportDefinition } from '@arrirpc/type-defs';
 import type { Hooks, Message, Peer } from 'crossws';
@@ -146,6 +147,8 @@ export class WebSocketAdapter implements TransportAdapter {
      * crossws hooks. Pass these to the crossws adapter for your runtime.
      */
     readonly hooks: Partial<Hooks>;
+    /** WebSockets carry every kind of procedure */
+    readonly supportedKinds = RPC_KINDS;
     private host: TransportHost | undefined;
     private readonly sockets = new Map<string, OpenSocket>();
     private readonly maxMessageBytes: number;
@@ -184,7 +187,7 @@ export class WebSocketAdapter implements TransportAdapter {
         this.host = host;
     }
 
-    describe(): WsTransportDefinition {
+    describe(): Omit<WsTransportDefinition, 'supportedKinds'> {
         return { path: this.path };
     }
 

@@ -7,10 +7,12 @@ import {
     isValidReqId,
     Ok,
     Result,
+    RpcKind,
     ServerMessage,
     StreamDataMessage,
     StreamEndMessage,
     StreamStartMessage,
+    unsupportedKindError,
 } from '@arrirpc/core';
 import { errorMessageFromErrors, ValueError } from '@arrirpc/schema';
 
@@ -41,6 +43,8 @@ import { Connection, ConnectionSink, InvalidMessageDetails } from './transport';
  */
 export interface ConnectionContext {
     getRpc(rpcName: string): PreparedRpc | undefined;
+    /** The names of the app's transports that carry `kind`, in registration order */
+    transportsSupporting(kind: RpcKind): string[];
     isAccepting(): boolean;
     readonly codecs: CodecRegistry;
     /** See `ArriAppOptions.maxQueuedInputItems` */
@@ -110,6 +114,8 @@ export class ArriConnection implements Connection {
         readonly transport: string,
         private readonly sink: ConnectionSink,
         private readonly context: ConnectionContext,
+        /** The kinds the transport carries */
+        private readonly supportedKinds: ReadonlySet<RpcKind>,
     ) {
         this.callConnection = Object.freeze({
             id,
@@ -288,6 +294,20 @@ export class ArriConnection implements Connection {
                 new ArriError('PROCEDURE_NOT_FOUND', {
                     message: `procedure "${msg.rpcName}" not found`,
                 }),
+            );
+        }
+        if (!this.supportedKinds.has(rpc.type)) {
+            return reject(
+                new ArriError(
+                    'UNIMPLEMENTED',
+                    unsupportedKindError(msg.rpcName, {
+                        transport: this.transport,
+                        kind: rpc.type,
+                        availableTransports: this.context.transportsSupporting(
+                            rpc.type,
+                        ),
+                    }),
+                ),
             );
         }
         const requestCodec = this.context.codecs.forContentType(

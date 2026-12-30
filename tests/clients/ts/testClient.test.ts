@@ -1610,9 +1610,10 @@ test('arri.describe returns the app definition', async () => {
     const def = await res.json();
     expect(def.schemaVersion).toBe('0.1.0');
     expect(def.info.version).toBe('10');
+    const everyKind = ['unary', 'out_stream', 'in_stream', 'duplex_stream'];
     expect(def.transports).toStrictEqual({
-        http: { prefix: '/rpcs' },
-        ws: { path: '/rpcs/arri/ws' },
+        http: { prefix: '/rpcs', supportedKinds: everyKind },
+        ws: { path: '/rpcs/arri/ws', supportedKinds: everyKind },
     });
     expect(def.procedures['tests.sendObject'].httpPath).toBe(
         '/rpcs/tests/send-object',
