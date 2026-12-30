@@ -34,8 +34,10 @@ import {
 } from './transport_http_response';
 import {
     heartbeatIntervalOption,
+    HttpResponse,
     maxBufferedOutputBytesOption,
     MaybePromise,
+    requestPathname,
 } from './utils';
 
 export {
@@ -338,9 +340,9 @@ export class HttpAdapter implements TransportAdapter {
     }
 
     private unhandledResponse(request: Request): Response {
-        const pathname = normalizePathname(new URL(request.url).pathname);
+        const pathname = normalizePathname(requestPathname(request.url));
         if (this.isKnownPath(pathname)) {
-            return new Response(null, {
+            return new HttpResponse(null, {
                 status: 405,
                 headers: { allow: 'POST' },
             });
@@ -353,7 +355,7 @@ export class HttpAdapter implements TransportAdapter {
                 }),
             );
         }
-        return new Response(null, { status: 404 });
+        return new HttpResponse(null, { status: 404 });
     }
 
     /**
@@ -364,7 +366,7 @@ export class HttpAdapter implements TransportAdapter {
     async handleRequest(request: Request): Promise<Response | undefined> {
         if (request.method === 'OPTIONS') {
             if (!request.headers.has('origin')) return undefined;
-            const pathname = normalizePathname(new URL(request.url).pathname);
+            const pathname = normalizePathname(requestPathname(request.url));
             return this.isKnownPath(pathname)
                 ? this.cors.preflight(request)
                 : undefined;
@@ -372,7 +374,7 @@ export class HttpAdapter implements TransportAdapter {
         if (
             request.method === 'POST' &&
             !isRequestOriginAllowed(request, this.options.allowedOrigins) &&
-            this.isKnownPath(normalizePathname(new URL(request.url).pathname))
+            this.isKnownPath(normalizePathname(requestPathname(request.url)))
         ) {
             return this.withCors(
                 request,
@@ -395,7 +397,7 @@ export class HttpAdapter implements TransportAdapter {
         request: Request,
     ): Promise<Response | undefined> {
         if (request.method !== 'POST') return undefined;
-        const pathname = normalizePathname(new URL(request.url).pathname);
+        const pathname = normalizePathname(requestPathname(request.url));
         if (!this.host) {
             return errorResponse(
                 new ArriError('UNAVAILABLE', {
@@ -539,13 +541,16 @@ export class HttpAdapter implements TransportAdapter {
             'logical',
         );
         if (rejection) return rejection;
-        return new Response(JSON.stringify({ connectionId: connection.id }), {
-            status: 200,
-            headers: {
-                'content-type': 'application/json',
-                [CONNECTION_ID_HEADER]: connection.id,
+        return new HttpResponse(
+            JSON.stringify({ connectionId: connection.id }),
+            {
+                status: 200,
+                headers: {
+                    'content-type': 'application/json',
+                    [CONNECTION_ID_HEADER]: connection.id,
+                },
             },
-        });
+        );
     }
 
     private async handleMessages(request: Request): Promise<Response> {
@@ -608,7 +613,7 @@ export class HttpAdapter implements TransportAdapter {
         if (logical && !(await this.checkIdentity(logical, request))) {
             logical.connection.close('client disconnected');
         }
-        return new Response(null, { status: 204 });
+        return new HttpResponse(null, { status: 204 });
     }
 
     private async identify(
@@ -861,7 +866,7 @@ class LogicalConnection {
             this.endInput(msg.reqId, reason);
             this.markEnded(msg.reqId);
         }
-        return new Response(null, { status: 204 });
+        return new HttpResponse(null, { status: 204 });
     }
 
     input(msg: ClientMessage, seq: number): Promise<Response> {
@@ -962,7 +967,7 @@ class LogicalConnection {
                 this.bufferedCount--;
                 queue.nextSeq++;
                 await this.connection.receive(next.msg);
-                next.resolve(new Response(null, { status: 204 }));
+                next.resolve(new HttpResponse(null, { status: 204 }));
                 next = queue.buffered.get(queue.nextSeq);
             }
         } finally {

@@ -11,6 +11,7 @@ import {
 import { ArriError } from './errors';
 import {
     DEFAULT_MAX_BUFFERED_OUTPUT_BYTES,
+    HttpResponse,
     startHeartbeat,
     textDecoder,
     textEncoder,
@@ -78,7 +79,7 @@ export function messageResponse(msg: OkMessage | ErrorMessage): Response {
     const headers = toHttpHeaders(msg.headers);
     headers.set('content-type', msg.contentType ?? DEFAULT_CONTENT_TYPE);
     const status = msg.type === 'OK' ? 200 : statusForErrorBody(msg.body);
-    return new Response(asBody(msg.body), { status, headers });
+    return new HttpResponse(asBody(msg.body), { status, headers });
 }
 
 function statusForErrorBody(body: Uint8Array | undefined): number {
@@ -273,7 +274,7 @@ export class HttpCallResponse {
             // Usually nobody reads this, but whatever awaits the response shouldn't hang. CANCELLED is
             // a client-side code that servers never send, so this is a bare 499 (nginx's "client
             // closed request") rather than an Arri error.
-            this.resolveResponse(new Response(null, { status: 499 }));
+            this.resolveResponse(new HttpResponse(null, { status: 499 }));
         }
         this.onDone(reason);
     }
@@ -317,7 +318,9 @@ export class HttpCallResponse {
                 highWaterMark: this.maxBufferedOutputBytes ?? Infinity,
             }),
         );
-        this.resolveResponse(new Response(stream, { status: 200, headers }));
+        this.resolveResponse(
+            new HttpResponse(stream, { status: 200, headers }),
+        );
     }
 
     private enqueue(chunk: Uint8Array) {

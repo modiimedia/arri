@@ -1,3 +1,5 @@
+import { HttpResponse } from './utils';
+
 /**
  * Browser origins that may call the server, in addition to its own:
  *
@@ -138,7 +140,7 @@ export class Cors {
             headers.set('access-control-max-age', this.maxAge);
             headers.append('vary', 'access-control-request-headers');
         }
-        return new Response(null, { status: 204, headers });
+        return new HttpResponse(null, { status: 204, headers });
     }
 
     /**
