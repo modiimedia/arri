@@ -2,9 +2,10 @@ import { isReservedRpcName, isValidRpcName } from '@arrirpc/core';
 
 import { Middleware, MiddlewareChain } from './middleware';
 import { Rpc } from './rpc';
+import { type ArriWorker, defineWorker, type WorkerHandler } from './worker';
 
 /**
- * Where a service's procedures end up. Implemented by the app.
+ * Where a service's procedures and workers end up. Implemented by the app.
  */
 export interface RpcRegistry {
     registerRpc(
@@ -12,6 +13,7 @@ export interface RpcRegistry {
         rpc: Rpc<any, any>,
         middleware: MiddlewareChain,
     ): void;
+    registerWorker(worker: ArriWorker): void;
 }
 
 export interface Attachment {
@@ -37,14 +39,15 @@ export interface Attachment {
  * app.service(users);
  * ```
  *
- * Procedures, middleware, and child services added after the service is attached to an app still
- * take effect. A service can only be added to one parent, once.
+ * Procedures, middleware, workers, and child services added after the service is attached to an
+ * app still take effect. A service can only be added to one parent, once.
  */
 export class ArriService {
     readonly name: string;
     private readonly rpcs = new Map<string, Rpc<any, any>>();
     private readonly middlewares: Middleware[] = [];
     private readonly services: ArriService[] = [];
+    private readonly workers: ArriWorker[] = [];
     private hasParent = false;
     private attachment: Attachment | undefined;
 
@@ -82,6 +85,16 @@ export class ArriService {
     }
 
     /**
+     * Register a background worker, which runs while the app it's added to is running. See
+     * {@link ArriWorker}.
+     */
+    registerWorker(worker: ArriWorker | WorkerHandler): void {
+        const w = defineWorker(worker);
+        this.workers.push(w);
+        this.attachment?.registry.registerWorker(w);
+    }
+
+    /**
      * Nest a service inside this one. Its procedures are prefixed with this service's name too.
      */
     service(child: ArriService): void {
@@ -114,6 +127,8 @@ export class ArriService {
         for (const [name, rpc] of this.rpcs) {
             this.register(attachment, name, rpc);
         }
+        for (const worker of this.workers)
+            attachment.registry.registerWorker(worker);
         for (const child of this.services) child.attach(attachment);
     }
 

@@ -12,6 +12,7 @@ export {
     ArriApp,
     type ArriAppOptions,
     type ArriAppState,
+    type LifecycleHook,
     type StopOptions,
 } from './core';
 export {
@@ -87,3 +88,9 @@ export {
     type WebSocketConnectionOpenEvent,
 } from './transport_ws';
 export type { MaybePromise } from './utils';
+export {
+    type ArriWorker,
+    defineWorker,
+    isWorker,
+    type WorkerHandler,
+} from './worker';

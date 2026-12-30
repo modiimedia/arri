@@ -2,6 +2,7 @@ import { ErrorCode } from '@arrirpc/core';
 
 import { CallConnection, RpcCall } from './context';
 import { ArriError } from './errors';
+import { type ArriWorker, describeWorker } from './worker';
 
 /**
  * Where an error reported to `onError` happened:
@@ -14,6 +15,9 @@ import { ArriError } from './errors';
  * - `connection_identity`: the HTTP adapter's `getConnectionIdentity` threw something other than an
  *   `ArriError`.
  * - `close_listener`: a connection close listener threw.
+ * - `worker`: a worker's `start()` or `stop()` threw, or it kept running after the app stopped.
+ * - `stop_hook`: an `onStop` hook threw. (`onStart` hooks that throw make `app.start()` reject
+ *   instead.)
  * - `internal`: a bug in Arri itself.
  */
 export type ErrorSource =
@@ -22,6 +26,8 @@ export type ErrorSource =
     | 'connection_open'
     | 'connection_identity'
     | 'close_listener'
+    | 'worker'
+    | 'stop_hook'
     | 'internal';
 
 export interface ErrorContext {
@@ -37,6 +43,8 @@ export interface ErrorContext {
     connection?: CallConnection;
     /** The name of the transport, when the error came from one */
     transport?: string;
+    /** The worker, for the `worker` source */
+    worker?: ArriWorker;
 }
 
 /**
@@ -63,9 +71,9 @@ export function isServerFault(error: ArriError): boolean {
 }
 
 export const defaultErrorReporter: ErrorReporter = (error, context) => {
-    const where = context.call
-        ? `${context.source} "${context.call.rpcName}"`
-        : context.source;
+    let where: string = context.source;
+    if (context.call) where = `${context.source} "${context.call.rpcName}"`;
+    else if (context.worker) where = describeWorker(context.worker);
     // eslint-disable-next-line no-console
     console.error(`[arri] unexpected error (${where})`, error);
 };

@@ -32,6 +32,18 @@ import { PreparedRpc, ValidatorMode } from './schemas';
 import { ArriService } from './service';
 import { Connection, ConnectionSink, TransportAdapter } from './transport';
 import { HttpAdapter } from './transport_http';
+import { MaybePromise } from './utils';
+import {
+    type ArriWorker,
+    defineWorker,
+    type WorkerHandler,
+    WorkerPool,
+} from './worker';
+
+/**
+ * Runs when the app starts or stops. See {@link ArriApp.onStart} and {@link ArriApp.onStop}.
+ */
+export type LifecycleHook = () => MaybePromise<void>;
 
 export interface ArriAppOptions {
     /**
@@ -80,6 +92,10 @@ export interface ArriAppOptions {
      * decide what clients see case by case, replace the error in a middleware.
      */
     exposeUnexpectedErrors?: boolean;
+    /** Same as calling {@link ArriApp.onStart} */
+    onStart?: LifecycleHook;
+    /** Same as calling {@link ArriApp.onStop} */
+    onStop?: LifecycleHook;
 }
 
 /** See {@link ArriAppOptions.maxQueuedInputItems} */
@@ -93,8 +109,9 @@ export interface StopOptions {
      */
     graceful?: boolean;
     /**
-     * How long a graceful stop waits for in-flight calls. Defaults to 10 seconds. Long-lived output
-     * streams never finish on their own, so an unbounded wait is a footgun.
+     * How long a graceful stop waits for in-flight calls, and how long any stop waits for workers to
+     * return. Defaults to 10 seconds. Long-lived output streams never finish on their own, so an
+     * unbounded wait is a footgun.
      */
     timeoutMs?: number;
 }
@@ -123,6 +140,11 @@ export class ArriApp {
     private _state: ArriAppState = 'idle';
     private readonly reportError: ErrorReporter;
     private stopping: Promise<void> | undefined;
+    private readonly startHooks: LifecycleHook[] = [];
+    private readonly stopHooks: LifecycleHook[] = [];
+    /** Whether every `onStart` hook ran since the last stop, so the `onStop` hooks should run */
+    private startHooksRan = false;
+    private readonly workers: WorkerPool;
 
     constructor(options: ArriAppOptions = {}) {
         this.validatorMode = options.validatorMode ?? 'auto';
@@ -154,6 +176,11 @@ export class ArriApp {
         const onError = options.onError ?? defaultErrorReporter;
         this.reportError = (error, context) =>
             safelyReport(onError, error, context);
+        this.workers = new WorkerPool((error, worker) =>
+            this.reportError(error, { source: 'worker', worker }),
+        );
+        if (options.onStart) this.onStart(options.onStart);
+        if (options.onStop) this.onStop(options.onStop);
         this.connectionContext = {
             codecs,
             maxQueuedInputItems,
@@ -337,6 +364,47 @@ export class ArriApp {
     }
 
     /**
+     * Register a background worker. It's started by `start()` (or right away if the app is running)
+     * and stopped by `stop()`. Errors it throws are reported to `onError`. See {@link ArriWorker}.
+     *
+     * ```ts
+     * app.registerWorker({
+     *     name: 'cleanup',
+     *     async start(signal) {
+     *         while (!signal.aborted) {
+     *             await deleteExpiredSessions();
+     *             await setTimeout(60_000, undefined, { signal });
+     *         }
+     *     },
+     * });
+     * ```
+     */
+    registerWorker(worker: ArriWorker | WorkerHandler): void {
+        this.workers.add(defineWorker(worker));
+    }
+
+    /**
+     * Run `hook` each time the app starts, before its transports and workers start. Hooks run one
+     * at a time, in the order they were added. If one throws, `start()` rejects with that error.
+     * Returns a function that removes the hook.
+     */
+    onStart(hook: LifecycleHook): () => void {
+        this.startHooks.push(hook);
+        return () => removeItem(this.startHooks, hook);
+    }
+
+    /**
+     * Run `hook` each time the app stops, after its connections, transports and workers have
+     * stopped, so it can release what they used (e.g. a database pool). Hooks run one at a time, in
+     * the reverse of the order they were added, and only if the `onStart` hooks all ran. Errors
+     * they throw are reported to `onError`. Returns a function that removes the hook.
+     */
+    onStop(hook: LifecycleHook): () => void {
+        this.stopHooks.push(hook);
+        return () => removeItem(this.stopHooks, hook);
+    }
+
+    /**
      * Register a transport. The adapter is attached immediately and may begin serving connections
      * whether or not `start()` is ever called.
      */
@@ -377,6 +445,13 @@ export class ArriApp {
             throw new Error(`Cannot start the app while it is stopping`);
         }
         this._state = 'running';
+        try {
+            for (const hook of this.startHooks) await hook();
+        } catch (err) {
+            this._state = 'stopped';
+            throw err;
+        }
+        this.startHooksRan = true;
         const started: TransportAdapter[] = [];
         try {
             for (const adapter of this.transports) {
@@ -387,9 +462,11 @@ export class ArriApp {
             for (const adapter of started.reverse()) {
                 await adapter.stop?.();
             }
+            await this.runStopHooks();
             this._state = 'stopped';
             throw err;
         }
+        this.workers.start();
     }
 
     /**
@@ -400,6 +477,8 @@ export class ArriApp {
      * 2. (graceful) wait for in-flight calls, up to `timeoutMs`
      * 3. abort whatever is left and close every connection
      * 4. stop each transport, in reverse registration order
+     * 5. stop the workers, and wait up to `timeoutMs` for them to return
+     * 6. run the `onStop` hooks
      */
     stop(options: StopOptions = {}): Promise<void> {
         if (this.stopping) return this.stopping;
@@ -430,7 +509,21 @@ export class ArriApp {
         for (const adapter of [...this.transports].reverse()) {
             await adapter.stop?.();
         }
+        await this.workers.stop(timeoutMs);
+        await this.runStopHooks();
         this._state = 'stopped';
+    }
+
+    private async runStopHooks() {
+        if (!this.startHooksRan) return;
+        this.startHooksRan = false;
+        for (const hook of [...this.stopHooks].reverse()) {
+            try {
+                await hook();
+            } catch (err) {
+                this.reportError(err, { source: 'stop_hook' });
+            }
+        }
     }
 
     private openConnection(
@@ -449,6 +542,11 @@ export class ArriApp {
         }
         return connection;
     }
+}
+
+function removeItem<T>(items: T[], item: T) {
+    const index = items.indexOf(item);
+    if (index !== -1) items.splice(index, 1);
 }
 
 async function withTimeout(promise: Promise<unknown>, timeoutMs: number) {
