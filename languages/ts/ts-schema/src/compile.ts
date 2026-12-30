@@ -851,68 +851,27 @@ function bigIntDecoder(
     isUnsigned: boolean,
     isNullable: boolean,
     context: ValidationContext,
-): any {
-    if (isNullable && input === 'null') return null;
+): bigint | null | undefined {
+    if (isNullable && (input === null || input === 'null')) return null;
     if (
-        (typeof input === 'string' && integerStringPattern.test(input)) ||
-        typeof input === 'number'
+        typeof input === 'bigint' ||
+        Number.isInteger(input) ||
+        (typeof input === 'string' && integerStringPattern.test(input))
     ) {
-        try {
-            const val = BigInt(input);
-            if (isUnsigned) {
-                if (val >= uint64Min && val <= uint64Max) {
-                    return val;
-                }
-                context.errors.push({
-                    message:
-                        'uint64 must an integer between 0 and 18,446,744,073,709,551,615',
-                    schemaPath: '/type',
-                    instancePath: '',
-                });
-                return undefined;
-            }
-            if (val >= int64Min && val <= int64Max) {
-                return val;
-            }
-            context.errors.push({
-                schemaPath: '/type',
-                instancePath: '/',
-                message: `int64 must be an integer between -9,223,372,036,854,775,808 and 9,223,372,036,854,775,807`,
-            });
-            return undefined;
-        } catch (err) {
-            context.errors.push({
-                schemaPath: '/type',
-                instancePath: '',
-                data: err,
-                message: `Error transforming ${input} to BigInt`,
-            });
-            return undefined;
-        }
-    }
-    if (typeof input === 'bigint') {
-        if (isUnsigned) {
-            if (input >= uint64Min && input <= uint64Max) {
-                return input;
-            }
-            context.errors.push({
-                message: 'uint64 must be greater than or equal to 0',
-                schemaPath: '/type',
-                instancePath: '/',
-            });
-        }
-        if (input >= int64Min && input <= int64Max) {
-            return input;
+        const val = BigInt(input as bigint | number | string);
+        const min = isUnsigned ? uint64Min : int64Min;
+        const max = isUnsigned ? uint64Max : int64Max;
+        if (val >= min && val <= max) {
+            return val;
         }
         context.errors.push({
             schemaPath: '/type',
             instancePath: '/',
-            message: `int64 must be an integer between -9,223,372,036,854,775,808 and 9,223,372,036,854,775,807`,
+            message: isUnsigned
+                ? 'uint64 must be an integer between 0 and 18,446,744,073,709,551,615'
+                : 'int64 must be an integer between -9,223,372,036,854,775,808 and 9,223,372,036,854,775,807',
         });
         return undefined;
-    }
-    if (isNullable && input === null) {
-        return null;
     }
     context.errors.push({
         schemaPath: '/type',
