@@ -9,7 +9,12 @@ import {
 } from '@arrirpc/core';
 
 import { ArriError } from './errors';
-import { startHeartbeat, textDecoder, textEncoder } from './utils';
+import {
+    DEFAULT_MAX_BUFFERED_OUTPUT_BYTES,
+    startHeartbeat,
+    textDecoder,
+    textEncoder,
+} from './utils';
 
 /**
  * See "Error Codes to HTTP Status Codes" in the HTTP binding spec. Client error codes are never sent
@@ -123,15 +128,22 @@ export class HttpCallResponse {
     private controller: ReadableStreamDefaultController<Uint8Array> | undefined;
     private state: 'pending' | 'streaming' | 'done' = 'pending';
     private stopHeartbeat: (() => void) | undefined;
+    /** Resolved once the client reads enough of the stream, or the response is done */
+    private drained:
+        | { promise: Promise<void>; resolve: () => void }
+        | undefined;
 
     /**
      * @param onDone runs once, when the response is complete. `abandonReason` is set when the call may
      * still be running and should be stopped (the client went away, or the output couldn't be written).
      * @param heartbeatIntervalMs how often an open event stream gets a HEARTBEAT event. 0 sends none.
+     * @param maxBufferedOutputBytes how much of an event stream may wait for the client to read it
+     * before {@link ready} waits
      */
     constructor(
         private readonly onDone: (abandonReason?: AbandonReason) => void,
         private readonly heartbeatIntervalMs = 0,
+        private readonly maxBufferedOutputBytes = DEFAULT_MAX_BUFFERED_OUTPUT_BYTES,
     ) {
         this.response = new Promise((resolve) => {
             this.resolveResponse = resolve;
@@ -142,7 +154,37 @@ export class HttpCallResponse {
         return this.state === 'done';
     }
 
-    write(msg: ServerMessage): void {
+    /**
+     * Resolves once there's room for more output: right away, unless more than
+     * `maxBufferedOutputBytes` of the event stream is waiting for the client to read it. Then it
+     * waits for the client to catch up (or go away), so a slow client pauses the call's output
+     * instead of making the server buffer it.
+     */
+    ready(): Promise<void> {
+        if (this.state !== 'streaming' || this.controller!.desiredSize! > 0) {
+            return Promise.resolve();
+        }
+        if (!this.drained) {
+            let resolve!: () => void;
+            const promise = new Promise<void>((res) => {
+                resolve = res;
+            });
+            this.drained = { promise, resolve };
+        }
+        return this.drained.promise;
+    }
+
+    private resolveDrained() {
+        const drained = this.drained;
+        this.drained = undefined;
+        drained?.resolve();
+    }
+
+    /**
+     * Returns a promise for `STREAM_DATA`: see {@link ready}. Only the handler's output waits, so
+     * final messages and GOAWAY still go out to a client that has stopped reading.
+     */
+    write(msg: ServerMessage): void | Promise<void> {
         if (this.state === 'done') return;
         switch (msg.type) {
             case 'OK':
@@ -172,7 +214,7 @@ export class HttpCallResponse {
                     return this.closeStream('output cannot be sent over SSE');
                 }
                 this.enqueue(sseData(msg.msgId, msg.body));
-                return;
+                return this.ready();
             }
             case 'STREAM_END':
                 this.startStream();
@@ -186,7 +228,11 @@ export class HttpCallResponse {
                 );
                 return this.closeStream();
             case 'HEARTBEAT':
-                if (this.state === 'streaming') {
+                // skipped while backed up: data is still on its way, which keeps the client's timer alive
+                if (
+                    this.state === 'streaming' &&
+                    this.controller!.desiredSize! > 0
+                ) {
                     this.enqueue(sseEvent('HEARTBEAT', undefined));
                 }
                 return;
@@ -214,6 +260,7 @@ export class HttpCallResponse {
         const wasPending = this.state === 'pending';
         this.state = 'done';
         this.stopHeartbeat?.();
+        this.resolveDrained();
         try {
             this.controller?.close();
         } catch {
@@ -251,15 +298,22 @@ export class HttpCallResponse {
         if (this.heartbeatIntervalMs > 0) {
             headers.set('heartbeat-interval', String(this.heartbeatIntervalMs));
             this.stopHeartbeat = startHeartbeat(this.heartbeatIntervalMs, () =>
-                this.enqueue(sseEvent('HEARTBEAT', undefined)),
+                this.write({ type: 'HEARTBEAT' }),
             );
         }
-        const stream = new ReadableStream<Uint8Array>({
-            start: (controller) => {
-                this.controller = controller;
+        const stream = new ReadableStream<Uint8Array>(
+            {
+                start: (controller) => {
+                    this.controller = controller;
+                },
+                // called once the client has read enough that the queue is below its limit
+                pull: () => this.resolveDrained(),
+                cancel: () => this.abandon('client closed the stream'),
             },
-            cancel: () => this.abandon('client closed the stream'),
-        });
+            new ByteLengthQueuingStrategy({
+                highWaterMark: this.maxBufferedOutputBytes,
+            }),
+        );
         this.resolveResponse(new Response(stream, { status: 200, headers }));
     }
 
@@ -276,6 +330,7 @@ export class HttpCallResponse {
         if (this.state === 'done') return;
         this.state = 'done';
         this.stopHeartbeat?.();
+        this.resolveDrained();
         try {
             this.controller?.close();
         } catch {

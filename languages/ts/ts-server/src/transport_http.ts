@@ -30,7 +30,12 @@ import {
     HttpCallResponse,
     PROTECTED_HTTP_HEADERS,
 } from './transport_http_response';
-import { DEFAULT_HEARTBEAT_INTERVAL_MS, MaybePromise } from './utils';
+import {
+    DEFAULT_HEARTBEAT_INTERVAL_MS,
+    DEFAULT_MAX_BUFFERED_OUTPUT_BYTES,
+    MaybePromise,
+    positiveLimit,
+} from './utils';
 
 export {
     ERROR_CODE_TO_HTTP_STATUS,
@@ -149,6 +154,13 @@ export interface HttpAdapterOptions {
      */
     maxBodyBytes?: number;
     /**
+     * How many bytes of an output stream may wait for the client to read them. Once a stream has
+     * more than this waiting, its call stops getting the handler's next item until the client
+     * catches up, so a slow client slows the handler down instead of making the server hold its
+     * output in memory. A single item larger than this is still sent. Defaults to 1 MiB.
+     */
+    maxBufferedOutputBytes?: number;
+    /**
      * A logical connection with no call in progress is closed after this long without a request.
      * Defaults to 60 seconds.
      */
@@ -247,6 +259,7 @@ export class HttpAdapter implements TransportAdapter {
     private readonly getRpcPath: (rpcName: string) => string;
     private readonly splitCalls: boolean;
     private readonly heartbeatIntervalMs: number;
+    private readonly maxBufferedOutputBytes: number;
     private readonly maxBodyBytes: number;
     private readonly cors: Cors;
     private routes: Map<string, string> | undefined;
@@ -260,6 +273,10 @@ export class HttpAdapter implements TransportAdapter {
         this.heartbeatIntervalMs =
             options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
         this.maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+        this.maxBufferedOutputBytes = positiveLimit(
+            'maxBufferedOutputBytes',
+            options.maxBufferedOutputBytes ?? DEFAULT_MAX_BUFFERED_OUTPUT_BYTES,
+        );
         this.cors = new Cors(options.allowedOrigins, options.cors);
         this.paths = {
             connect: `${this.prefix}/arri/connect`,
@@ -456,9 +473,13 @@ export class HttpAdapter implements TransportAdapter {
         invocation: InvocationMessage,
     ): Promise<Response> {
         // only runs once the call ends, which is after `connection` is assigned
-        const output = new HttpCallResponse((abandonReason) => {
-            connection.close(abandonReason ?? 'request complete');
-        }, this.heartbeatIntervalMs);
+        const output = new HttpCallResponse(
+            (abandonReason) => {
+                connection.close(abandonReason ?? 'request complete');
+            },
+            this.heartbeatIntervalMs,
+            this.maxBufferedOutputBytes,
+        );
         const connection = host.openConnection({
             send: (msg) => output.write(msg),
         });
@@ -497,6 +518,7 @@ export class HttpAdapter implements TransportAdapter {
                 this.options.maxBufferedInputMessages ??
                 DEFAULT_MAX_BUFFERED_INPUT_MESSAGES,
             heartbeatIntervalMs: this.heartbeatIntervalMs,
+            maxBufferedOutputBytes: this.maxBufferedOutputBytes,
         });
         const { connection } = logical;
         // core sends GOAWAY on a new connection when the app isn't accepting calls
@@ -721,6 +743,7 @@ export class HttpAdapter implements TransportAdapter {
 
 interface LogicalConnectionOptions {
     heartbeatIntervalMs: number;
+    maxBufferedOutputBytes: number;
     idleTimeoutMs: number;
     pendingInputTimeoutMs: number;
     maxBufferedInputMessages: number;
@@ -795,19 +818,23 @@ class LogicalConnection {
                 ),
             );
         }
-        const output = new HttpCallResponse((abandonReason) => {
-            this.outputs.delete(reqId);
-            this.markEnded(reqId);
-            this.endInput(reqId, 'the call has ended');
-            if (abandonReason !== undefined) {
-                void this.connection.receive({
-                    type: 'CANCEL',
-                    reqId,
-                    reason: abandonReason,
-                });
-            }
-            this.scheduleIdleTimeout();
-        }, this.options.heartbeatIntervalMs);
+        const output = new HttpCallResponse(
+            (abandonReason) => {
+                this.outputs.delete(reqId);
+                this.markEnded(reqId);
+                this.endInput(reqId, 'the call has ended');
+                if (abandonReason !== undefined) {
+                    void this.connection.receive({
+                        type: 'CANCEL',
+                        reqId,
+                        reason: abandonReason,
+                    });
+                }
+                this.scheduleIdleTimeout();
+            },
+            this.options.heartbeatIntervalMs,
+            this.options.maxBufferedOutputBytes,
+        );
         this.outputs.set(reqId, output);
         this.clearIdleTimer();
         onAbort(request.signal, () => output.abandon('client disconnected'));
@@ -978,7 +1005,8 @@ class LogicalConnection {
         }
         // an ERROR without a req-id is connection-level. HTTP has nowhere to put it.
         if (msg.reqId === undefined) return;
-        this.outputs.get(msg.reqId)?.write(msg);
+        // only this call waits for its client: each call has its own response
+        return this.outputs.get(msg.reqId)?.write(msg);
     }
 
     private cleanUp(reason: string | undefined) {

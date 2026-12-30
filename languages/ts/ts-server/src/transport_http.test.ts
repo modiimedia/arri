@@ -1,3 +1,5 @@
+import { connect as connectTcp } from 'node:net';
+
 import { ArriHeaders, ClientMessage, encodeMessage } from '@arrirpc/core';
 import { a } from '@arrirpc/schema';
 import { serve as srvxServe } from 'srvx';
@@ -1277,6 +1279,151 @@ describe('getConnectionIdentity', () => {
     });
 });
 
+describe('output backpressure', () => {
+    /**
+     * An output stream that yields as fast as it's allowed to, up to `cap` items
+     */
+    function flood(app: ArriApp, cap = 10_000) {
+        const state = { produced: 0, finished: false };
+        app.rpc(
+            'flood',
+            defineOutStreamRpc({
+                input: undefined,
+                output: Num,
+                async *handler(_, call) {
+                    try {
+                        while (state.produced < cap && !call.signal.aborted) {
+                            state.produced++;
+                            yield { n: state.produced };
+                        }
+                    } finally {
+                        state.finished = true;
+                    }
+                },
+            }),
+        );
+        return state;
+    }
+
+    /** Resolves once `state.produced` stops changing */
+    async function untilStalled(state: { produced: number }) {
+        let last = -1;
+        while (state.produced !== last) {
+            last = state.produced;
+            await sleep(10);
+        }
+    }
+
+    test('a stream the client is not reading pauses its handler', async () => {
+        const { app, post } = setup({
+            maxBufferedOutputBytes: 100,
+            heartbeatIntervalMs: 0,
+        });
+        const state = flood(app);
+        const reader = new SseReader(await post('/flood'));
+        await untilStalled(state);
+        // each event is about 16 bytes, so roughly 100 bytes of them fit
+        expect(state.produced).toBeGreaterThan(3);
+        expect(state.produced).toBeLessThan(15);
+        const stalledAt = state.produced;
+        for (let i = 1; i <= 20; i++) {
+            expect(await reader.next()).toEqual({ data: `{"n":${i}}` });
+        }
+        await untilStalled(state);
+        expect(state.produced).toBeGreaterThanOrEqual(stalledAt + 20);
+        expect(state.produced).toBeLessThan(stalledAt + 35);
+        await reader.cancel();
+        await waitFor(() => state.finished);
+        expect(app.connectionCount).toBe(0);
+    });
+
+    test('a stream that is read to the end gets every item', async () => {
+        const { app, post } = setup({ maxBufferedOutputBytes: 100 });
+        flood(app, 500);
+        const events = await new SseReader(await post('/flood')).all();
+        expect(events).toHaveLength(501);
+        expect(events[499]).toEqual({ data: '{"n":500}' });
+        expect(events[500]).toEqual({ event: 'STREAM_END', data: '' });
+    });
+
+    test('heartbeats are skipped while a stream is backed up', async () => {
+        const { app, post } = setup({
+            maxBufferedOutputBytes: 100,
+            heartbeatIntervalMs: 5,
+        });
+        const state = flood(app);
+        const reader = new SseReader(await post('/flood'));
+        await untilStalled(state);
+        await sleep(30);
+        const queued = state.produced;
+        const events: SseEvent[] = [];
+        for (let i = 0; i < queued; i++) events.push((await reader.next())!);
+        expect(events.filter((e) => e.event === 'HEARTBEAT')).toEqual([]);
+        await reader.cancel();
+    });
+
+    test('a stalled stream does not hold up other calls on its logical connection', async () => {
+        const { app, connect, post } = setup({
+            maxBufferedOutputBytes: 100,
+            heartbeatIntervalMs: 0,
+        });
+        const state = flood(app);
+        const id = await connect();
+        const stalled = new SseReader(
+            await post('/flood', {
+                headers: { 'arri-connection-id': id, 'req-id': '1' },
+            }),
+        );
+        await untilStalled(state);
+        const other = await post('/count-to', {
+            body: { max: 50 },
+            headers: { 'arri-connection-id': id, 'req-id': '2' },
+        });
+        const events = await new SseReader(other).all();
+        expect(events).toHaveLength(51);
+        await stalled.cancel();
+        await waitFor(() => state.finished);
+    });
+
+    test('stopping the app ends a stalled stream', async () => {
+        const { app, post } = setup({
+            maxBufferedOutputBytes: 100,
+            heartbeatIntervalMs: 0,
+        });
+        const state = flood(app);
+        await app.start();
+        const reader = new SseReader(await post('/flood'));
+        await untilStalled(state);
+        await app.stop({ timeoutMs: 20 });
+        await waitFor(() => state.finished);
+        const events = await reader.all();
+        const last = events[events.length - 1]!;
+        expect(last.event).toBe('ERROR');
+        expect(JSON.parse(last.data)).toMatchObject({ code: 'UNAVAILABLE' });
+    });
+
+    test('Infinity turns it off', async () => {
+        const { app, post } = setup({
+            maxBufferedOutputBytes: Infinity,
+            heartbeatIntervalMs: 0,
+        });
+        const state = flood(app, 300);
+        const reader = new SseReader(await post('/flood'));
+        await waitFor(() => state.finished);
+        expect(state.produced).toBe(300);
+        await reader.cancel();
+    });
+
+    test('the limit must be positive', () => {
+        expect(() => new HttpAdapter({ maxBufferedOutputBytes: 0 })).toThrow(
+            'maxBufferedOutputBytes must be a positive number or Infinity, got 0',
+        );
+        expect(
+            () => new HttpAdapter({ maxBufferedOutputBytes: Number.NaN }),
+        ).toThrow();
+    });
+});
+
 describe('split calls', () => {
     test('input streams need a logical connection', async () => {
         const { post } = setup();
@@ -1735,5 +1882,54 @@ describe('over a real server', () => {
         );
         expect(sent.map((r) => r.status)).toEqual([204, 204, 204, 204]);
         expect(await (await output).json()).toEqual({ n: 42 });
+    });
+    test('a client that stops reading pauses its stream', async () => {
+        const { app, url } = await serve({
+            maxBufferedOutputBytes: 64 * 1024,
+            heartbeatIntervalMs: 0,
+        });
+        const state = { produced: 0, finished: false };
+        const cap = 10_000;
+        const chunk = 'x'.repeat(16 * 1024);
+        app.rpc(
+            'floodLarge',
+            defineOutStreamRpc({
+                input: undefined,
+                output: a.object({ text: a.string() }),
+                async *handler(_, call) {
+                    try {
+                        while (state.produced < cap && !call.signal.aborted) {
+                            state.produced++;
+                            yield { text: chunk };
+                        }
+                    } finally {
+                        state.finished = true;
+                    }
+                },
+            }),
+        );
+        const { port } = new URL(url);
+        const socket = connectTcp(Number(port), '127.0.0.1');
+        await new Promise<void>((resolve) => socket.once('connect', resolve));
+        socket.pause();
+        socket.write(
+            [
+                'POST /flood-large HTTP/1.1',
+                'Host: 127.0.0.1',
+                'Content-Length: 0',
+                '',
+                '',
+            ].join('\r\n'),
+        );
+        await waitFor(() => state.produced > 0);
+        let last = -1;
+        while (state.produced !== last) {
+            last = state.produced;
+            await sleep(50);
+        }
+        // what's left is the operating system's socket buffers
+        expect(state.produced).toBeLessThan(cap / 10);
+        socket.destroy();
+        await waitFor(() => state.finished);
     });
 });

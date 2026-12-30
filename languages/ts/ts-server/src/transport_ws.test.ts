@@ -1,5 +1,5 @@
 import { createServer, request } from 'node:http';
-import { AddressInfo } from 'node:net';
+import { AddressInfo, connect as connectTcp, Socket } from 'node:net';
 
 import {
     ArriHeaders,
@@ -48,6 +48,16 @@ declare module './context' {
 
 function sleep(ms: number) {
     return new Promise((res) => setTimeout(res, ms));
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 1000) {
+    const start = Date.now();
+    while (!predicate()) {
+        if (Date.now() - start > timeoutMs) {
+            throw new Error('timed out waiting for condition');
+        }
+        await sleep(2);
+    }
 }
 
 function untilAborted(signal: AbortSignal) {
@@ -793,4 +803,317 @@ describe('invalid messages', () => {
         );
         expect(decode(await client.waitForEnd('1'))).toStrictEqual({ n: 10 });
     });
+});
+
+/**
+ * Stands in for a crossws peer whose socket the test controls: sent bytes count as buffered until
+ * the test calls `flush()`.
+ */
+class FakePeer {
+    readonly id = 'fake-peer';
+    readonly request = new Request('http://localhost/arri/ws');
+    readonly sent: ServerMessage[] = [];
+    bufferedAmount = 0;
+    isClosed = false;
+    private drainWaiters: { threshold: number; resolve: () => void }[] = [];
+
+    send(data: Uint8Array) {
+        const parsed = parseServerMessage(data);
+        if (!parsed.ok) throw new Error(parsed.error.message);
+        this.sent.push(parsed.value);
+        this.bufferedAmount += data.byteLength;
+    }
+
+    waitForDrain(opts: { threshold?: number }) {
+        const threshold = opts.threshold ?? 0;
+        if (this.bufferedAmount <= threshold || this.isClosed) {
+            return Promise.resolve();
+        }
+        return new Promise<void>((resolve) => {
+            this.drainWaiters.push({ threshold, resolve });
+        });
+    }
+
+    /** The client read everything sent so far */
+    flush() {
+        this.bufferedAmount = 0;
+        this.settleWaiters();
+    }
+
+    close() {
+        this.isClosed = true;
+        this.settleWaiters();
+    }
+
+    get dataItems() {
+        return this.sent.filter((msg) => msg.type === 'STREAM_DATA');
+    }
+
+    private settleWaiters() {
+        const waiters = this.drainWaiters;
+        this.drainWaiters = [];
+        for (const waiter of waiters) {
+            if (this.bufferedAmount <= waiter.threshold || this.isClosed) {
+                waiter.resolve();
+            } else {
+                this.drainWaiters.push(waiter);
+            }
+        }
+    }
+}
+
+describe('output backpressure', () => {
+    function setupFake(options: WebSocketAdapterOptions = {}) {
+        const app = new ArriApp({ onError: () => {} });
+        const adapter = new WebSocketAdapter({
+            heartbeatIntervalMs: 0,
+            ...options,
+        });
+        app.transport(adapter);
+        const state = { produced: 0, finished: false, aborted: false };
+        app.rpc(
+            'flood',
+            defineOutStreamRpc({
+                input: undefined,
+                output: Num,
+                async *handler(_, call) {
+                    call.signal.addEventListener('abort', () => {
+                        state.aborted = true;
+                    });
+                    try {
+                        while (
+                            state.produced < 10_000 &&
+                            !call.signal.aborted
+                        ) {
+                            state.produced++;
+                            yield { n: state.produced };
+                        }
+                    } finally {
+                        state.finished = true;
+                    }
+                },
+            }),
+        );
+        const peer = new FakePeer();
+        const hooks = adapter.hooks as Required<typeof adapter.hooks>;
+        void hooks.open(peer as any);
+        const send = (msg: ClientMessage) => {
+            const bytes = encodeMessage(msg);
+            return hooks.message(
+                peer as any,
+                {
+                    uint8Array: () => bytes,
+                } as any,
+            );
+        };
+        const invoke = (reqId: string, rpcName: string) =>
+            send({
+                type: 'INVOCATION',
+                reqId,
+                rpcName,
+                headers: new ArriHeaders(),
+                body: undefined,
+            });
+        return { app, peer, state, send, invoke, hooks };
+    }
+
+    async function untilStalled(state: { produced: number }) {
+        let last = -1;
+        while (state.produced !== last) {
+            last = state.produced;
+            await sleep(10);
+        }
+    }
+
+    test('a socket the client is not reading pauses its calls', async () => {
+        const { app, peer, state, invoke } = setupFake({
+            maxBufferedOutputBytes: 200,
+        });
+        await invoke('1', 'flood');
+        await untilStalled(state);
+        expect(state.produced).toBeGreaterThan(2);
+        expect(state.produced).toBeLessThan(20);
+        const stalledAt = state.produced;
+        peer.flush();
+        await untilStalled(state);
+        expect(state.produced).toBeGreaterThan(stalledAt);
+        expect(state.produced).toBeLessThan(stalledAt + 20);
+        expect(peer.dataItems.length).toBe(state.produced);
+        await app.stop({ graceful: false });
+    });
+
+    test('stopping the app still sends GOAWAY and closes a backed up socket', async () => {
+        const { app, peer, state, invoke } = setupFake({
+            maxBufferedOutputBytes: 200,
+        });
+        await invoke('1', 'flood');
+        await untilStalled(state);
+        await app.start();
+        await app.stop({ timeoutMs: 20 });
+        expect(app.state).toBe('stopped');
+        expect(peer.sent.map((msg) => msg.type)).toContain('GOAWAY');
+        expect(peer.isClosed).toBe(true);
+        await waitFor(() => state.finished);
+    });
+
+    test('errors still go out while a socket is backed up', async () => {
+        const { app, peer, state, invoke } = setupFake({
+            maxBufferedOutputBytes: 200,
+        });
+        await invoke('1', 'flood');
+        await untilStalled(state);
+        await invoke('1', 'flood');
+        expect(peer.sent[peer.sent.length - 1]).toMatchObject({
+            type: 'ERROR',
+            reqId: '1',
+        });
+        await app.stop({ graceful: false });
+    });
+
+    test('a cancelled call stops even while the socket is backed up', async () => {
+        const { app, peer, state, invoke, send } = setupFake({
+            maxBufferedOutputBytes: 200,
+        });
+        await invoke('1', 'flood');
+        await untilStalled(state);
+        await send({ type: 'CANCEL', reqId: '1' });
+        expect(state.aborted).toBe(true);
+        // the handler's pending item is still waiting for room, which closing the socket releases
+        peer.close();
+        await waitFor(() => state.finished);
+        await app.stop({ graceful: false });
+    });
+
+    test('heartbeats are skipped while a socket is backed up', async () => {
+        const { app, peer, state, invoke, send } = setupFake({
+            maxBufferedOutputBytes: 200,
+            heartbeatIntervalMs: 5,
+        });
+        await invoke('1', 'flood');
+        await untilStalled(state);
+        const sentBefore = peer.sent.length;
+        await sleep(30);
+        expect(peer.sent.length).toBe(sentBefore);
+        // cancel the call so the buffer stays empty once the client catches up
+        await send({ type: 'CANCEL', reqId: '1' });
+        peer.flush();
+        await waitFor(() => state.finished);
+        await sleep(30);
+        expect(peer.sent.some((msg) => msg.type === 'HEARTBEAT')).toBe(true);
+        await app.stop({ graceful: false });
+    });
+
+    test('the limit must be positive', () => {
+        expect(
+            () => new WebSocketAdapter({ maxBufferedOutputBytes: -1 }),
+        ).toThrow(
+            'maxBufferedOutputBytes must be a positive number or Infinity, got -1',
+        );
+    });
+});
+
+/**
+ * Opens a WebSocket over a raw TCP socket, so the test can stop reading from it
+ */
+async function openRawSocket(url: string): Promise<{
+    socket: Socket;
+    sendBinary(bytes: Uint8Array): void;
+}> {
+    const { port, pathname } = new URL(url);
+    const socket = connectTcp(Number(port), '127.0.0.1');
+    await new Promise<void>((resolve, reject) => {
+        socket.once('connect', resolve);
+        socket.once('error', reject);
+    });
+    socket.write(
+        [
+            `GET ${pathname} HTTP/1.1`,
+            'Host: 127.0.0.1',
+            'Upgrade: websocket',
+            'Connection: Upgrade',
+            'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+            'Sec-WebSocket-Version: 13',
+            `Sec-WebSocket-Protocol: ${WEBSOCKET_SUBPROTOCOL}`,
+            '',
+            '',
+        ].join('\r\n'),
+    );
+    await new Promise<void>((resolve) => {
+        let head = '';
+        const onData = (chunk: Buffer) => {
+            head += chunk.toString('latin1');
+            if (head.includes('\r\n\r\n')) {
+                socket.off('data', onData);
+                expect(head.startsWith('HTTP/1.1 101')).toBe(true);
+                resolve();
+            }
+        };
+        socket.on('data', onData);
+    });
+    return {
+        socket,
+        sendBinary(bytes) {
+            // a masked binary frame, as clients must send. A zero mask leaves the payload as is.
+            const header =
+                bytes.byteLength < 126
+                    ? Buffer.from([0x82, 0x80 | bytes.byteLength])
+                    : Buffer.from([
+                          0x82,
+                          0x80 | 126,
+                          bytes.byteLength >> 8,
+                          bytes.byteLength & 0xff,
+                      ]);
+            socket.write(
+                Buffer.concat([header, Buffer.alloc(4), Buffer.from(bytes)]),
+            );
+        },
+    };
+}
+
+test('[node] a client that stops reading pauses its calls', async () => {
+    const { app, url } = await setup({
+        maxBufferedOutputBytes: 64 * 1024,
+        heartbeatIntervalMs: 0,
+    });
+    const state = { produced: 0, finished: false };
+    const cap = 10_000;
+    const chunk = 'x'.repeat(16 * 1024);
+    app.rpc(
+        'floodLarge',
+        defineOutStreamRpc({
+            input: undefined,
+            output: a.object({ text: a.string() }),
+            async *handler(_, call) {
+                try {
+                    while (state.produced < cap && !call.signal.aborted) {
+                        state.produced++;
+                        yield { text: chunk };
+                    }
+                } finally {
+                    state.finished = true;
+                }
+            },
+        }),
+    );
+    const raw = await openRawSocket(url);
+    raw.socket.pause();
+    raw.sendBinary(
+        encodeMessage({
+            type: 'INVOCATION',
+            reqId: '1',
+            rpcName: 'floodLarge',
+            headers: new ArriHeaders(),
+            body: undefined,
+        }),
+    );
+    await waitFor(() => state.produced > 0);
+    let last = -1;
+    while (state.produced !== last) {
+        last = state.produced;
+        await sleep(50);
+    }
+    // what's left is the operating system's socket buffers
+    expect(state.produced).toBeLessThan(cap / 10);
+    raw.socket.destroy();
+    await waitFor(() => state.finished);
 });

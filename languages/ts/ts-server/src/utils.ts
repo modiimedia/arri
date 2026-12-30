@@ -10,6 +10,12 @@ export const textDecoder = new TextDecoder('utf8');
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 20_000;
 
 /**
+ * How much output may wait to be sent to a client before calls stop producing more. See the
+ * adapters' `maxBufferedOutputBytes`.
+ */
+export const DEFAULT_MAX_BUFFERED_OUTPUT_BYTES = 1024 * 1024;
+
+/**
  * Calls `beat` every `intervalMs` until the returned function is called. Does nothing if
  * `intervalMs` is 0. The timer doesn't keep the process alive.
  */
@@ -21,4 +27,16 @@ export function startHeartbeat(
     const timer = setInterval(beat, intervalMs);
     (timer as { unref?: () => void }).unref?.();
     return () => clearInterval(timer);
+}
+
+/**
+ * Checks a size limit option: a positive number, or `Infinity` for no limit
+ */
+export function positiveLimit(name: string, value: number): number {
+    if (!(value > 0) || Number.isNaN(value)) {
+        throw new Error(
+            `${name} must be a positive number or Infinity, got ${value}`,
+        );
+    }
+    return value;
 }

@@ -11,10 +11,15 @@ import { ArriError } from './errors';
 import { Connection, TransportAdapter, TransportHost } from './transport';
 import {
     DEFAULT_HEARTBEAT_INTERVAL_MS,
+    DEFAULT_MAX_BUFFERED_OUTPUT_BYTES,
     MaybePromise,
+    positiveLimit,
     startHeartbeat,
     textEncoder,
 } from './utils';
+
+/** How often a backed up socket is checked for room, in milliseconds */
+const DRAIN_POLL_INTERVAL_MS = 10;
 
 /**
  * The WebSocket subprotocol for this protocol version. See the WebSocket binding spec.
@@ -89,6 +94,17 @@ export interface WebSocketAdapterOptions {
      * heartbeats off.
      */
     heartbeatIntervalMs?: number;
+    /**
+     * How many bytes may wait to be sent on a socket. Once a socket has more than this waiting, its
+     * calls stop getting their handlers' next items until half of it has been sent, so a slow
+     * client slows the handlers down instead of making the server hold their output in memory. A
+     * single message larger than this is still sent. Defaults to 1 MiB.
+     *
+     * The calls on a socket share it, so a client that reads slowly slows down all of its calls.
+     * This relies on the runtime reporting how much is buffered (crossws's `peer.bufferedAmount`),
+     * which Node, Bun and Deno do.
+     */
+    maxBufferedOutputBytes?: number;
 }
 
 export interface WebSocketConnectionOpenEvent {
@@ -134,6 +150,7 @@ export class WebSocketAdapter implements TransportAdapter {
     private readonly sockets = new Map<string, OpenSocket>();
     private readonly maxMessageBytes: number;
     private readonly heartbeatIntervalMs: number;
+    private readonly maxBufferedOutputBytes: number;
     /**
      * The path that accepts upgrades
      */
@@ -146,6 +163,10 @@ export class WebSocketAdapter implements TransportAdapter {
             options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES;
         this.heartbeatIntervalMs =
             options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+        this.maxBufferedOutputBytes = positiveLimit(
+            'maxBufferedOutputBytes',
+            options.maxBufferedOutputBytes ?? DEFAULT_MAX_BUFFERED_OUTPUT_BYTES,
+        );
         this.hooks = {
             upgrade: (request) => this.handleUpgrade(request),
             open: (peer) => this.handleOpen(peer),
@@ -217,9 +238,29 @@ export class WebSocketAdapter implements TransportAdapter {
             peer.close(CLOSE_CODE_INTERNAL_ERROR, 'not attached to an app');
             return;
         }
+        // shared by every call waiting for this socket to drain
+        let drained: Promise<void> | undefined;
         const connection = this.host.openConnection({
             send: (msg) => {
                 peer.send(encodeMessage(msg));
+                // only the handlers' output waits, so final messages and GOAWAY still go out to a
+                // client that has stopped reading
+                if (
+                    msg.type !== 'STREAM_DATA' ||
+                    peer.bufferedAmount <= this.maxBufferedOutputBytes
+                ) {
+                    return;
+                }
+                // resolves once enough has been sent, or the socket closes
+                drained ??= peer
+                    .waitForDrain({
+                        threshold: Math.floor(this.maxBufferedOutputBytes / 2),
+                        pollInterval: DRAIN_POLL_INTERVAL_MS,
+                    })
+                    .finally(() => {
+                        drained = undefined;
+                    });
+                return drained;
             },
             close: (reason) => {
                 this.removeSocket(peer.id);
@@ -271,9 +312,12 @@ export class WebSocketAdapter implements TransportAdapter {
                         : undefined,
             }),
         );
-        const stopHeartbeat = startHeartbeat(this.heartbeatIntervalMs, () =>
-            peer.send(encodeMessage({ type: 'HEARTBEAT' })),
-        );
+        const stopHeartbeat = startHeartbeat(this.heartbeatIntervalMs, () => {
+            // skipped while backed up: data is still on its way, which keeps the client's timer alive
+            if (peer.bufferedAmount <= this.maxBufferedOutputBytes) {
+                peer.send(encodeMessage({ type: 'HEARTBEAT' }));
+            }
+        });
         this.sockets.set(peer.id, { connection, ready, stopHeartbeat });
     }
 
