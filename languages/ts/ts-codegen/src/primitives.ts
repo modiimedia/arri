@@ -138,9 +138,9 @@ export function tsFloatFromSchema(
         defaultValue,
         validationTemplate(input) {
             if (schema.isNullable) {
-                return `(typeof ${input} === 'number' || ${input} === null)`;
+                return `(Number.isFinite(${input}) || ${input} === null)`;
             }
-            return `typeof ${input} === 'number'`;
+            return `Number.isFinite(${input})`;
         },
         cloneTemplate: defaultCloneTemplate,
         fromJsonTemplate(input, target) {

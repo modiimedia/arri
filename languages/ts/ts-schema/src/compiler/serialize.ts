@@ -221,25 +221,24 @@ export function timestampTemplate(
 export function numberTemplate(
     input: SerializeTemplateInput<SchemaFormType>,
 ): string {
-    if (input.instancePath.length === 0) {
-        if (input.schema.isNullable) {
-            return `if (typeof ${input.val} === 'number' && !Number.isNaN(${input.val})) {
-                return \`\${${input.val}}\`;
-            }
-            return 'null';`;
-        }
-        return `return \`\${${input.val}}\`;`;
+    const isRoot = input.instancePath.length === 0;
+    const output = isRoot
+        ? `return \`\${${input.val}}\`;`
+        : `${input.targetVal} += \`${input.outputPrefix}\${${input.val}}\`;`;
+    // NaN and Infinity can't be represented in JSON
+    const { val } = input;
+    const errorMessage = JSON.stringify(
+        `Expected number at ${input.instancePath || '/'} got `,
+    );
+    const mainTemplate = `if (Number.isNaN(${val}) || ${val} === Infinity || ${val} === -Infinity) {
+        throw new Error(${errorMessage} + ${val});
     }
-    const mainTemplate = `
-    if(Number.isNaN(${input.val})) {
-        throw new Error("Expected number at ${input.instancePath} got NaN");
-    }
-    ${input.targetVal} += \`${input.outputPrefix}\${${input.val}}\`;`;
+    ${output}`;
     if (input.schema.isNullable) {
-        return `if (typeof ${input.val} === 'number' && !Number.isNaN(${input.val})) {
+        return `if (typeof ${input.val} === 'number') {
             ${mainTemplate}
         } else {
-            ${input.targetVal} += '${input.outputPrefix}null';
+            ${isRoot ? `return 'null';` : `${input.targetVal} += '${input.outputPrefix}null';`}
         }`;
     }
     return mainTemplate;

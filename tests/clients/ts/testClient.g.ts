@@ -1100,8 +1100,8 @@ export function ObjectWithEveryTypeValidate(
         typeof input.string === 'string' &&
         input.timestamp instanceof Date &&
         !Number.isNaN(input.timestamp.getTime()) &&
-        typeof input.float32 === 'number' &&
-        typeof input.float64 === 'number' &&
+        Number.isFinite(input.float32) &&
+        Number.isFinite(input.float64) &&
         typeof input.int8 === 'number' &&
         Number.isInteger(input.int8) &&
         input.int8 >= INT8_MIN &&
@@ -2159,8 +2159,8 @@ export function ObjectWithEveryTypeUnionInternalRectangleValidate(
     return (
         isObject(input) &&
         input.shape === `rectangle` &&
-        typeof input.width === 'number' &&
-        typeof input.height === 'number'
+        Number.isFinite(input.width) &&
+        Number.isFinite(input.height)
     );
 }
 export function ObjectWithEveryTypeUnionInternalRectangleClone(
@@ -2241,7 +2241,7 @@ export function ObjectWithEveryTypeUnionInternalCircleValidate(
     return (
         isObject(input) &&
         input.shape === `circle` &&
-        typeof input.radius === 'number'
+        Number.isFinite(input.radius)
     );
 }
 export function ObjectWithEveryTypeUnionInternalCircleClone(
@@ -3554,7 +3554,7 @@ export function DiscriminatorWithEmptyObjectNotEmptyValidate(
         isObject(input) &&
         input.type === `NOT_EMPTY` &&
         typeof input.foo === 'string' &&
-        typeof input.bar === 'number' &&
+        Number.isFinite(input.bar) &&
         typeof input.baz === 'boolean'
     );
 }
@@ -5000,8 +5000,8 @@ export function ObjectWithEveryNullableTypeValidate(
         ((input.timestamp instanceof Date &&
             !Number.isNaN(input.timestamp.getTime())) ||
             input.timestamp === null) &&
-        (typeof input.float32 === 'number' || input.float32 === null) &&
-        (typeof input.float64 === 'number' || input.float64 === null) &&
+        (Number.isFinite(input.float32) || input.float32 === null) &&
+        (Number.isFinite(input.float64) || input.float64 === null) &&
         ((typeof input.int8 === 'number' &&
             Number.isInteger(input.int8) &&
             input.int8 >= INT8_MIN &&
@@ -6270,8 +6270,8 @@ export function ObjectWithEveryNullableTypeUnionInternalRectangleValidate(
     return (
         isObject(input) &&
         input.shape === `rectangle` &&
-        typeof input.width === 'number' &&
-        typeof input.height === 'number'
+        Number.isFinite(input.width) &&
+        Number.isFinite(input.height)
     );
 }
 export function ObjectWithEveryNullableTypeUnionInternalRectangleClone(
@@ -6354,7 +6354,7 @@ export function ObjectWithEveryNullableTypeUnionInternalCircleValidate(
     return (
         isObject(input) &&
         input.shape === `circle` &&
-        typeof input.radius === 'number'
+        Number.isFinite(input.radius)
     );
 }
 export function ObjectWithEveryNullableTypeUnionInternalCircleClone(
@@ -9694,9 +9694,9 @@ export function ObjectWithEveryOptionalTypeValidate(
         ((input.timestamp instanceof Date &&
             !Number.isNaN(input.timestamp.getTime())) ||
             typeof input.timestamp === 'undefined') &&
-        (typeof input.float32 === 'number' ||
+        (Number.isFinite(input.float32) ||
             typeof input.float32 === 'undefined') &&
-        (typeof input.float64 === 'number' ||
+        (Number.isFinite(input.float64) ||
             typeof input.float64 === 'undefined') &&
         ((typeof input.int8 === 'number' &&
             Number.isInteger(input.int8) &&
@@ -11062,8 +11062,8 @@ export function ObjectWithEveryOptionalTypeUnionInternalRectangleValidate(
     return (
         isObject(input) &&
         input.shape === `rectangle` &&
-        typeof input.width === 'number' &&
-        typeof input.height === 'number'
+        Number.isFinite(input.width) &&
+        Number.isFinite(input.height)
     );
 }
 export function ObjectWithEveryOptionalTypeUnionInternalRectangleClone(
@@ -11146,7 +11146,7 @@ export function ObjectWithEveryOptionalTypeUnionInternalCircleValidate(
     return (
         isObject(input) &&
         input.shape === `circle` &&
-        typeof input.radius === 'number'
+        Number.isFinite(input.radius)
     );
 }
 export function ObjectWithEveryOptionalTypeUnionInternalCircleClone(
@@ -12329,8 +12329,8 @@ export function RecursiveUnionAdjacentShapeValidate(
 ): input is RecursiveUnionAdjacentShape {
     return (
         isObject(input) &&
-        typeof input.width === 'number' &&
-        typeof input.height === 'number' &&
+        Number.isFinite(input.width) &&
+        Number.isFinite(input.height) &&
         typeof input.color === 'string'
     );
 }
@@ -12663,8 +12663,8 @@ export function RecursiveUnionExternalShapeValidate(
 ): input is RecursiveUnionExternalShape {
     return (
         isObject(input) &&
-        typeof input.width === 'number' &&
-        typeof input.height === 'number' &&
+        Number.isFinite(input.width) &&
+        Number.isFinite(input.height) &&
         typeof input.color === 'string'
     );
 }
@@ -13232,8 +13232,8 @@ export function RecursiveUnionInternalShapeDataValidate(
 ): input is RecursiveUnionInternalShapeData {
     return (
         isObject(input) &&
-        typeof input.width === 'number' &&
-        typeof input.height === 'number' &&
+        Number.isFinite(input.width) &&
+        Number.isFinite(input.height) &&
         typeof input.color === 'string'
     );
 }
@@ -13449,7 +13449,7 @@ export function UnionInternalGetRequestWithFieldsValidate(
         typeof input.string === 'string' &&
         (typeof input.nullableString === 'string' ||
             input.nullableString === null) &&
-        typeof input.float64 === 'number' &&
+        Number.isFinite(input.float64) &&
         typeof input.int64 === 'bigint' &&
         input.int64 >= INT64_MIN &&
         input.int64 <= INT64_MAX &&
@@ -15638,7 +15638,7 @@ export function UnionVariantTypesExternalValidate(
             );
 
         case `float64`:
-            return typeof input.value === 'number';
+            return Number.isFinite(input.value);
 
         case `enumerator`:
             return UnionVariantTypesExternalEnumeratorValidate(input.value);
@@ -16474,7 +16474,7 @@ export function UnionVariantTypesExternalInternalUnionCircleValidate(
     return (
         isObject(input) &&
         input.shape === `circle` &&
-        typeof input.radius === 'number'
+        Number.isFinite(input.radius)
     );
 }
 export function UnionVariantTypesExternalInternalUnionCircleClone(
@@ -16698,7 +16698,7 @@ export function UnionVariantTypesAdjacentValidate(
             );
 
         case `float64`:
-            return typeof input.data === 'number';
+            return Number.isFinite(input.data);
 
         case `enumerator`:
             return UnionVariantTypesAdjacentEnumeratorValidate(input.data);
@@ -17523,7 +17523,7 @@ export function UnionVariantTypesAdjacentInternalUnionCircleValidate(
     return (
         isObject(input) &&
         input.shape === `circle` &&
-        typeof input.radius === 'number'
+        Number.isFinite(input.radius)
     );
 }
 export function UnionVariantTypesAdjacentInternalUnionCircleClone(
@@ -18149,7 +18149,7 @@ export function UnionVariantTypesInternalDefaultInternalUnionCircleValidate(
     return (
         isObject(input) &&
         input.shape === `circle` &&
-        typeof input.radius === 'number'
+        Number.isFinite(input.radius)
     );
 }
 export function UnionVariantTypesInternalDefaultInternalUnionCircleClone(
@@ -18616,7 +18616,7 @@ export function StreamLargeObjectsResponseValidate(
     return (
         isObject(input) &&
         Array.isArray(input.numbers) &&
-        input.numbers.every((_element) => typeof _element === 'number') &&
+        input.numbers.every((_element) => Number.isFinite(_element)) &&
         Array.isArray(input.objects) &&
         input.objects.every((_element) =>
             StreamLargeObjectsResponseObjectsElementValidate(_element),
@@ -20810,8 +20810,8 @@ export function UserPhotoValidate(input: unknown): input is UserPhoto {
     return (
         isObject(input) &&
         typeof input.url === 'string' &&
-        typeof input.width === 'number' &&
-        typeof input.height === 'number' &&
+        Number.isFinite(input.width) &&
+        Number.isFinite(input.height) &&
         typeof input.bytes === 'bigint' &&
         input.bytes >= INT64_MIN &&
         input.bytes <= INT64_MAX &&

@@ -2,11 +2,32 @@ import { describe, test } from 'vitest';
 
 import { a } from '../_index';
 import { compile, debugCodeOutput } from '../compile';
+import { integerStringPattern } from '../lib/numberConstants';
 import {
     coercionTestSuites,
     parsingTestSuites,
     validationTestSuites,
 } from '../testSuites';
+import { createParsingTemplate } from './parse';
+
+test('shares one integer pattern across 64-bit fields and array elements', () => {
+    const schema = a.object({
+        signed: a.int64(),
+        unsigned: a.array(a.uint64()),
+    });
+    for (const coerce of [false, true]) {
+        const code = createParsingTemplate('input', schema, coerce);
+        expect(code.split(integerStringPattern.toString())).toHaveLength(2);
+        expect(code.indexOf(integerStringPattern.toString())).toBeLessThan(
+            code.indexOf('JSON.parse'),
+        );
+    }
+});
+
+test('omits the integer pattern when no 64-bit integer is parsed', () => {
+    const code = createParsingTemplate('input', a.object({ id: a.int32() }));
+    expect(code).not.toContain(integerStringPattern.toString());
+});
 
 for (const key of Object.keys(validationTestSuites)) {
     const suite = validationTestSuites[key]!;

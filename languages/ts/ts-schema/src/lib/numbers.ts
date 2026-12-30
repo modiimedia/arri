@@ -10,6 +10,7 @@ import {
     type ValidationContext,
     VALIDATOR_KEY,
 } from '../schemas';
+import { assertJsonNumber } from './assertJsonNumber';
 import {
     int8Max,
     int8Min,
@@ -19,6 +20,7 @@ import {
     int32Min,
     int64Max,
     int64Min,
+    integerStringPattern,
     uint8Max,
     uint8Min,
     uint16Max,
@@ -43,7 +45,7 @@ export function number(opts: ASchemaOptions = {}) {
 function coerceNumber(input: unknown, options: ValidationContext) {
     if (typeof input === 'string') {
         const decodedInput = Number(input);
-        if (Number.isNaN(decodedInput)) {
+        if (!Number.isFinite(decodedInput)) {
             options.errors.push({
                 instancePath: `${options.instancePath}`,
                 schemaPath: `${options.schemaPath}/type`,
@@ -167,7 +169,10 @@ export function int64(
         input: unknown,
         context: ValidationContext,
     ): bigint | undefined {
-        if (typeof input === 'string' || typeof input === 'number') {
+        if (
+            (typeof input === 'string' && integerStringPattern.test(input)) ||
+            typeof input === 'number'
+        ) {
             try {
                 const val = BigInt(input);
                 if (isType(val)) {
@@ -239,7 +244,10 @@ export function uint64(
         input: unknown,
         context: ValidationContext,
     ): bigint | undefined {
-        if (typeof input === 'string' || typeof input === 'number') {
+        if (
+            (typeof input === 'string' && integerStringPattern.test(input)) ||
+            typeof input === 'number'
+        ) {
             try {
                 const val = BigInt(input);
                 if (isType(val)) {
@@ -298,21 +306,19 @@ export function uint64(
 }
 
 function validateNumber(input: unknown): input is number {
-    return typeof input === 'number';
+    return Number.isFinite(input);
 }
 function validateInt(input: number, minVal: number, maxValue: number) {
     return Number.isInteger(input) && input >= minVal && input <= maxValue;
 }
 function serializeNumber(input: number, context: ValidationContext): string {
-    if (context.instancePath.length > 0 && Number.isNaN(input)) {
-        throw new Error(`Expected number at ${context.instancePath} got NaN`);
-    }
+    assertJsonNumber(input, context.instancePath);
     return input.toString();
 }
 function decodeNumber(input: unknown, context: ValidationContext) {
     if (context.instancePath.length === 0 && typeof input === 'string') {
         const result = Number(input);
-        if (Number.isNaN(result)) {
+        if (!Number.isFinite(result)) {
             context?.errors.push({
                 instancePath: context.instancePath,
                 schemaPath: `${context.schemaPath}/type`,
@@ -322,7 +328,7 @@ function decodeNumber(input: unknown, context: ValidationContext) {
         }
         return result;
     }
-    if (typeof input === 'number' && !Number.isNaN(input)) {
+    if (typeof input === 'number' && Number.isFinite(input)) {
         return input;
     }
     context?.errors.push({

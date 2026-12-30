@@ -21,3 +21,5 @@ export const int64Max = BigInt('9223372036854775807');
 
 export const uint64Min = BigInt('0');
 export const uint64Max = BigInt('18446744073709551615');
+
+export const integerStringPattern = /^-?[0-9]+$/;
