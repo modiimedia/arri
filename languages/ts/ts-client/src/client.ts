@@ -52,6 +52,16 @@ export interface ArriClientConfig {
      */
     WebSocket?: typeof WebSocket;
     /**
+     * How long the built-in transports keep a connection open with no calls in progress: the
+     * WebSocket, and the HTTP logical connection that input and bidirectional streams use. The next
+     * call opens a new one. Defaults to 60 seconds. `null` keeps connections open until
+     * {@link ArriClientContext.close}. Custom dispatchers take their own option.
+     *
+     * Output streams count as calls in progress, so a client that keeps one open always has its
+     * connection.
+     */
+    idleTimeoutMs?: number | null;
+    /**
      * Custom dispatchers. One with the same `transport` name as a built-in one replaces it. A
      * generated client's `transports` holds the app definition's settings for each transport.
      */
@@ -346,6 +356,7 @@ export class ArriClientContext {
                     baseUrl: this.config.baseUrl,
                     fetch: this.config.fetch,
                     prefix: this.transports.http?.prefix,
+                    idleTimeoutMs: this.config.idleTimeoutMs,
                 });
                 break;
             case 'ws': {
@@ -366,6 +377,7 @@ export class ArriClientContext {
                 dispatcher = new WsDispatcher({
                     url,
                     WebSocket: this.config.WebSocket,
+                    idleTimeoutMs: this.config.idleTimeoutMs,
                 });
                 break;
             }

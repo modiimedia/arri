@@ -25,6 +25,8 @@ import {
 import {
     AsyncQueue,
     HeartbeatWatchdog,
+    idleTimeoutOption,
+    IdleTimer,
     linkSignal,
     MISSED_HEARTBEATS_BEFORE_DEAD,
 } from './utils';
@@ -53,6 +55,11 @@ export interface WsDispatcherOptions {
      * Name of the transport, matching the server's WebSocket adapter. Defaults to `ws`.
      */
     name?: string;
+    /**
+     * How long the socket stays open with no calls in progress. The next call opens a new one.
+     * Defaults to 60 seconds. `null` keeps it open until {@link WsDispatcher.close}.
+     */
+    idleTimeoutMs?: number | null;
 }
 
 interface WsCall {
@@ -82,11 +89,17 @@ class Socket {
         ),
     );
 
+    private readonly idleTimer: IdleTimer;
+
     constructor(
         url: string,
         WebSocketImpl: typeof WebSocket,
+        idleTimeoutMs: number | null,
         private readonly onClosed: (socket: Socket) => void,
     ) {
+        this.idleTimer = new IdleTimer(idleTimeoutMs, (idleForMs) =>
+            this.close(1000, `no calls for ${idleForMs}ms`),
+        );
         this.ws = new WebSocketImpl(url, [WEBSOCKET_SUBPROTOCOL]);
         this.ws.binaryType = 'arraybuffer';
         this.opened = new Promise((resolve, reject) => {
@@ -133,6 +146,12 @@ class Socket {
         return String(this.nextReqId++);
     }
 
+    /** A call has started on this socket */
+    track(reqId: string, call: WsCall) {
+        this.calls.set(reqId, call);
+        this.idleTimer.stop();
+    }
+
     /**
      * Sends once the socket is open. Messages are sent in the order this is called.
      */
@@ -147,11 +166,13 @@ class Socket {
     }
 
     /**
-     * The call is over. Closes the socket if it's draining after a GOAWAY.
+     * The call is over. Closes the socket if it's draining after a GOAWAY, and otherwise starts the
+     * idle timeout once no calls are left.
      */
     release(reqId: string) {
-        this.calls.delete(reqId);
-        if (this.isGoingAway && this.calls.size === 0) this.close();
+        if (!this.calls.delete(reqId) || this.calls.size > 0) return;
+        if (this.isGoingAway) this.close();
+        else this.idleTimer.start();
     }
 
     close(code = 1000, reason = 'client closed the connection') {
@@ -166,6 +187,7 @@ class Socket {
         if (this.isClosed) return;
         this.isClosed = true;
         this.watchdog.stop();
+        this.idleTimer.stop();
         for (const call of this.calls.values()) call.queue.fail(error);
         this.calls.clear();
         this.onClosed(this);
@@ -253,8 +275,8 @@ class Socket {
 
 /**
  * Sends calls over WebSockets as described in the WebSocket binding spec. Every call shares one
- * socket, opened on the first call. After a GOAWAY, new calls open a new socket while calls in
- * progress finish on the old one.
+ * socket, opened on the first call and closed once it has had no calls for `idleTimeoutMs`. After
+ * a GOAWAY, new calls open a new socket while calls in progress finish on the old one.
  *
  * Browsers can't set headers on a WebSocket handshake, so custom headers are sent with each call's
  * INVOCATION instead.
@@ -263,12 +285,14 @@ export class WsDispatcher implements RpcDispatcher {
     readonly transport: string;
     private readonly url: string;
     private readonly WebSocketImpl: typeof WebSocket;
+    private readonly idleTimeoutMs: number | null;
     private current: Socket | undefined;
     private readonly sockets = new Set<Socket>();
 
     constructor(options: WsDispatcherOptions) {
         this.transport = options.name ?? 'ws';
         this.url = options.url;
+        this.idleTimeoutMs = idleTimeoutOption(options.idleTimeoutMs);
         const impl = options.WebSocket ?? globalThis.WebSocket;
         if (!impl) {
             throw new Error(
@@ -285,7 +309,7 @@ export class WsDispatcher implements RpcDispatcher {
         const queue = new AsyncQueue<CallResponse>(() =>
             cancel('stopped reading the response'),
         );
-        socket.calls.set(reqId, { queue, cancel: (reason) => cancel(reason) });
+        socket.track(reqId, { queue, cancel: (reason) => cancel(reason) });
         const contentType = request.contentType ?? DEFAULT_CONTENT_TYPE;
         let isEnded = false;
 
@@ -366,10 +390,15 @@ export class WsDispatcher implements RpcDispatcher {
 
     private socket(): Socket {
         if (this.current?.isUsable) return this.current;
-        const socket = new Socket(this.url, this.WebSocketImpl, (closed) => {
-            this.sockets.delete(closed);
-            if (this.current === closed) this.current = undefined;
-        });
+        const socket = new Socket(
+            this.url,
+            this.WebSocketImpl,
+            this.idleTimeoutMs,
+            (closed) => {
+                this.sockets.delete(closed);
+                if (this.current === closed) this.current = undefined;
+            },
+        );
         this.sockets.add(socket);
         this.current = socket;
         return socket;

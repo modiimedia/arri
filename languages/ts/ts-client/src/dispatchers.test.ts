@@ -22,7 +22,8 @@ import nodeAdapter from 'crossws/adapters/node';
 
 import { ArriClientConfig, ArriClientContext, ProcedureCodec } from './client';
 import { failedCall, RpcDispatcher } from './dispatcher';
-import { WEBSOCKET_SUBPROTOCOL } from './dispatcher_ws';
+import { HttpDispatcher } from './dispatcher_http';
+import { WEBSOCKET_SUBPROTOCOL, WsDispatcher } from './dispatcher_ws';
 import { ArriClientError } from './errors';
 import { textDecoder, textEncoder } from './utils';
 
@@ -1174,6 +1175,169 @@ describe('missed heartbeats', () => {
 
 /** A transport entry for a transport that carries every kind */
 const everyKind = { supportedKinds: [...RPC_KINDS] };
+
+describe('idle connections', () => {
+    /** A WebSocket that counts the sockets opened and closed */
+    function recordingWebSocket() {
+        const counts = { opened: 0, closed: 0 };
+        class RecordingWebSocket extends WebSocket {
+            constructor(url: string | URL, protocols?: string | string[]) {
+                super(url, protocols);
+                counts.opened++;
+                this.addEventListener('close', () => counts.closed++);
+            }
+        }
+        return { counts, WebSocket: RecordingWebSocket };
+    }
+
+    test('[ws] a socket with no calls closes after idleTimeoutMs, and the next call opens one', async () => {
+        const server = await serve();
+        cleanup.push(server.close);
+        const { counts, WebSocket } = recordingWebSocket();
+        const ctx = new ArriClientContext({
+            baseUrl: `http://127.0.0.1:${server.port}`,
+            transport: 'ws',
+            WebSocket,
+            idleTimeoutMs: 50,
+        });
+        cleanup.push(() => ctx.close());
+
+        // a call in progress keeps the socket open past the timeout
+        const call = ctx.inStream(json<Num, Num>('sum'));
+        await call.send({ n: 2 });
+        expect(await ctx.unary(json<Num, Num>('echo'), { n: 1 })).toEqual({
+            n: 1,
+        });
+        await sleep(120);
+        expect(counts).toEqual({ opened: 1, closed: 0 });
+        expect(await call.end()).toEqual({ n: 2 });
+
+        await waitFor(() => counts.closed === 1);
+        expect(await ctx.unary(json<Num, Num>('echo'), { n: 3 })).toEqual({
+            n: 3,
+        });
+        expect(counts).toEqual({ opened: 2, closed: 1 });
+    });
+
+    test('[ws] a call that starts before the timeout keeps the socket', async () => {
+        const server = await serve();
+        cleanup.push(server.close);
+        const { counts, WebSocket } = recordingWebSocket();
+        const ctx = new ArriClientContext({
+            baseUrl: `http://127.0.0.1:${server.port}`,
+            transport: 'ws',
+            WebSocket,
+            idleTimeoutMs: 80,
+        });
+        cleanup.push(() => ctx.close());
+        for (let i = 0; i < 4; i++) {
+            await ctx.unary(json<Num, Num>('echo'), { n: i });
+            await sleep(30);
+        }
+        expect(counts).toEqual({ opened: 1, closed: 0 });
+    });
+
+    test('[ws] with idleTimeoutMs: null the socket stays open', async () => {
+        const server = await serve();
+        cleanup.push(server.close);
+        const { counts, WebSocket } = recordingWebSocket();
+        const ctx = new ArriClientContext({
+            baseUrl: `http://127.0.0.1:${server.port}`,
+            transport: 'ws',
+            WebSocket,
+            idleTimeoutMs: null,
+        });
+        // the default is 60 seconds, so check null wasn't replaced on its way to the dispatcher
+        expect(
+            (ctx.getDispatcher('ws') as unknown as { idleTimeoutMs: unknown })
+                .idleTimeoutMs,
+        ).toBe(null);
+        await ctx.unary(json<Num, Num>('echo'), { n: 1 });
+        await sleep(100);
+        expect(counts).toEqual({ opened: 1, closed: 0 });
+        await ctx.close();
+        await waitFor(() => counts.closed === 1);
+    });
+
+    test('[http] the logical connection is disconnected once split calls are idle', async () => {
+        const server = await serve();
+        cleanup.push(server.close);
+        const paths: string[] = [];
+        const ctx = new ArriClientContext({
+            baseUrl: `http://127.0.0.1:${server.port}`,
+            idleTimeoutMs: 50,
+            fetch: (input, init) => {
+                const path = new URL(String(input)).pathname;
+                if (path.startsWith('/arri/')) paths.push(path);
+                return fetch(input, init);
+            },
+        });
+        cleanup.push(() => ctx.close());
+
+        const sum = async (...items: number[]) => {
+            const call = ctx.inStream(json<Num, Num>('sum'));
+            for (const n of items) await call.send({ n });
+            return call.end();
+        };
+        expect(await sum(1, 2)).toEqual({ n: 3 });
+        expect(await sum(4)).toEqual({ n: 4 });
+        // single calls don't use the logical connection
+        await ctx.unary(json<Num, Num>('echo'), { n: 1 });
+        await waitFor(() => paths.includes('/arri/disconnect'));
+        expect(paths.filter((p) => p !== '/arri/messages')).toEqual([
+            '/arri/connect',
+            '/arri/disconnect',
+        ]);
+
+        expect(await sum(5)).toEqual({ n: 5 });
+        expect(paths.filter((p) => p === '/arri/connect')).toHaveLength(2);
+    });
+
+    test('[http] a failed split call still counts as ended', async () => {
+        const paths: string[] = [];
+        const ctx = new ArriClientContext({
+            baseUrl: 'http://example.test',
+            idleTimeoutMs: 20,
+            fetch: (input) => {
+                paths.push(new URL(String(input)).pathname);
+                if (paths.length === 1) {
+                    return Promise.resolve(
+                        Response.json({ connectionId: 'c1' }),
+                    );
+                }
+                return Promise.reject(new TypeError('fetch failed'));
+            },
+        });
+        await expect(
+            ctx.inStream(json<Num, Num>('sum')).result,
+        ).rejects.toBeInstanceOf(ArriClientError);
+        await waitFor(() => paths.includes('/arri/disconnect'));
+    });
+
+    test('idleTimeoutMs must be zero or more, or null', () => {
+        for (const idleTimeoutMs of [-1, NaN, Infinity]) {
+            expect(
+                () =>
+                    new WsDispatcher({
+                        url: 'ws://example.test/arri/ws',
+                        WebSocket: globalThis.WebSocket,
+                        idleTimeoutMs,
+                    }),
+            ).toThrow(
+                `idleTimeoutMs must be zero or more, or null to keep idle connections open. Got ${idleTimeoutMs}.`,
+            );
+            expect(
+                () =>
+                    new HttpDispatcher({
+                        baseUrl: 'http://example.test',
+                        idleTimeoutMs,
+                    }),
+            ).toThrow(
+                `idleTimeoutMs must be zero or more, or null to keep idle connections open. Got ${idleTimeoutMs}.`,
+            );
+        }
+    });
+});
 
 describe('app definition transports', () => {
     test('a context built from the app definition reaches every endpoint', async () => {

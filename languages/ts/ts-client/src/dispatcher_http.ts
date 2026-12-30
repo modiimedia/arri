@@ -29,6 +29,8 @@ import { readSse } from './sse';
 import {
     AsyncQueue,
     HeartbeatWatchdog,
+    idleTimeoutOption,
+    IdleTimer,
     linkSignal,
     MISSED_HEARTBEATS_BEFORE_DEAD,
     textEncoder,
@@ -86,6 +88,13 @@ export interface HttpDispatcherOptions {
      * Name of the transport, matching the server's HTTP adapter. Defaults to `http`.
      */
     name?: string;
+    /**
+     * How long the logical connection that split calls use stays open with no split calls in
+     * progress. The dispatcher then disconnects, and the next split call opens a new one. Defaults
+     * to 60 seconds. `null` keeps it until {@link HttpDispatcher.close}, or until the server
+     * forgets it.
+     */
+    idleTimeoutMs?: number | null;
 }
 
 /**
@@ -103,7 +112,8 @@ export function defaultRpcPath(rpcName: string): string {
  *
  * - Unary calls and output streams are a single `POST`. Output streams arrive as Server-Sent Events.
  * - Input and bidirectional streams are split calls on a logical connection, which this dispatcher
- *   opens when it first needs one and reopens if it expires.
+ *   opens when it first needs one, closes once it has had no split calls for `idleTimeoutMs`, and
+ *   reopens if it expires.
  */
 export class HttpDispatcher implements RpcDispatcher {
     readonly transport: string;
@@ -120,6 +130,8 @@ export class HttpDispatcher implements RpcDispatcher {
     private logicalConnectionHeaders: [string, string][] = [];
     /** Never reused, as split calls require */
     private nextReqId = 1;
+    private splitCallsInProgress = 0;
+    private readonly idleTimer: IdleTimer;
 
     constructor(options: HttpDispatcherOptions) {
         this.transport = options.name ?? 'http';
@@ -127,6 +139,10 @@ export class HttpDispatcher implements RpcDispatcher {
         this.fetch = options.fetch ?? ((...args) => fetch(...args));
         this.getRpcPath = options.getRpcPath ?? defaultRpcPath;
         this.prefix = (options.prefix ?? '').replace(/\/+$/, '');
+        this.idleTimer = new IdleTimer(
+            idleTimeoutOption(options.idleTimeoutMs),
+            () => void this.disconnect(),
+        );
     }
 
     dispatch(request: CallRequest): DispatchedCall {
@@ -139,6 +155,14 @@ export class HttpDispatcher implements RpcDispatcher {
         for (const call of [...this.activeCalls]) {
             call.cancel('dispatcher closed');
         }
+        this.idleTimer.stop();
+        await this.disconnect();
+    }
+
+    /**
+     * Ends the logical connection, if there is one. The next split call opens a new one.
+     */
+    private async disconnect(): Promise<void> {
         const connection = this.logicalConnection;
         const openedWith = this.logicalConnectionHeaders;
         this.logicalConnection = undefined;
@@ -235,12 +259,21 @@ export class HttpDispatcher implements RpcDispatcher {
             if (response.status !== 204) throw await readError(response);
         };
 
+        let isDone = false;
+        /** The call is over, however it ended */
+        const done = () => {
+            if (isDone) return;
+            isDone = true;
+            this.activeCalls.delete(call);
+            this.splitCallsInProgress--;
+            if (this.splitCallsInProgress === 0) this.idleTimer.start();
+        };
         const call = {
             cancel: (reason?: string) => {
                 if (!queue.isOpen) return;
                 queue.fail(cancelledError(reason));
                 controller.abort();
-                this.activeCalls.delete(call);
+                done();
                 if (connectionId) {
                     void sendMessage({ type: 'CANCEL', reqId, reason }).catch(
                         () => {},
@@ -249,6 +282,8 @@ export class HttpDispatcher implements RpcDispatcher {
             },
         };
         this.activeCalls.add(call);
+        this.splitCallsInProgress++;
+        this.idleTimer.stop();
         linkSignal(controller, request.signal, () =>
             call.cancel('signal aborted'),
         );
@@ -321,10 +356,13 @@ export class HttpDispatcher implements RpcDispatcher {
                     ),
                 )
                 .catch((err) => queue.fail(toClientError(err)))
-                .finally(() => this.activeCalls.delete(call));
+                .finally(done);
         };
         const started = start();
-        started.catch((err) => queue.fail(toClientError(err)));
+        started.catch((err) => {
+            queue.fail(toClientError(err));
+            done();
+        });
 
         // Sequence numbers are assigned in the order send() is called. The requests themselves go out
         // concurrently once the call has started, and the server puts them back in order.

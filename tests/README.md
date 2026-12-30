@@ -345,6 +345,7 @@ Some failures can't come from a well-behaved server. Each client covers these in
 - **Choosing a transport:** calls use the first transport in the definition's order that the client can use and that carries their kind (`supportedKinds`). A transport the caller chose is never swapped for another, and fails with `UNIMPLEMENTED` without a request if the definition says it doesn't carry the call's kind.
 - **Paths:** the HTTP dispatcher uses a procedure's `httpPath` when present, and otherwise derives the path from its name under the prefix. The WebSocket path defaults to `/arri/ws`.
 - **Expired logical connections:** a split call that gets `UNKNOWN_CONNECTION` opens a new logical connection and succeeds without the caller seeing an error.
+- **Idle connections:** a WebSocket, or an HTTP logical connection, with no calls in progress for `idleTimeoutMs` is closed (the HTTP one with a disconnect request), and the next call opens a new one. A call in progress keeps it open however long it runs.
 - **Reconnect rules:** other errors end the stream without reconnecting, `onError` fires only for the final error, `onClose` fires once, and `onOpen` fires on each reconnect.
 
 ## Writing New Scenarios

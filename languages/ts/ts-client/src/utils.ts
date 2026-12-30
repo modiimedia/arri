@@ -1,3 +1,5 @@
+import { nullableOption } from '@arrirpc/core';
+
 export const textEncoder = new TextEncoder();
 export const textDecoder = new TextDecoder('utf8');
 
@@ -153,5 +155,54 @@ export class HeartbeatWatchdog {
     stop(): void {
         clearTimeout(this.timer);
         this.timeoutMs = 0;
+    }
+}
+
+/**
+ * How long a connection with no calls in progress stays open unless told otherwise
+ */
+export const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
+
+/**
+ * Reads an `idleTimeoutMs` option. `null` means connections are never closed for being idle.
+ */
+export function idleTimeoutOption(
+    value: number | null | undefined,
+): number | null {
+    return nullableOption('idleTimeoutMs', value, {
+        default: DEFAULT_IDLE_TIMEOUT_MS,
+        allowed: 'zero_or_more',
+        nullMeans: 'to keep idle connections open',
+    });
+}
+
+/**
+ * Closes a connection once it has had no calls in progress for `timeoutMs`. Start it when the last
+ * call ends, and stop it when a call starts.
+ */
+export class IdleTimer {
+    private timer: ReturnType<typeof setTimeout> | undefined;
+
+    constructor(
+        private readonly timeoutMs: number | null,
+        private readonly onIdle: (idleForMs: number) => void,
+    ) {}
+
+    /** Does nothing if the timeout is `null` */
+    start(): void {
+        this.stop();
+        const timeoutMs = this.timeoutMs;
+        if (timeoutMs === null) return;
+        this.timer = setTimeout(() => {
+            this.timer = undefined;
+            this.onIdle(timeoutMs);
+        }, timeoutMs);
+        // closing an idle connection is no reason to keep a Node process running
+        (this.timer as { unref?: () => void }).unref?.();
+    }
+
+    stop(): void {
+        clearTimeout(this.timer);
+        this.timer = undefined;
     }
 }
