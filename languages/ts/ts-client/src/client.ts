@@ -4,6 +4,7 @@ import {
     CallRequest,
     CallResponse,
     DispatchedCall,
+    failedCall,
     RpcDispatcher,
     RpcKind,
 } from './dispatcher';
@@ -242,7 +243,10 @@ export interface ArriClientContextOptions {
      */
     clientVersion?: string;
     /**
-     * From the app definition. The built-in dispatchers read their entries.
+     * From the app definition. The built-in dispatchers read their entries, and only the
+     * transports listed here are used: a call on a built-in transport the server doesn't list
+     * fails without connecting. Without it (e.g. a hand-written client) any built-in transport is
+     * used. Custom `dispatchers` are always used.
      */
     transports?: TransportDefinitions;
 }
@@ -258,6 +262,8 @@ export class ArriClientContext {
 
     readonly clientVersion: string | undefined;
     readonly transports: TransportDefinitions;
+    /** Whether {@link transports} came from an app definition, and so limits the built-in transports */
+    private readonly hasTransportDefinitions: boolean;
 
     constructor(
         config: ArriClientConfig = {},
@@ -266,6 +272,7 @@ export class ArriClientContext {
         this.config = config;
         this.clientVersion = options.clientVersion;
         this.transports = options.transports ?? {};
+        this.hasTransportDefinitions = options.transports !== undefined;
         this.defaultTransport =
             config.transport ??
             (!config.baseUrl && config.wsUrl ? 'ws' : 'http');
@@ -280,6 +287,20 @@ export class ArriClientContext {
     getDispatcher(transport: string = this.defaultTransport): RpcDispatcher {
         const existing = this.dispatchers.get(transport);
         if (existing) return existing;
+        if (
+            this.hasTransportDefinitions &&
+            (transport === 'http' || transport === 'ws') &&
+            !(transport in this.transports)
+        ) {
+            const offered = Object.keys(this.transports);
+            throw new ArriClientError('UNIMPLEMENTED', {
+                message: `The server doesn't offer the "${transport}" transport. Its app definition lists ${
+                    offered.length
+                        ? offered.map((t) => `"${t}"`).join(', ')
+                        : 'none'
+                }.`,
+            });
+        }
         let dispatcher: RpcDispatcher;
         switch (transport) {
             case 'http':
@@ -462,7 +483,13 @@ export class ArriClientContext {
         options: (CallOptions & { lastMsgId?: string }) | undefined,
         body?: Uint8Array,
     ): DispatchedCall | Promise<DispatchedCall> {
-        const dispatcher = this.getDispatcher(options?.transport);
+        let dispatcher: RpcDispatcher;
+        try {
+            dispatcher = this.getDispatcher(options?.transport);
+        } catch (err) {
+            // fails like any other call, whichever kind it is
+            return failedCall(toClientError(err));
+        }
         const start = (headers: ArriHeaders): DispatchedCall => {
             if (options?.headers) mergeHeaders(headers, options.headers);
             const request: CallRequest = {

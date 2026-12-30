@@ -1220,6 +1220,113 @@ describe('app definition transports', () => {
     });
 });
 
+describe('transports the app definition lists', () => {
+    const unimplemented = {
+        code: 'UNIMPLEMENTED',
+        message:
+            'The server doesn\'t offer the "ws" transport. Its app definition lists "http".',
+    };
+
+    test("built-in transports the server doesn't list fail without connecting", async () => {
+        let sockets = 0;
+        const ctx = new ArriClientContext(
+            {
+                baseUrl: 'http://example.test',
+                WebSocket: class {
+                    constructor() {
+                        sockets++;
+                    }
+                } as unknown as typeof WebSocket,
+            },
+            { transports: { http: {} } },
+        );
+        const options = { transport: 'ws' };
+        await expectError(
+            ctx.unary(json<Num, Num>('echo'), { n: 1 }, options),
+            unimplemented,
+        );
+        await expectError(
+            ctx.inStream(json<Num, Num>('sum'), options).result,
+            unimplemented,
+        );
+        await expectError(
+            (async () => {
+                for await (const _ of ctx.outStream(
+                    json<Num, Num>('countTo'),
+                    { n: 1 },
+                    options,
+                )) {
+                    // nothing
+                }
+            })(),
+            unimplemented,
+        );
+        await expectError(
+            (async () => {
+                for await (const _ of ctx.duplexStream(
+                    json<Num, Num>('times10'),
+                    options,
+                )) {
+                    // nothing
+                }
+            })(),
+            unimplemented,
+        );
+        expect(sockets).toBe(0);
+    });
+
+    test('an empty definition lists none', async () => {
+        const ctx = new ArriClientContext(
+            { baseUrl: 'http://example.test' },
+            { transports: {} },
+        );
+        await expectError(ctx.unary(json<Num, Num>('echo'), { n: 1 }), {
+            code: 'UNIMPLEMENTED',
+            message:
+                'The server doesn\'t offer the "http" transport. Its app definition lists none.',
+        });
+    });
+
+    test('custom dispatchers are used whatever the definition lists', async () => {
+        const server = await serve();
+        cleanup.push(server.close);
+        const ws = new ArriClientContext({
+            wsUrl: `ws://127.0.0.1:${server.port}/arri/ws`,
+            transport: 'ws',
+        }).getDispatcher();
+        const ctx = new ArriClientContext(
+            { baseUrl: 'http://example.test', dispatchers: [ws] },
+            { transports: { http: {} } },
+        );
+        cleanup.push(() => ctx.close());
+        expect(
+            await ctx.unary(
+                json<Num, Num>('echo'),
+                { n: 2 },
+                { transport: 'ws' },
+            ),
+        ).toEqual({ n: 2 });
+    });
+
+    test('without a definition every built-in transport is used', async () => {
+        const server = await serve();
+        cleanup.push(server.close);
+        const ctx = new ArriClientContext({
+            baseUrl: `http://127.0.0.1:${server.port}`,
+        });
+        cleanup.push(() => ctx.close());
+        for (const transport of ['http', 'ws']) {
+            expect(
+                await ctx.unary(
+                    json<Num, Num>('echo'),
+                    { n: 3 },
+                    { transport },
+                ),
+            ).toEqual({ n: 3 });
+        }
+    });
+});
+
 describe('http dispatcher', () => {
     test("uses the definition's httpPath when given", async () => {
         const { ctx } = await setup('http', {
