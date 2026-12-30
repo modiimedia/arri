@@ -82,6 +82,12 @@ export type ArriHeadersInit =
     | Iterable<readonly [string, string]>;
 
 /**
+ * Marks every ArriHeaders, from any copy of `@arrirpc/core` (e.g. when two versions are installed),
+ * so `instanceof ArriHeaders` holds across copies where a prototype check alone wouldn't.
+ */
+const ARRI_HEADERS_BRAND = Symbol.for('@arrirpc/core.ArriHeaders');
+
+/**
  * Custom headers attached to a message.
  *
  * Mirrors the API of the standard `Headers` class but enforces Arri's header rules:
@@ -96,6 +102,21 @@ export type ArriHeadersInit =
  * Invalid input throws a `TypeError` (the same as the standard `Headers` class).
  */
 export class ArriHeaders implements Iterable<[string, string]> {
+    /**
+     * True for an ArriHeaders from any copy of `@arrirpc/core`. Subclasses check their own
+     * prototype as usual.
+     */
+    static [Symbol.hasInstance](value: unknown): boolean {
+        if (this !== ArriHeaders) {
+            return Function.prototype[Symbol.hasInstance].call(this, value);
+        }
+        return (
+            typeof value === 'object' &&
+            value !== null &&
+            (value as Record<symbol, unknown>)[ARRI_HEADERS_BRAND] === true
+        );
+    }
+
     private readonly _map = new Map<string, string>();
 
     constructor(init?: ArriHeadersInit) {
@@ -176,6 +197,10 @@ export class ArriHeaders implements Iterable<[string, string]> {
         return Object.fromEntries(this._map);
     }
 }
+
+Object.defineProperty(ArriHeaders.prototype, ARRI_HEADERS_BRAND, {
+    value: true,
+});
 
 function validate(key: string, value: string): [string, string] {
     if (!isValidHeaderKey(key)) {

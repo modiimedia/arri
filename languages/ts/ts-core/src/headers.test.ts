@@ -141,3 +141,29 @@ describe('trimHeaderValue()', () => {
         expect(trimHeaderValue(' \t ')).toBe('');
     });
 });
+
+describe('ArriHeaders from another copy of the package', () => {
+    test('is still an ArriHeaders', async () => {
+        // the same module loaded again, as when two copies of @arrirpc/core are installed
+        // (a variable, so TypeScript doesn't try to resolve the query string)
+        const copyPath = './headers?copy';
+        const copy = (await import(
+            /* @vite-ignore */ copyPath
+        )) as typeof import('./headers');
+        expect(copy.ArriHeaders).not.toBe(ArriHeaders);
+        expect(new copy.ArriHeaders() instanceof ArriHeaders).toBe(true);
+    });
+
+    test('subclasses check their own prototype', () => {
+        class CustomHeaders extends ArriHeaders {}
+        expect(new CustomHeaders() instanceof ArriHeaders).toBe(true);
+        expect(new CustomHeaders() instanceof CustomHeaders).toBe(true);
+        expect(new ArriHeaders() instanceof CustomHeaders).toBe(false);
+    });
+
+    test('other values are not', () => {
+        for (const value of [new Map(), { authorization: 'x' }, null]) {
+            expect(value instanceof ArriHeaders).toBe(false);
+        }
+    });
+});

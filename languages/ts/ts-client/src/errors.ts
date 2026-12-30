@@ -14,10 +14,32 @@ export interface ArriClientErrorOptions {
 }
 
 /**
+ * Marks every ArriClientError, from any copy of `@arrirpc/client` (e.g. when two versions are
+ * installed), so `instanceof ArriClientError` holds across copies where a prototype check alone
+ * wouldn't.
+ */
+const ARRI_CLIENT_ERROR_BRAND = Symbol.for('@arrirpc/client.ArriClientError');
+
+/**
  * Any error a call can fail with: one the server sent, or one of the client error codes
  * (`CANCELLED`, `CONNECTION_ERROR`, `INVALID_RESPONSE`, `STREAM_CLOSED`).
  */
 export class ArriClientError extends Error {
+    /**
+     * True for an ArriClientError from any copy of `@arrirpc/client`. Subclasses check their own
+     * prototype as usual.
+     */
+    static override [Symbol.hasInstance](value: unknown): boolean {
+        if (this !== ArriClientError) {
+            return Function.prototype[Symbol.hasInstance].call(this, value);
+        }
+        return (
+            typeof value === 'object' &&
+            value !== null &&
+            (value as Record<symbol, unknown>)[ARRI_CLIENT_ERROR_BRAND] === true
+        );
+    }
+
     /** Usually an {@link ErrorCode}. Servers may send codes this client doesn't know. */
     readonly code: ErrorCode | (string & {});
     readonly type: string | undefined;
@@ -41,6 +63,10 @@ export class ArriClientError extends Error {
         this.responseBody = options.responseBody;
     }
 }
+
+Object.defineProperty(ArriClientError.prototype, ARRI_CLIENT_ERROR_BRAND, {
+    value: true,
+});
 
 /**
  * Reads an Arri error body. Returns `undefined` if `body` isn't one.

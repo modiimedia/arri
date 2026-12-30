@@ -17,7 +17,28 @@ interface ArriErrorOptions {
     cause?: unknown;
 }
 
+/**
+ * Marks every ArriError, from any copy of `@arrirpc/server` (e.g. when two versions are installed),
+ * so `instanceof ArriError` holds across copies where a prototype check alone wouldn't.
+ */
+const ARRI_ERROR_BRAND = Symbol.for('@arrirpc/server.ArriError');
+
 export class ArriError extends Error {
+    /**
+     * True for an ArriError from any copy of `@arrirpc/server`. Subclasses check their own
+     * prototype as usual.
+     */
+    static override [Symbol.hasInstance](value: unknown): boolean {
+        if (this !== ArriError) {
+            return Function.prototype[Symbol.hasInstance].call(this, value);
+        }
+        return (
+            typeof value === 'object' &&
+            value !== null &&
+            (value as Record<symbol, unknown>)[ARRI_ERROR_BRAND] === true
+        );
+    }
+
     code: ErrorCode;
     type?: string;
     data?: any;
@@ -68,6 +89,8 @@ export class ArriError extends Error {
         });
     }
 }
+
+Object.defineProperty(ArriError.prototype, ARRI_ERROR_BRAND, { value: true });
 
 /**
  * For `exposeUnexpectedErrors`: if `err` has a cause, a copy that sends the cause's message and
