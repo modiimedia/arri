@@ -137,6 +137,10 @@ export interface Connection {
     /**
      * Hand a message from the client to core. Resolves once the message has been dispatched, not
      * when the call it belongs to finishes. Never rejects.
+     *
+     * Messages are handled in the order `receive` is called, so there's no need to await one before
+     * passing the next: call it for each message as it arrives (e.g. a STREAM_DATA right behind its
+     * INVOCATION finds the call already started).
      */
     receive(msg: ClientMessage): Promise<void>;
 
