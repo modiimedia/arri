@@ -174,9 +174,9 @@ Names that start with `arri.`, compared case-insensitively, are reserved for bui
 - Built-in procedures behave like any other procedure and are available on every binding. They are not listed in the app definition.
 - Bindings that derive routes from names may place their own endpoints in the routes reserved names map to (e.g. HTTP's `/arri/connect`). Those endpoints are part of the binding, not procedures, and are only described in that binding's spec.
 
-| Name            | Description                                                                                                                              |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `arri.describe` | Will return the app definition, once a transport-agnostic definition format is defined. Until then servers respond with `UNIMPLEMENTED`. |
+| Name            | Description                                                                                                     |
+| --------------- | --------------------------------------------------------------------------------------------------------------- |
+| `arri.describe` | A unary procedure that takes no input and returns the [app definition](/specifications/arri_app_definition.md). |
 
 ## Message Types
 
