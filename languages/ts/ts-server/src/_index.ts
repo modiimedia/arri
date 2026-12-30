@@ -66,6 +66,7 @@ export {
     type StreamItemOptions,
     type StreamOutput,
 } from './stream_item';
+export { TestAdapter, TestClient } from './test_adapter';
 export type {
     Connection,
     ConnectionSink,

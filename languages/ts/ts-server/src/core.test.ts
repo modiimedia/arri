@@ -1410,6 +1410,25 @@ describe('rpc registration', () => {
         expect(Object.keys(def.procedures)).toEqual(['ping']);
     });
 
+    test('with discovery off, arri.describe is UNIMPLEMENTED but getAppDefinition still works', async () => {
+        const app = new ArriApp({ discovery: false });
+        const adapter = new TestAdapter();
+        app.transport(adapter);
+        app.rpc('ping', noop);
+        const client = adapter.connect();
+        await client.invoke('1', 'arri.describe');
+        const msg = await client.waitForEnd('1');
+        expect(msg.type).toBe('ERROR');
+        expect(decode(msg)).toMatchObject({
+            code: 'UNIMPLEMENTED',
+            message:
+                'discovery is turned off on this server, so it does not serve its app definition',
+        });
+        expect(Object.keys(app.getAppDefinition().procedures)).toEqual([
+            'ping',
+        ]);
+    });
+
     test('getAppDefinition describes every procedure and the types they use', () => {
         const User = a.object('User', { id: a.string() });
         const app = new ArriApp({ info: { version: '3' } });

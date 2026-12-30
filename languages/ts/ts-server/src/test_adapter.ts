@@ -9,7 +9,21 @@ import { Connection, TransportAdapter, TransportHost } from './transport';
 import { textEncoder } from './utils';
 
 /**
- * An in-memory transport for tests. Each {@link TestClient} is one connection.
+ * An in-memory transport for testing an app without a network. Each {@link TestClient} is one
+ * connection, which sends Arri messages straight to the app and records the ones it sends back.
+ *
+ * ```ts
+ * const transport = new TestAdapter();
+ * app.transport(transport);
+ * const client = transport.connect();
+ * await client.invoke('1', 'users.getUser', { id: '1' });
+ * const result = await client.waitForEnd('1'); // OK, ERROR or STREAM_END
+ * expect(result.type).toBe('OK');
+ * ```
+ *
+ * Calls run through the app's middleware, validation and error handling like any other. There's no
+ * request for anything to read auth from, so set what a real transport would on
+ * `client.connection.data` before calling.
  */
 export class TestAdapter implements TransportAdapter {
     private host: TransportHost | undefined;
@@ -189,6 +203,9 @@ export class TestClient {
     }
 }
 
+/**
+ * Encodes a value as a JSON message body
+ */
 export function json(input: unknown): Uint8Array {
     return textEncoder.encode(JSON.stringify(input));
 }

@@ -92,6 +92,16 @@ export interface ArriAppOptions {
      * decide what clients see case by case, replace the error in a middleware.
      */
     exposeUnexpectedErrors?: boolean;
+    /**
+     * Whether the built-in `arri.describe` procedure serves the app definition. Defaults to true.
+     * When false it fails with `UNIMPLEMENTED`, and anything that discovers the API from the
+     * server stops working, e.g. `arri codegen` and the Arri CLI's generic client pointed at its
+     * URL. They need the definition as a file instead.
+     *
+     * To keep the definition from the public but not from your own tools, restrict
+     * `arri.describe` with middleware (e.g. require auth) instead.
+     */
+    discovery?: boolean;
     /** Same as calling {@link ArriApp.onStart} */
     onStart?: LifecycleHook;
     /** Same as calling {@link ArriApp.onStop} */
@@ -151,6 +161,7 @@ export class ArriApp {
         this.info = options.info;
         for (const [name, rpc] of createBuiltInRpcs({
             getAppDefinition: () => this.getAppDefinition(),
+            discovery: options.discovery ?? true,
         })) {
             // app middleware applies to built-ins too, so e.g. auth can restrict arri.describe
             this.builtInProcedures.set(

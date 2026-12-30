@@ -1,10 +1,13 @@
 import { a } from '@arrirpc/schema';
 import type { AppDefinition } from '@arrirpc/type-defs';
 
+import { ArriError } from './errors';
 import { defineRpc, Rpc } from './rpc';
 
 export interface BuiltInContext {
     getAppDefinition(): AppDefinition;
+    /** See `ArriAppOptions.discovery` */
+    discovery: boolean;
 }
 
 /**
@@ -22,7 +25,15 @@ export function createBuiltInRpcs(
                 description: 'Returns the app definition',
                 input: undefined,
                 output: a.any(),
-                handler: () => context.getAppDefinition(),
+                handler: () => {
+                    if (!context.discovery) {
+                        throw new ArriError('UNIMPLEMENTED', {
+                            message:
+                                'discovery is turned off on this server, so it does not serve its app definition',
+                        });
+                    }
+                    return context.getAppDefinition();
+                },
             }),
         ],
     ]);
