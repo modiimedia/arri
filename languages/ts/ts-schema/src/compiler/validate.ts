@@ -180,7 +180,7 @@ function bigIntTemplate(
 ) {
     const min = isUnsigned ? uint64Min : int64Min;
     const max = isUnsigned ? uint64Max : int64Max;
-    const mainTemplate = `typeof ${input.val} === 'bigint' && ${input.val} >= BigInt("${min}") && ${input.val} <= BigInt("${max}")`;
+    const mainTemplate = `typeof ${input.val} === 'bigint' && ${input.val} >= ${min}n && ${input.val} <= ${max}n`;
     if (input.schema.isNullable) {
         return `((${mainTemplate}) || ${input.val} === null)`;
     }

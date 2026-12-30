@@ -552,8 +552,8 @@ export function ObjectWithEveryTypeValidate(
         typeof input.boolean === 'boolean' &&
         input.timestamp instanceof Date &&
         !Number.isNaN(input.timestamp.getTime()) &&
-        typeof input.float32 === 'number' &&
-        typeof input.float64 === 'number' &&
+        Number.isFinite(input.float32) &&
+        Number.isFinite(input.float64) &&
         typeof input.int8 === 'number' &&
         Number.isInteger(input.int8) &&
         input.int8 >= INT8_MIN &&
@@ -1281,8 +1281,8 @@ export function UnionInternalRectangleValidate(
     return (
         isObject(input) &&
         input.shape === `rectangle` &&
-        typeof input.width === 'number' &&
-        typeof input.height === 'number'
+        Number.isFinite(input.width) &&
+        Number.isFinite(input.height)
     );
 }
 export function UnionInternalRectangleClone(
@@ -1361,7 +1361,7 @@ export function UnionInternalCircleValidate(
     return (
         isObject(input) &&
         input.shape === `circle` &&
-        typeof input.radius === 'number'
+        Number.isFinite(input.radius)
     );
 }
 export function UnionInternalCircleClone(
@@ -1684,9 +1684,9 @@ export function ObjectWithOptionalFieldsValidate(
         ((input.timestamp instanceof Date &&
             !Number.isNaN(input.timestamp.getTime())) ||
             typeof input.timestamp === 'undefined') &&
-        (typeof input.float32 === 'number' ||
+        (Number.isFinite(input.float32) ||
             typeof input.float32 === 'undefined') &&
-        (typeof input.float64 === 'number' ||
+        (Number.isFinite(input.float64) ||
             typeof input.float64 === 'undefined') &&
         ((typeof input.int8 === 'number' &&
             Number.isInteger(input.int8) &&
@@ -2331,8 +2331,8 @@ export function ObjectWithNullableFieldsValidate(
         ((input.timestamp instanceof Date &&
             !Number.isNaN(input.timestamp.getTime())) ||
             input.timestamp === null) &&
-        (typeof input.float32 === 'number' || input.float32 === null) &&
-        (typeof input.float64 === 'number' || input.float64 === null) &&
+        (Number.isFinite(input.float32) || input.float32 === null) &&
+        (Number.isFinite(input.float64) || input.float64 === null) &&
         ((typeof input.int8 === 'number' &&
             Number.isInteger(input.int8) &&
             input.int8 >= INT8_MIN &&
