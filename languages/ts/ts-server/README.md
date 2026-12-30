@@ -447,6 +447,8 @@ app.transport(new WebSocketAdapter({ path: '/rpcs/arri/ws' }));
 
 Both are described in the app definition, so generated clients find them without any configuration besides the server's URL. See the [HTTP](/specifications/arri_rpc_http.md) and [WebSocket](/specifications/arri_rpc_ws.md) binding specs for how calls are carried over each.
 
+The order you add transports in is your order of preference. Clients use the first one they can that carries a call's kind, unless they're told to use a specific one. Above, calls go over HTTP. With `splitCalls: false` on the `HttpAdapter`, input and bidirectional streams would go over WebSockets instead. See [Choosing a Transport](/specifications/arri_rpc.md#choosing-a-transport).
+
 ### HTTP
 
 Every call is a `POST` to the procedure's path: `users.getUser` is `/users/get-user`, after the prefix. Output streams are sent as Server-Sent Events. Input and bidirectional streams are [split calls](#split-calls-and-connection-identity), spread over several requests.
@@ -540,7 +542,7 @@ app.use(async (call, next) => {
 
 Browsers can't send a request body while they receive the response, so over HTTP, input and bidirectional streams are split calls: one request starts the call and receives its output, and separate requests carry its input. Their requests share a connection id.
 
-Every request of a split call must reach the same server instance. Behind a load balancer without sticky sessions, set `splitCalls: false`: clients are told to use another transport for those procedures.
+Every request of a split call must reach the same server instance. Behind a load balancer without sticky sessions, set `splitCalls: false`. The app definition then says HTTP only carries unary calls and output streams (`supportedKinds`), so clients use another transport, such as WebSockets, for input and bidirectional streams. Calls of those kinds over HTTP fail with `UNIMPLEMENTED`.
 
 Anyone who learns a connection id could use it, so bind split calls to whoever started them with `getConnectionIdentity`. Return what identifies the requester, such as their user or session id, or `undefined` for anonymous requests:
 

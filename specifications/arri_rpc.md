@@ -32,6 +32,7 @@ How these messages are carried over a specific transport is defined separately b
     - [Connection-Level Errors](#connection-level-errors)
 - [Versioning](#versioning)
 - [Transport Bindings](#transport-bindings)
+    - [Choosing a Transport](#choosing-a-transport)
 - [Open Questions](#open-questions)
 
 ## Overview
@@ -367,20 +368,20 @@ Raised by Arri itself when a message or call cannot be processed.
 
 Intended for use by applications. Arri may also raise them.
 
-| Code                  | Description                                                                        |
-| --------------------- | ---------------------------------------------------------------------------------- |
-| `BAD_REQUEST`         | The request is invalid for a reason other than failing input validation.           |
-| `UNAUTHENTICATED`     | The caller is not authenticated.                                                   |
-| `PERMISSION_DENIED`   | The caller is authenticated but not allowed to perform the operation.              |
-| `NOT_FOUND`           | A requested resource does not exist.                                               |
-| `CONFLICT`            | The operation conflicts with the current state (e.g. the resource already exists). |
-| `FAILED_PRECONDITION` | The system is not in a state required for the operation.                           |
-| `RATE_LIMITED`        | The caller has sent too many requests.                                             |
-| `INTERNAL`            | An unexpected error occurred on the server.                                        |
-| `UNIMPLEMENTED`       | The operation is not implemented.                                                  |
-| `UNAVAILABLE`         | The server is temporarily unable to handle the call.                               |
-| `TIMEOUT`             | The call did not complete in time.                                                 |
-| `UNKNOWN`             | The cause of the error is unknown.                                                 |
+| Code                  | Description                                                                                                                              |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `BAD_REQUEST`         | The request is invalid for a reason other than failing input validation.                                                                 |
+| `UNAUTHENTICATED`     | The caller is not authenticated.                                                                                                         |
+| `PERMISSION_DENIED`   | The caller is authenticated but not allowed to perform the operation.                                                                    |
+| `NOT_FOUND`           | A requested resource does not exist.                                                                                                     |
+| `CONFLICT`            | The operation conflicts with the current state (e.g. the resource already exists).                                                       |
+| `FAILED_PRECONDITION` | The system is not in a state required for the operation.                                                                                 |
+| `RATE_LIMITED`        | The caller has sent too many requests.                                                                                                   |
+| `INTERNAL`            | An unexpected error occurred on the server.                                                                                              |
+| `UNIMPLEMENTED`       | The operation is not implemented, e.g. a procedure kind the transport doesn't carry (see [Choosing a Transport](#choosing-a-transport)). |
+| `UNAVAILABLE`         | The server is temporarily unable to handle the call.                                                                                     |
+| `TIMEOUT`             | The call did not complete in time.                                                                                                       |
+| `UNKNOWN`             | The cause of the error is unknown.                                                                                                       |
 
 #### Client Errors
 
@@ -438,6 +439,28 @@ Every binding must define:
 - any [binding headers](#binding-headers) it uses
 
 A binding whose connections are assembled from separate requests or datagrams (like the HTTP binding's logical connections), rather than carried by a single underlying connection, must say how a server makes sure they all come from the same requester. Otherwise anyone who learns a connection's identifier can act on it. Bindings over a single connection (WebSocket, TCP, QUIC) get this from the underlying connection.
+
+### Choosing a Transport
+
+A server may offer several transports. The [app definition](/specifications/arri_app_definition.md#transports-object)'s `transports` lists them in the server's order of preference, and each entry's required `supportedKinds` says which kinds of procedure the server serves over it.
+
+**Servers** reject a call whose kind its transport doesn't carry with `UNIMPLEMENTED`, before any middleware or the procedure runs. The error's `data` is:
+
+| Field                 | Type     | Description                                                                 |
+| --------------------- | -------- | --------------------------------------------------------------------------- |
+| `transport`           | string   | The transport the call was made on                                          |
+| `kind`                | string   | The procedure's kind                                                        |
+| `availableTransports` | string[] | The server's transports that do carry this kind, in its order of preference |
+
+Its message should say the same in words, e.g. `"chat.send" is an input stream, which the server doesn't serve over "http". It's available over "ws".`
+
+**Clients** choose a transport for each call:
+
+1. If the caller chose one, for the whole client or for this call, the call uses it. If the app definition says that transport doesn't carry the call's kind, the call fails with the `UNIMPLEMENTED` error above, without sending anything. Clients never switch a call to a transport other than the one the caller chose.
+2. Otherwise the call uses the first transport in the app definition's order that the client can use (it implements the transport and has what it needs to connect, e.g. a URL) and that carries the call's kind.
+3. If the client can use some of the transports but none of them carry the call's kind, the call fails with the `UNIMPLEMENTED` error for the first one it can use, without sending anything.
+
+Clients skip transports they don't implement, so a definition can list custom transports without breaking clients that only know the standard ones.
 
 ## Open Questions
 

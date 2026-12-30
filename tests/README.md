@@ -342,7 +342,7 @@ Some failures can't come from a well-behaved server. Each client covers these in
 - **Unreachable server:** calls fail with `CONNECTION_ERROR`.
 - **Non-Arri error responses:** an HTTP error response without an Arri error body gets its code from the status (see the HTTP binding's status mapping).
 - **Unknown error codes:** an error code the client doesn't know is kept as is, not replaced.
-- **Unsupported kinds:** when the definition lists a kind in `transports.http.unsupportedKinds`, calls of that kind over HTTP fail with `UNIMPLEMENTED` without sending a request.
+- **Choosing a transport:** calls use the first transport in the definition's order that the client can use and that carries their kind (`supportedKinds`). A transport the caller chose is never swapped for another, and fails with `UNIMPLEMENTED` without a request if the definition says it doesn't carry the call's kind.
 - **Paths:** the HTTP dispatcher uses a procedure's `httpPath` when present, and otherwise derives the path from its name under the prefix. The WebSocket path defaults to `/arri/ws`.
 - **Expired logical connections:** a split call that gets `UNKNOWN_CONNECTION` opens a new logical connection and succeeds without the caller seeing an error.
 - **Reconnect rules:** other errors end the stream without reconnecting, `onError` fires only for the final error, `onClose` fires once, and `onOpen` fires on each reconnect.

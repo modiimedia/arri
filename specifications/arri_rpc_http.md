@@ -42,7 +42,7 @@ Every call is a `POST` to the procedure's `httpPath` from the [app definition](/
 
 - `httpPath` includes the server's prefix, if it has one. By default a procedure's path is derived from its name: each dot separated part is kebab-cased and characters outside `[A-Za-z0-9-_~]` are removed (`users.getUser` → `/users/get-user`).
 - The binding's own endpoints (`/arri/connect`, `/arri/messages`, `/arri/disconnect`) and reserved procedures such as `arri.describe` are under the prefix. The app definition carries it as `transports.http.prefix`.
-- A server may not support split calls (e.g. behind a load balancer without sticky sessions). It then lists `in_stream` and `duplex_stream` in `transports.http.unsupportedKinds`, and calls of those kinds fail with `UNIMPLEMENTED`.
+- A server may not support split calls (e.g. behind a load balancer without sticky sessions). Its `transports.http.supportedKinds` then lists only `unary` and `out_stream`, so clients use another transport for input and bidirectional streams, and calls of those kinds over HTTP fail with `UNIMPLEMENTED` (see [Choosing a Transport](/specifications/arri_rpc.md#choosing-a-transport)).
 
 ## Header Mapping
 
