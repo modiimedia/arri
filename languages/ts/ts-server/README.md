@@ -453,21 +453,21 @@ The order you add transports in is your order of preference. Clients use the fir
 
 Every call is a `POST` to the procedure's path: `users.getUser` is `/users/get-user`, after the prefix. Output streams are sent as Server-Sent Events. Input and bidirectional streams are [split calls](#split-calls-and-connection-identity), spread over several requests.
 
-| Option                     | Description                                                                                                                                                                  |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `prefix`                   | Prepended to every path the adapter serves, e.g. `/rpcs`. Defaults to none.                                                                                                  |
-| `getRpcPath`               | Maps a procedure name to its path. Defaults to kebab-casing each part (`users.getUser` → `/users/get-user`).                                                                 |
-| `allowedOrigins`           | Browser origins that may call the server, besides its own. See [Browser Origins](#browser-origins).                                                                          |
-| `cors`                     | The CORS headers sent to allowed origins: `allowCredentials`, `allowedHeaders`, `exposedHeaders`, `maxAgeSeconds`.                                                           |
-| `onConnectionOpen`         | Runs with the request that opens each connection. See [Authentication](#authentication).                                                                                     |
-| `getConnectionIdentity`    | Binds split calls to whoever started them. See [Split Calls](#split-calls-and-connection-identity).                                                                          |
-| `splitCalls`               | Serve input and bidirectional streams. Defaults to true. See [Split Calls](#split-calls-and-connection-identity).                                                            |
-| `heartbeatIntervalMs`      | How often open output streams get a heartbeat, so proxies don't close them and clients notice dead ones. Defaults to 20 seconds. `0` turns heartbeats off.                   |
-| `maxBodyBytes`             | Larger request bodies are rejected with `MESSAGE_TOO_LARGE`. Defaults to 16 MiB.                                                                                             |
-| `maxBufferedOutputBytes`   | How much of an output stream may wait for the client to read it before the call stops getting the handler's next item. Defaults to 1 MiB. See [Slow Clients](#slow-clients). |
-| `connectionIdleTimeoutMs`  | How long an idle split call connection is kept. Defaults to 60 seconds.                                                                                                      |
-| `pendingInputTimeoutMs`    | How long input that arrives before its split call starts is held. Defaults to 10 seconds.                                                                                    |
-| `maxBufferedInputMessages` | The most out-of-order input messages a split call connection holds. Defaults to 128.                                                                                         |
+| Option                     | Description                                                                                                                                                                                              |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prefix`                   | Prepended to every path the adapter serves, e.g. `/rpcs`. Defaults to none.                                                                                                                              |
+| `getRpcPath`               | Maps a procedure name to its path. Defaults to kebab-casing each part (`users.getUser` → `/users/get-user`).                                                                                             |
+| `allowedOrigins`           | Browser origins that may call the server, besides its own. See [Browser Origins](#browser-origins).                                                                                                      |
+| `cors`                     | The CORS headers sent to allowed origins: `allowCredentials`, `allowedHeaders`, `exposedHeaders`, `maxAgeSeconds`.                                                                                       |
+| `onConnectionOpen`         | Runs with the request that opens each connection. See [Authentication](#authentication).                                                                                                                 |
+| `getConnectionIdentity`    | Binds split calls to whoever started them. See [Split Calls](#split-calls-and-connection-identity).                                                                                                      |
+| `splitCalls`               | Serve input and bidirectional streams. Defaults to true. See [Split Calls](#split-calls-and-connection-identity).                                                                                        |
+| `heartbeatIntervalMs`      | How often open output streams get a heartbeat, so proxies don't close them and clients notice dead ones. Defaults to 20 seconds. `null` turns heartbeats off.                                            |
+| `maxBodyBytes`             | Larger request bodies are rejected with `MESSAGE_TOO_LARGE`. Defaults to 16 MiB.                                                                                                                         |
+| `maxBufferedOutputBytes`   | How much of an output stream may wait for the client to read it before the call stops getting the handler's next item. Defaults to 1 MiB. `null` turns the limit off. See [Slow Clients](#slow-clients). |
+| `connectionIdleTimeoutMs`  | How long an idle split call connection is kept. Defaults to 60 seconds.                                                                                                                                  |
+| `pendingInputTimeoutMs`    | How long input that arrives before its split call starts is held. Defaults to 10 seconds.                                                                                                                |
+| `maxBufferedInputMessages` | The most out-of-order input messages a split call connection holds. Defaults to 128.                                                                                                                     |
 
 Request bodies are read as JSON when their content type is `application/json`, `text/plain`, or missing. `curl -d` sends `application/x-www-form-urlencoded`, which is rejected, so use `--json` instead:
 
@@ -479,15 +479,15 @@ curl http://localhost:3000/say-hello --json '{"name":"world"}'
 
 The WebSocket transport carries every call on a client's single socket.
 
-| Option                   | Description                                                                                                                                                          |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `path`                   | The path that accepts upgrades. Defaults to `/arri/ws`.                                                                                                              |
-| `allowedOrigins`         | Browser origins that may open a socket, besides the server's own. See [Browser Origins](#browser-origins).                                                           |
-| `onConnectionOpen`       | Runs with the upgrade request when a socket opens. See [Authentication](#authentication).                                                                            |
-| `onUpgradeRequest`       | Runs before the socket opens. Return a `Response` to reject the upgrade. Browsers can't see why an upgrade was rejected, so prefer throwing from `onConnectionOpen`. |
-| `heartbeatIntervalMs`    | How often each socket gets a heartbeat, so clients notice dead ones. Defaults to 20 seconds. `0` turns heartbeats off.                                               |
-| `maxMessageBytes`        | Larger messages are rejected with `MESSAGE_TOO_LARGE`. Defaults to 16 MiB.                                                                                           |
-| `maxBufferedOutputBytes` | How much may wait to be sent on a socket before its calls stop getting their handlers' next items. Defaults to 1 MiB. See [Slow Clients](#slow-clients).             |
+| Option                   | Description                                                                                                                                                                          |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `path`                   | The path that accepts upgrades. Defaults to `/arri/ws`.                                                                                                                              |
+| `allowedOrigins`         | Browser origins that may open a socket, besides the server's own. See [Browser Origins](#browser-origins).                                                                           |
+| `onConnectionOpen`       | Runs with the upgrade request when a socket opens. See [Authentication](#authentication).                                                                                            |
+| `onUpgradeRequest`       | Runs before the socket opens. Return a `Response` to reject the upgrade. Browsers can't see why an upgrade was rejected, so prefer throwing from `onConnectionOpen`.                 |
+| `heartbeatIntervalMs`    | How often each socket gets a heartbeat, so clients notice dead ones. Defaults to 20 seconds. `null` turns heartbeats off.                                                            |
+| `maxMessageBytes`        | Larger messages are rejected with `MESSAGE_TOO_LARGE`. Defaults to 16 MiB.                                                                                                           |
+| `maxBufferedOutputBytes` | How much may wait to be sent on a socket before its calls stop getting their handlers' next items. Defaults to 1 MiB. `null` turns the limit off. See [Slow Clients](#slow-clients). |
 
 ### Slow Clients
 
@@ -496,7 +496,7 @@ A client that reads more slowly than a handler yields would otherwise make the s
 - **HTTP:** each output stream has its own limit, so a slow stream only slows itself.
 - **WebSockets:** the limit is per socket, so a client that reads slowly slows all of its calls.
 - Errors, `GOAWAY` and the other messages that end or manage calls are never held back, so stopping the app and cancelling calls still work while a client isn't reading.
-- `Infinity` turns this off.
+- `null` turns this off.
 
 ### Browser Origins
 
@@ -724,6 +724,8 @@ const app = new ArriApp({
 });
 ```
 
+Limits and timeouts that can be turned off, here and on the transports, take `null` to turn them off. Leaving one out uses its default.
+
 | Option                   | Description                                                                                                                                                      |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `info`                   | Included in the app definition. `info.version` becomes the generated clients' version, which they send with every call as `call.clientVersion`.                  |
@@ -731,7 +733,7 @@ const app = new ArriApp({
 | `codecs`                 | Additional content types. JSON is always supported.                                                                                                              |
 | `onError`                | Receives unexpected errors. See [Reporting Unexpected Errors](#reporting-unexpected-errors).                                                                     |
 | `exposeUnexpectedErrors` | Send the details of unexpected errors to clients. For development only. See [Unexpected Errors](#unexpected-errors).                                             |
-| `maxQueuedInputItems`    | How many input stream items a call may have waiting for its handler. Defaults to 1000. `Infinity` turns the limit off.                                           |
+| `maxQueuedInputItems`    | How many input stream items a call may have waiting for its handler. Defaults to 1000. `null` turns the limit off.                                               |
 | `onStart`, `onStop`      | Lifecycle hooks. See [Lifecycle Hooks](#lifecycle-hooks).                                                                                                        |
 | `discovery`              | Set to `false` to stop serving the app definition from `arri.describe`. See [The App Definition](#the-app-definition).                                           |
 

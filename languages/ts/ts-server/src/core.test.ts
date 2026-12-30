@@ -994,7 +994,7 @@ describe.each(['compiled', 'interpreted'] as const)(
             });
 
             describe('queued input limit', () => {
-                function setupWithLimit(maxQueuedInputItems: number) {
+                function setupWithLimit(maxQueuedInputItems: number | null) {
                     const app = new ArriApp({
                         validatorMode,
                         maxQueuedInputItems,
@@ -1074,15 +1074,43 @@ describe.each(['compiled', 'interpreted'] as const)(
                     );
                 });
 
-                test('the limit must be a positive integer or Infinity', () => {
-                    for (const value of [0, -1, 1.5, NaN]) {
+                test('null turns the limit off', async () => {
+                    const { app, client } = setupWithLimit(null);
+                    const reading = deferred();
+                    app.rpc(
+                        'lateSum',
+                        defineInStreamRpc({
+                            input: Num,
+                            output: Num,
+                            async handler(input) {
+                                await reading.promise;
+                                let n = 0;
+                                for await (const item of input) n += item.n;
+                                return { n };
+                            },
+                        }),
+                    );
+                    await client.invoke('1', 'lateSum');
+                    await client.startStream('1');
+                    // more than the default limit of 1000, all before the handler reads any
+                    for (let i = 0; i < 1500; i++) {
+                        await client.sendData('1', { n: 1 });
+                    }
+                    await client.endStream('1');
+                    reading.resolve();
+                    expect(decode(await client.waitForEnd('1'))).toStrictEqual({
+                        n: 1500,
+                    });
+                });
+
+                test('the limit must be a positive integer, or null', () => {
+                    for (const value of [0, -1, 1.5, NaN, Infinity]) {
                         expect(
                             () => new ArriApp({ maxQueuedInputItems: value }),
-                        ).toThrow('maxQueuedInputItems');
+                        ).toThrow(
+                            `maxQueuedInputItems must be a positive integer, or null for no limit. Got ${value}.`,
+                        );
                     }
-                    expect(
-                        () => new ArriApp({ maxQueuedInputItems: Infinity }),
-                    ).not.toThrow();
                 });
             });
 

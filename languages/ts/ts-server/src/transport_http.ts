@@ -33,10 +33,9 @@ import {
     PROTECTED_HTTP_HEADERS,
 } from './transport_http_response';
 import {
-    DEFAULT_HEARTBEAT_INTERVAL_MS,
-    DEFAULT_MAX_BUFFERED_OUTPUT_BYTES,
+    heartbeatIntervalOption,
+    maxBufferedOutputBytesOption,
     MaybePromise,
-    positiveLimit,
 } from './utils';
 
 export {
@@ -91,9 +90,9 @@ export interface HttpAdapterOptions {
      * How often an open output stream gets a HEARTBEAT event, in milliseconds. The interval is sent in
      * the stream's `heartbeat-interval` response header, and clients treat a stream that has been
      * silent for two intervals as dead. Keeps proxies from closing idle streams. Defaults to 20
-     * seconds. 0 turns heartbeats off.
+     * seconds. `null` turns heartbeats off.
      */
-    heartbeatIntervalMs?: number;
+    heartbeatIntervalMs?: number | null;
     /**
      * Runs whenever a connection opens, with the request that opened it: once per request for
      * ordinary calls, and once per logical connection for split calls (on the connect request).
@@ -160,9 +159,10 @@ export interface HttpAdapterOptions {
      * How many bytes of an output stream may wait for the client to read them. Once a stream has
      * more than this waiting, its call stops getting the handler's next item until the client
      * catches up, so a slow client slows the handler down instead of making the server hold its
-     * output in memory. A single item larger than this is still sent. Defaults to 1 MiB.
+     * output in memory. A single item larger than this is still sent. Defaults to 1 MiB. `null`
+     * turns the limit off.
      */
-    maxBufferedOutputBytes?: number;
+    maxBufferedOutputBytes?: number | null;
     /**
      * A logical connection with no call in progress is closed after this long without a request.
      * Defaults to 60 seconds.
@@ -261,8 +261,8 @@ export class HttpAdapter implements TransportAdapter {
     private readonly prefix: string;
     private readonly getRpcPath: (rpcName: string) => string;
     private readonly splitCalls: boolean;
-    private readonly heartbeatIntervalMs: number;
-    private readonly maxBufferedOutputBytes: number;
+    private readonly heartbeatIntervalMs: number | null;
+    private readonly maxBufferedOutputBytes: number | null;
     private readonly maxBodyBytes: number;
     private readonly cors: Cors;
     private routes: Map<string, string> | undefined;
@@ -273,12 +273,12 @@ export class HttpAdapter implements TransportAdapter {
         this.prefix = normalizePrefix(options.prefix ?? '');
         this.getRpcPath = options.getRpcPath ?? defaultRpcPath;
         this.splitCalls = options.splitCalls ?? true;
-        this.heartbeatIntervalMs =
-            options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+        this.heartbeatIntervalMs = heartbeatIntervalOption(
+            options.heartbeatIntervalMs,
+        );
         this.maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
-        this.maxBufferedOutputBytes = positiveLimit(
-            'maxBufferedOutputBytes',
-            options.maxBufferedOutputBytes ?? DEFAULT_MAX_BUFFERED_OUTPUT_BYTES,
+        this.maxBufferedOutputBytes = maxBufferedOutputBytesOption(
+            options.maxBufferedOutputBytes,
         );
         this.cors = new Cors(options.allowedOrigins, options.cors);
         this.paths = {
@@ -741,8 +741,8 @@ export class HttpAdapter implements TransportAdapter {
 }
 
 interface LogicalConnectionOptions {
-    heartbeatIntervalMs: number;
-    maxBufferedOutputBytes: number;
+    heartbeatIntervalMs: number | null;
+    maxBufferedOutputBytes: number | null;
     idleTimeoutMs: number;
     pendingInputTimeoutMs: number;
     maxBufferedInputMessages: number;

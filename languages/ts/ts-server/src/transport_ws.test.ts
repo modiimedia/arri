@@ -497,7 +497,7 @@ describe('heartbeats', () => {
     });
 
     test('an interval of 0 turns them off', async () => {
-        const server = await setup({ heartbeatIntervalMs: 0 });
+        const server = await setup({ heartbeatIntervalMs: null });
         const client = await server.connect();
         await sleep(50);
         expect(client.messages.map((m) => m.type)).toStrictEqual([
@@ -866,7 +866,7 @@ describe('output backpressure', () => {
     function setupFake(options: WebSocketAdapterOptions = {}) {
         const app = new ArriApp({ onError: () => {} });
         const adapter = new WebSocketAdapter({
-            heartbeatIntervalMs: 0,
+            heartbeatIntervalMs: null,
             ...options,
         });
         app.transport(adapter);
@@ -942,6 +942,30 @@ describe('output backpressure', () => {
         await app.stop({ graceful: false });
     });
 
+    test('null turns it off', async () => {
+        const { app, peer, invoke } = setupFake({
+            maxBufferedOutputBytes: null,
+        });
+        let produced = 0;
+        app.rpc(
+            'bigFlood',
+            defineOutStreamRpc({
+                input: undefined,
+                output: a.object({ text: a.string() }),
+                async *handler() {
+                    // 2 MiB in all, more than the default limit, with nothing read
+                    for (; produced < 1024; produced++) {
+                        yield { text: 'x'.repeat(2048) };
+                    }
+                },
+            }),
+        );
+        await invoke('1', 'bigFlood');
+        await waitFor(() => produced === 1024);
+        expect(peer.bufferedAmount).toBeGreaterThan(2 * 1024 * 1024);
+        await app.stop({ graceful: false });
+    });
+
     test('stopping the app still sends GOAWAY and closes a backed up socket', async () => {
         const { app, peer, state, invoke } = setupFake({
             maxBufferedOutputBytes: 200,
@@ -1007,7 +1031,7 @@ describe('output backpressure', () => {
         expect(
             () => new WebSocketAdapter({ maxBufferedOutputBytes: -1 }),
         ).toThrow(
-            'maxBufferedOutputBytes must be a positive number or Infinity, got -1',
+            'maxBufferedOutputBytes must be a positive number, or null for no limit. Got -1.',
         );
     });
 });
@@ -1073,7 +1097,7 @@ async function openRawSocket(url: string): Promise<{
 test('[node] a client that stops reading pauses its calls', async () => {
     const { app, url } = await setup({
         maxBufferedOutputBytes: 64 * 1024,
-        heartbeatIntervalMs: 0,
+        heartbeatIntervalMs: null,
     });
     const state = { produced: 0, finished: false };
     const cap = 10_000;

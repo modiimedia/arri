@@ -136,14 +136,17 @@ export class HttpCallResponse {
     /**
      * @param onDone runs once, when the response is complete. `abandonReason` is set when the call may
      * still be running and should be stopped (the client went away, or the output couldn't be written).
-     * @param heartbeatIntervalMs how often an open event stream gets a HEARTBEAT event. 0 sends none.
+     * @param heartbeatIntervalMs how often an open event stream gets a HEARTBEAT event. `null` sends
+     * none.
      * @param maxBufferedOutputBytes how much of an event stream may wait for the client to read it
-     * before {@link ready} waits
+     * before {@link ready} waits. `null` means no limit.
      */
     constructor(
         private readonly onDone: (abandonReason?: AbandonReason) => void,
-        private readonly heartbeatIntervalMs = 0,
-        private readonly maxBufferedOutputBytes = DEFAULT_MAX_BUFFERED_OUTPUT_BYTES,
+        private readonly heartbeatIntervalMs: number | null = null,
+        private readonly maxBufferedOutputBytes:
+            | number
+            | null = DEFAULT_MAX_BUFFERED_OUTPUT_BYTES,
     ) {
         this.response = new Promise((resolve) => {
             this.resolveResponse = resolve;
@@ -295,7 +298,7 @@ export class HttpCallResponse {
         headers.set('cache-control', 'no-cache');
         // stops nginx from buffering the stream
         headers.set('x-accel-buffering', 'no');
-        if (this.heartbeatIntervalMs > 0) {
+        if (this.heartbeatIntervalMs !== null) {
             headers.set('heartbeat-interval', String(this.heartbeatIntervalMs));
             this.stopHeartbeat = startHeartbeat(this.heartbeatIntervalMs, () =>
                 this.write({ type: 'HEARTBEAT' }),
@@ -311,7 +314,7 @@ export class HttpCallResponse {
                 cancel: () => this.abandon('client closed the stream'),
             },
             new ByteLengthQueuingStrategy({
-                highWaterMark: this.maxBufferedOutputBytes,
+                highWaterMark: this.maxBufferedOutputBytes ?? Infinity,
             }),
         );
         this.resolveResponse(new Response(stream, { status: 200, headers }));

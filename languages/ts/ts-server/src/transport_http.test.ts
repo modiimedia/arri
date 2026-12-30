@@ -891,7 +891,7 @@ describe('output streams', () => {
     });
 
     test('heartbeats can be turned off', async () => {
-        const { post } = setup({ heartbeatIntervalMs: 0 });
+        const { post } = setup({ heartbeatIntervalMs: null });
         const res = await post('/count-to', { body: { max: 1 } });
         expect(res.headers.get('heartbeat-interval')).toBe(null);
     });
@@ -1337,7 +1337,7 @@ describe('output backpressure', () => {
     test('a stream the client is not reading pauses its handler', async () => {
         const { app, post } = setup({
             maxBufferedOutputBytes: 100,
-            heartbeatIntervalMs: 0,
+            heartbeatIntervalMs: null,
         });
         const state = flood(app);
         const reader = new SseReader(await post('/flood'));
@@ -1385,7 +1385,7 @@ describe('output backpressure', () => {
     test('a stalled stream does not hold up other calls on its logical connection', async () => {
         const { app, connect, post } = setup({
             maxBufferedOutputBytes: 100,
-            heartbeatIntervalMs: 0,
+            heartbeatIntervalMs: null,
         });
         const state = flood(app);
         const id = await connect();
@@ -1408,7 +1408,7 @@ describe('output backpressure', () => {
     test('stopping the app ends a stalled stream', async () => {
         const { app, post } = setup({
             maxBufferedOutputBytes: 100,
-            heartbeatIntervalMs: 0,
+            heartbeatIntervalMs: null,
         });
         const state = flood(app);
         await app.start();
@@ -1422,21 +1422,39 @@ describe('output backpressure', () => {
         expect(JSON.parse(last.data)).toMatchObject({ code: 'UNAVAILABLE' });
     });
 
-    test('Infinity turns it off', async () => {
+    test('null turns it off', async () => {
         const { app, post } = setup({
-            maxBufferedOutputBytes: Infinity,
-            heartbeatIntervalMs: 0,
+            maxBufferedOutputBytes: null,
+            heartbeatIntervalMs: null,
         });
-        const state = flood(app, 300);
-        const reader = new SseReader(await post('/flood'));
-        await waitFor(() => state.finished);
-        expect(state.produced).toBe(300);
+        let produced = 0;
+        app.rpc(
+            'bigFlood',
+            defineOutStreamRpc({
+                input: undefined,
+                output: a.object({ text: a.string() }),
+                async *handler() {
+                    // 2 MiB in all, more than the default limit, with nothing read
+                    for (; produced < 1024; produced++) {
+                        yield { text: 'x'.repeat(2048) };
+                    }
+                },
+            }),
+        );
+        const reader = new SseReader(await post('/big-flood'));
+        await waitFor(() => produced === 1024);
         await reader.cancel();
     });
 
     test('the limit must be positive', () => {
         expect(() => new HttpAdapter({ maxBufferedOutputBytes: 0 })).toThrow(
-            'maxBufferedOutputBytes must be a positive number or Infinity, got 0',
+            'maxBufferedOutputBytes must be a positive number, or null for no limit. Got 0.',
+        );
+        expect(
+            () => new HttpAdapter({ maxBufferedOutputBytes: Infinity }),
+        ).toThrow('Got Infinity.');
+        expect(() => new HttpAdapter({ heartbeatIntervalMs: 0 })).toThrow(
+            'heartbeatIntervalMs must be a positive number, or null to send no heartbeats. Got 0.',
         );
         expect(
             () => new HttpAdapter({ maxBufferedOutputBytes: Number.NaN }),
@@ -1906,7 +1924,7 @@ describe('over a real server', () => {
     test('a client that stops reading pauses its stream', async () => {
         const { app, url } = await serve({
             maxBufferedOutputBytes: 64 * 1024,
-            heartbeatIntervalMs: 0,
+            heartbeatIntervalMs: null,
         });
         const state = { produced: 0, finished: false };
         const cap = 10_000;

@@ -47,8 +47,8 @@ export interface ConnectionContext {
     transportsSupporting(kind: RpcKind): string[];
     isAccepting(): boolean;
     readonly codecs: CodecRegistry;
-    /** See `ArriAppOptions.maxQueuedInputItems` */
-    readonly maxQueuedInputItems: number;
+    /** See `ArriAppOptions.maxQueuedInputItems`. `null` means no limit. */
+    readonly maxQueuedInputItems: number | null;
     /** See `ArriAppOptions.exposeUnexpectedErrors` */
     readonly exposeUnexpectedErrors: boolean;
     /** See `ArriAppOptions.onError`. Never throws. */
@@ -417,7 +417,7 @@ export class ArriConnection implements Connection {
             return this.fail(call, invalidInputError(decoded.error));
         }
         const limit = this.context.maxQueuedInputItems;
-        if (call.input!.queuedCount >= limit) {
+        if (limit !== null && call.input!.queuedCount >= limit) {
             return this.fail(
                 call,
                 new ArriError('RATE_LIMITED', {

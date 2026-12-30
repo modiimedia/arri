@@ -2,6 +2,7 @@ import {
     isReservedRpcName,
     isRpcKind,
     isValidRpcName,
+    nullableOption,
     RESERVED_RPC_NAME_PREFIX,
     RpcKind,
 } from '@arrirpc/core';
@@ -64,10 +65,10 @@ export interface ArriAppOptions {
     /**
      * How many input stream items a call may have waiting for its handler to read them. A client
      * that sends more fails the call with `RATE_LIMITED`, so a slow handler can't be made to buffer
-     * unbounded input. Applies to input and bidirectional streams. Defaults to 1000. `Infinity`
-     * turns the limit off.
+     * unbounded input. Applies to input and bidirectional streams. Defaults to 1000. `null` turns
+     * the limit off.
      */
-    maxQueuedInputItems?: number;
+    maxQueuedInputItems?: number | null;
     /**
      * Receives errors that mean the server has a bug, wherever they happen: calls that fail with
      * `INTERNAL` or `OUTPUT_ENCODING_ERROR` (which is what any thrown non-`ArriError` becomes),
@@ -180,17 +181,15 @@ export class ArriApp {
             jsonCodec,
             ...(options.codecs ?? []),
         ]);
-        const maxQueuedInputItems =
-            options.maxQueuedInputItems ?? DEFAULT_MAX_QUEUED_INPUT_ITEMS;
-        if (
-            !(maxQueuedInputItems >= 1) ||
-            (!Number.isInteger(maxQueuedInputItems) &&
-                maxQueuedInputItems !== Infinity)
-        ) {
-            throw new Error(
-                `maxQueuedInputItems must be a positive integer or Infinity, got ${maxQueuedInputItems}`,
-            );
-        }
+        const maxQueuedInputItems = nullableOption(
+            'maxQueuedInputItems',
+            options.maxQueuedInputItems,
+            {
+                default: DEFAULT_MAX_QUEUED_INPUT_ITEMS,
+                allowed: 'positive_integer',
+                nullMeans: 'for no limit',
+            },
+        );
         const onError = options.onError ?? defaultErrorReporter;
         this.reportError = (error, context) =>
             safelyReport(onError, error, context);

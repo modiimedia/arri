@@ -1,3 +1,5 @@
+import { nullableOption } from '@arrirpc/core';
+
 export type MaybePromise<T> = Promise<T> | T;
 
 export const textEncoder = new TextEncoder();
@@ -17,26 +19,40 @@ export const DEFAULT_MAX_BUFFERED_OUTPUT_BYTES = 1024 * 1024;
 
 /**
  * Calls `beat` every `intervalMs` until the returned function is called. Does nothing if
- * `intervalMs` is 0. The timer doesn't keep the process alive.
+ * `intervalMs` is `null`. The timer doesn't keep the process alive.
  */
 export function startHeartbeat(
-    intervalMs: number,
+    intervalMs: number | null,
     beat: () => void,
 ): () => void {
-    if (!(intervalMs > 0)) return () => {};
+    if (intervalMs === null) return () => {};
     const timer = setInterval(beat, intervalMs);
     (timer as { unref?: () => void }).unref?.();
     return () => clearInterval(timer);
 }
 
 /**
- * Checks a size limit option: a positive number, or `Infinity` for no limit
+ * Reads an adapter's `heartbeatIntervalMs` option. `null` means no heartbeats.
  */
-export function positiveLimit(name: string, value: number): number {
-    if (!(value > 0) || Number.isNaN(value)) {
-        throw new Error(
-            `${name} must be a positive number or Infinity, got ${value}`,
-        );
-    }
-    return value;
+export function heartbeatIntervalOption(
+    value: number | null | undefined,
+): number | null {
+    return nullableOption('heartbeatIntervalMs', value, {
+        default: DEFAULT_HEARTBEAT_INTERVAL_MS,
+        allowed: 'positive',
+        nullMeans: 'to send no heartbeats',
+    });
+}
+
+/**
+ * Reads an adapter's `maxBufferedOutputBytes` option. `null` means no limit.
+ */
+export function maxBufferedOutputBytesOption(
+    value: number | null | undefined,
+): number | null {
+    return nullableOption('maxBufferedOutputBytes', value, {
+        default: DEFAULT_MAX_BUFFERED_OUTPUT_BYTES,
+        allowed: 'positive',
+        nullMeans: 'for no limit',
+    });
 }
