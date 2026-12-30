@@ -70,6 +70,17 @@ export interface ArriAppOptions {
      */
     maxQueuedInputItems?: number | null;
     /**
+     * How many calls a connection may have in progress at once. A call over the limit fails with
+     * `RATE_LIMITED` before any middleware runs, so one client can't make the server run unbounded
+     * handlers. Defaults to 100. `null` turns the limit off.
+     *
+     * This counts calls per connection: the calls on one WebSocket, or the input and bidirectional
+     * streams on one HTTP logical connection. Every other HTTP call is its own connection, so this
+     * never limits them. To limit calls per user, or across the server, use middleware (see the
+     * README).
+     */
+    maxConcurrentCalls?: number | null;
+    /**
      * Receives errors that mean the server has a bug, wherever they happen: calls that fail with
      * `INTERNAL` or `OUTPUT_ENCODING_ERROR` (which is what any thrown non-`ArriError` becomes),
      * including after the call ended, transport hooks that throw, and close listeners that throw.
@@ -113,6 +124,9 @@ export interface ArriAppOptions {
 
 /** See {@link ArriAppOptions.maxQueuedInputItems} */
 export const DEFAULT_MAX_QUEUED_INPUT_ITEMS = 1000;
+
+/** See {@link ArriAppOptions.maxConcurrentCalls} */
+export const DEFAULT_MAX_CONCURRENT_CALLS = 100;
 
 export interface StopOptions {
     /**
@@ -190,6 +204,15 @@ export class ArriApp {
                 nullMeans: 'for no limit',
             },
         );
+        const maxConcurrentCalls = nullableOption(
+            'maxConcurrentCalls',
+            options.maxConcurrentCalls,
+            {
+                default: DEFAULT_MAX_CONCURRENT_CALLS,
+                allowed: 'positive_integer',
+                nullMeans: 'for no limit',
+            },
+        );
         const onError = options.onError ?? defaultErrorReporter;
         this.reportError = (error, context) =>
             safelyReport(onError, error, context);
@@ -201,6 +224,7 @@ export class ArriApp {
         this.connectionContext = {
             codecs,
             maxQueuedInputItems,
+            maxConcurrentCalls,
             exposeUnexpectedErrors: options.exposeUnexpectedErrors ?? false,
             reportError: this.reportError,
             getRpc: (name) => this.getPreparedRpc(name),

@@ -49,6 +49,8 @@ export interface ConnectionContext {
     readonly codecs: CodecRegistry;
     /** See `ArriAppOptions.maxQueuedInputItems`. `null` means no limit. */
     readonly maxQueuedInputItems: number | null;
+    /** See `ArriAppOptions.maxConcurrentCalls`. `null` means no limit. */
+    readonly maxConcurrentCalls: number | null;
     /** See `ArriAppOptions.exposeUnexpectedErrors` */
     readonly exposeUnexpectedErrors: boolean;
     /** See `ArriAppOptions.onError`. Never throws. */
@@ -284,6 +286,15 @@ export class ArriConnection implements Connection {
             return reject(
                 new ArriError('UNAVAILABLE', {
                     message: 'server is not accepting new calls',
+                }),
+            );
+        }
+        const callLimit = this.context.maxConcurrentCalls;
+        if (callLimit !== null && this.calls.size >= callLimit) {
+            return reject(
+                new ArriError('RATE_LIMITED', {
+                    message: `"${msg.rpcName}" would be call ${this.calls.size + 1} in progress on this connection, more than the maxConcurrentCalls limit of ${callLimit}`,
+                    data: { limit: callLimit },
                 }),
             );
         }

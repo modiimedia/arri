@@ -14,7 +14,7 @@ import {
 } from './rpc';
 import { ValidatorMode } from './schemas';
 import { defineStreamItem } from './stream_item';
-import { json, TestAdapter } from './test_adapter';
+import { json, TestAdapter, TestClient } from './test_adapter';
 import { ConnectionSink, TransportAdapter, TransportHost } from './transport';
 import { HttpAdapter } from './transport_http';
 import { WebSocketAdapter } from './transport_ws';
@@ -42,6 +42,14 @@ function deferred<T = void>() {
 
 function sleep(ms: number) {
     return new Promise((res) => setTimeout(res, ms));
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 1000) {
+    const start = Date.now();
+    while (!predicate()) {
+        if (Date.now() - start > timeoutMs) throw new Error('timed out');
+        await sleep(2);
+    }
 }
 
 /**
@@ -2184,5 +2192,103 @@ describe('lifecycle', () => {
         await app.start();
         await Promise.all([app.stop(), app.stop()]);
         expect(transport.stopCount).toBe(1);
+    });
+});
+
+describe('maxConcurrentCalls', () => {
+    /**
+     * An app whose `hold` procedure doesn't finish until the test releases it
+     */
+    function setupHolding(options: ArriAppOptions = {}) {
+        const app = new ArriApp(options);
+        const transport = new TestAdapter();
+        app.transport(transport);
+        const held: (() => void)[] = [];
+        let middlewareCalls = 0;
+        app.use((_, next) => {
+            middlewareCalls++;
+            return next();
+        });
+        app.rpc(
+            'hold',
+            defineRpc({
+                input: undefined,
+                output: undefined,
+                handler: () => {
+                    const release = deferred();
+                    held.push(release.resolve);
+                    return release.promise;
+                },
+            }),
+        );
+        return {
+            app,
+            transport,
+            held,
+            middlewareCalls: () => middlewareCalls,
+        };
+    }
+
+    async function invokeMany(client: TestClient, from: number, to: number) {
+        for (let i = from; i <= to; i++) await client.invoke(String(i), 'hold');
+    }
+
+    test('a call over the limit fails with RATE_LIMITED before middleware, and the next fits once one ends', async () => {
+        const { transport, held, middlewareCalls } = setupHolding({
+            maxConcurrentCalls: 2,
+        });
+        const client = transport.connect();
+        await invokeMany(client, 1, 2);
+        await client.invoke('3', 'hold');
+        expect(decode(await client.waitForEnd('3'))).toStrictEqual({
+            code: 'RATE_LIMITED',
+            message:
+                '"hold" would be call 3 in progress on this connection, more than the maxConcurrentCalls limit of 2',
+            data: { limit: 2 },
+        });
+        await waitFor(() => held.length === 2);
+        expect(middlewareCalls()).toBe(2);
+
+        held[0]!();
+        expect((await client.waitForEnd('1')).type).toBe('OK');
+        await client.invoke('4', 'hold');
+        await waitFor(() => held.length === 3);
+        expect(client.messagesFor('4')).toStrictEqual([]);
+    });
+
+    test('defaults to 100 per connection', async () => {
+        const { transport, held } = setupHolding();
+        const client = transport.connect();
+        await invokeMany(client, 1, 100);
+        await waitFor(() => held.length === 100);
+        await client.invoke('101', 'hold');
+        expect(decode(await client.waitForEnd('101')).data).toStrictEqual({
+            limit: 100,
+        });
+        // other connections have their own count
+        const other = transport.connect();
+        await other.invoke('1', 'hold');
+        await waitFor(() => held.length === 101);
+        for (const release of held) release();
+        expect((await other.waitForEnd('1')).type).toBe('OK');
+    });
+
+    test('null turns the limit off', async () => {
+        const { transport, held } = setupHolding({ maxConcurrentCalls: null });
+        const client = transport.connect();
+        await invokeMany(client, 1, 150);
+        await waitFor(() => held.length === 150);
+        for (const release of held) release();
+        for (let i = 1; i <= 150; i++) {
+            expect((await client.waitForEnd(String(i))).type).toBe('OK');
+        }
+    });
+
+    test('the limit must be a positive integer, or null', () => {
+        for (const value of [0, -1, 1.5, NaN, Infinity]) {
+            expect(() => new ArriApp({ maxConcurrentCalls: value })).toThrow(
+                `maxConcurrentCalls must be a positive integer, or null for no limit. Got ${value}.`,
+            );
+        }
     });
 });

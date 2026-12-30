@@ -21,6 +21,7 @@ The server works on web standard `Request` and `Response` objects, so it runs on
 - [Middleware](#middleware)
     - [Passing Data to Handlers](#passing-data-to-handlers)
     - [Mapping Errors](#mapping-errors)
+    - [Limiting Concurrent Calls](#limiting-concurrent-calls)
 - [Transports](#transports)
     - [HTTP](#http)
     - [WebSockets](#websockets)
@@ -433,6 +434,35 @@ app.use(async (call, next) => {
 });
 ```
 
+### Limiting Concurrent Calls
+
+A connection can have at most 100 calls in progress at once (the `maxConcurrentCalls` [app option](#app-options)). Calls over the limit fail with `RATE_LIMITED` before any middleware runs. That protects the server from one client opening thousands of streams over a single WebSocket. It counts calls per connection, though, and every HTTP call other than an input or bidirectional stream is its own connection, so the limit never applies to them.
+
+To limit calls per user, or across the whole server, count them in middleware. `next()` resolves once a call is done, including every item of an output stream:
+
+```ts
+const inProgress = new Map<string, number>();
+
+app.use(async (call, next) => {
+    // `call.user` is set by authentication middleware that runs first (see Passing Data to Handlers)
+    const key = call.user?.id ?? 'anonymous';
+    const count = inProgress.get(key) ?? 0;
+    if (count >= 20) {
+        throw defineError('RATE_LIMITED', {
+            message: 'too many calls in progress',
+        });
+    }
+    inProgress.set(key, count + 1);
+    try {
+        await next();
+    } finally {
+        const left = inProgress.get(key)! - 1;
+        if (left === 0) inProgress.delete(key);
+        else inProgress.set(key, left);
+    }
+});
+```
+
 ## Transports
 
 An app serves calls over the transports you add to it. Without any, the HTTP and WebSocket transports are added with their default options when the app is served.
@@ -726,16 +756,17 @@ const app = new ArriApp({
 
 Limits and timeouts that can be turned off, here and on the transports, take `null` to turn them off. Leaving one out uses its default.
 
-| Option                   | Description                                                                                                                                                      |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `info`                   | Included in the app definition. `info.version` becomes the generated clients' version, which they send with every call as `call.clientVersion`.                  |
-| `validatorMode`          | `auto` (the default) compiles validators where the runtime allows `new Function()` and interprets them where it doesn't. `compiled` or `interpreted` forces one. |
-| `codecs`                 | Additional content types. JSON is always supported.                                                                                                              |
-| `onError`                | Receives unexpected errors. See [Reporting Unexpected Errors](#reporting-unexpected-errors).                                                                     |
-| `exposeUnexpectedErrors` | Send the details of unexpected errors to clients. For development only. See [Unexpected Errors](#unexpected-errors).                                             |
-| `maxQueuedInputItems`    | How many input stream items a call may have waiting for its handler. Defaults to 1000. `null` turns the limit off.                                               |
-| `onStart`, `onStop`      | Lifecycle hooks. See [Lifecycle Hooks](#lifecycle-hooks).                                                                                                        |
-| `discovery`              | Set to `false` to stop serving the app definition from `arri.describe`. See [The App Definition](#the-app-definition).                                           |
+| Option                   | Description                                                                                                                                                         |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `info`                   | Included in the app definition. `info.version` becomes the generated clients' version, which they send with every call as `call.clientVersion`.                     |
+| `validatorMode`          | `auto` (the default) compiles validators where the runtime allows `new Function()` and interprets them where it doesn't. `compiled` or `interpreted` forces one.    |
+| `codecs`                 | Additional content types. JSON is always supported.                                                                                                                 |
+| `onError`                | Receives unexpected errors. See [Reporting Unexpected Errors](#reporting-unexpected-errors).                                                                        |
+| `exposeUnexpectedErrors` | Send the details of unexpected errors to clients. For development only. See [Unexpected Errors](#unexpected-errors).                                                |
+| `maxQueuedInputItems`    | How many input stream items a call may have waiting for its handler. Defaults to 1000. `null` turns the limit off.                                                  |
+| `maxConcurrentCalls`     | How many calls a connection may have in progress at once. Defaults to 100. `null` turns the limit off. See [Limiting Concurrent Calls](#limiting-concurrent-calls). |
+| `onStart`, `onStop`      | Lifecycle hooks. See [Lifecycle Hooks](#lifecycle-hooks).                                                                                                           |
+| `discovery`              | Set to `false` to stop serving the app definition from `arri.describe`. See [The App Definition](#the-app-definition).                                              |
 
 Validators are compiled the first time a procedure is called, so importing an app (e.g. to read its definition) doesn't pay for compiling them.
 
