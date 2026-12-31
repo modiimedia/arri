@@ -6,7 +6,8 @@ import (
 	"strings"
 	"time"
 
-	arri "github.com/modiimedia/arri/languages/go/go-server"
+	arri "github.com/modiimedia/arri/languages/go/go-core"
+	arriserver "github.com/modiimedia/arri/languages/go/go-server"
 
 	"github.com/google/uuid"
 	"gopkg.in/loremipsum.v1"
@@ -36,18 +37,18 @@ func main() {
 		w.WriteHeader(200)
 		w.Write([]byte("hello world"))
 	})
-	app := arri.NewApp(
+	app := arriserver.NewApp(
 		mux,
-		arri.AppOptions[RpcEvent]{
+		arriserver.AppOptions[RpcEvent]{
 			AppVersion:     "10",
 			RpcRoutePrefix: "/rpcs",
-			OnRequest: func(event *RpcEvent) arri.RpcError {
+			OnRequest: func(event *RpcEvent) arriserver.RpcError {
 				event.Writer().Header().Set("Access-Control-Allow-Origin", "*")
 				return nil
 			},
 			OnError: func(ac *RpcEvent, err error) {},
 		},
-		func(w http.ResponseWriter, r *http.Request) (*RpcEvent, arri.RpcError) {
+		func(w http.ResponseWriter, r *http.Request) (*RpcEvent, arriserver.RpcError) {
 			return &RpcEvent{
 				request:     r,
 				writer:      w,
@@ -55,13 +56,13 @@ func main() {
 			}, nil
 		},
 	)
-	arri.Use(&app, func(r *http.Request, event RpcEvent, rpcName string) arri.RpcError {
+	arriserver.Use(&app, func(r *http.Request, event RpcEvent, rpcName string) arriserver.RpcError {
 		if len(event.XTestHeader) == 0 &&
 			r.URL.Path != "/" &&
 			r.URL.Path != "/status" &&
 			r.URL.Path != "/favicon.ico" &&
 			!strings.HasSuffix(r.URL.Path, "__definition") {
-			return arri.Error(401, "Missing test auth header 'x-test-header'")
+			return arriserver.Error(401, "Missing test auth header 'x-test-header'")
 		}
 		return nil
 	})
@@ -69,50 +70,50 @@ func main() {
 	val := arri.OrderedMap[bool]{}
 	val.Add(arri.Pair("A", true))
 
-	arri.RegisterDef(&app, ManuallyAddedModel{}, arri.DefOptions{})
-	arri.ScopedRpc(&app, "tests.nested", EmptyParamsGetRequest, arri.RpcOptions{Method: arri.HttpMethodGet})
-	arri.ScopedRpc(&app, "tests.nested", EmptyParamsPostRequest, arri.RpcOptions{})
-	arri.ScopedRpc(&app, "tests.nested", EmptyResponseGetRequest, arri.RpcOptions{Method: arri.HttpMethodGet})
-	arri.ScopedRpc(&app, "tests.nested", EmptyResponsePostRequest, arri.RpcOptions{})
-	arri.ScopedRpc(&app, "tests", DeprecatedRpc, arri.RpcOptions{
+	arriserver.RegisterDef(&app, ManuallyAddedModel{}, arriserver.DefOptions{})
+	arriserver.ScopedRpc(&app, "tests.nested", EmptyParamsGetRequest, arriserver.RpcOptions{Method: arriserver.HttpMethodGet})
+	arriserver.ScopedRpc(&app, "tests.nested", EmptyParamsPostRequest, arriserver.RpcOptions{})
+	arriserver.ScopedRpc(&app, "tests.nested", EmptyResponseGetRequest, arriserver.RpcOptions{Method: arriserver.HttpMethodGet})
+	arriserver.ScopedRpc(&app, "tests.nested", EmptyResponsePostRequest, arriserver.RpcOptions{})
+	arriserver.ScopedRpc(&app, "tests", DeprecatedRpc, arriserver.RpcOptions{
 		IsDeprecated: true,
 		Description:  "If the target language supports it. Generated code should mark this procedure as deprecated.",
 	})
-	arri.RegisterDef(&app, DeprecatedRpcParams{}, arri.DefOptions{IsDeprecated: true})
-	arri.ScopedRpc(&app, "tests", SendDiscriminatorWithEmptyObject, arri.RpcOptions{})
-	arri.ScopedRpc(&app, "tests", SendError, arri.RpcOptions{})
-	arri.ScopedRpc(&app, "tests", SendObject, arri.RpcOptions{})
-	arri.ScopedRpc(&app, "tests", SendObjectWithKebabCaseKeys, arri.RpcOptions{})
-	arri.ScopedRpc(&app, "tests", SendObjectWithNullableFields, arri.RpcOptions{})
-	arri.ScopedRpc(&app, "tests", SendObjectWithPascalCaseKeys, arri.RpcOptions{})
-	arri.ScopedRpc(&app, "tests", SendObjectWithSnakeCaseKeys, arri.RpcOptions{})
-	arri.ScopedRpc(&app, "tests", SendPartialObject, arri.RpcOptions{})
-	arri.ScopedRpc(&app, "tests", SendRecursiveObject, arri.RpcOptions{})
-	arri.ScopedRpc(&app, "tests", SendRecursiveUnionAdjacent, arri.RpcOptions{})
-	arri.ScopedRpc(&app, "tests", SendRecursiveUnionExternal, arri.RpcOptions{})
-	arri.ScopedRpc(&app, "tests", SendRecursiveUnionInternal, arri.RpcOptions{})
-	arri.ScopedRpc(&app, "tests", SendUnionInternalGetRequest, arri.RpcOptions{
-		Method:      arri.HttpMethodGet,
+	arriserver.RegisterDef(&app, DeprecatedRpcParams{}, arriserver.DefOptions{IsDeprecated: true})
+	arriserver.ScopedRpc(&app, "tests", SendDiscriminatorWithEmptyObject, arriserver.RpcOptions{})
+	arriserver.ScopedRpc(&app, "tests", SendError, arriserver.RpcOptions{})
+	arriserver.ScopedRpc(&app, "tests", SendObject, arriserver.RpcOptions{})
+	arriserver.ScopedRpc(&app, "tests", SendObjectWithKebabCaseKeys, arriserver.RpcOptions{})
+	arriserver.ScopedRpc(&app, "tests", SendObjectWithNullableFields, arriserver.RpcOptions{})
+	arriserver.ScopedRpc(&app, "tests", SendObjectWithPascalCaseKeys, arriserver.RpcOptions{})
+	arriserver.ScopedRpc(&app, "tests", SendObjectWithSnakeCaseKeys, arriserver.RpcOptions{})
+	arriserver.ScopedRpc(&app, "tests", SendPartialObject, arriserver.RpcOptions{})
+	arriserver.ScopedRpc(&app, "tests", SendRecursiveObject, arriserver.RpcOptions{})
+	arriserver.ScopedRpc(&app, "tests", SendRecursiveUnionAdjacent, arriserver.RpcOptions{})
+	arriserver.ScopedRpc(&app, "tests", SendRecursiveUnionExternal, arriserver.RpcOptions{})
+	arriserver.ScopedRpc(&app, "tests", SendRecursiveUnionInternal, arriserver.RpcOptions{})
+	arriserver.ScopedRpc(&app, "tests", SendUnionInternalGetRequest, arriserver.RpcOptions{
+		Method:      arriserver.HttpMethodGet,
 		Description: "GET requests send params through url query params. Only internally tagged unions can be represented this way.",
 	})
-	arri.ScopedRpc(&app, "tests", SendUnionVariantShapes, arri.RpcOptions{
+	arriserver.ScopedRpc(&app, "tests", SendUnionVariantShapes, arriserver.RpcOptions{
 		Description: "Union variants with no fields, only optional fields, a mix of required, optional, and nullable fields, and nested fields.",
 	})
-	arri.ScopedRpc(&app, "tests", SendUnionVariantTypes, arri.RpcOptions{
+	arriserver.ScopedRpc(&app, "tests", SendUnionVariantTypes, arriserver.RpcOptions{
 		Description: "Union variants of every value type, nested unions, and names that are reserved words in many languages.",
 	})
-	arri.ScopedEventStreamRpc(&app, "tests", StreamAutoReconnect, arri.RpcOptions{})
-	arri.ScopedEventStreamRpc(&app, "tests", StreamConnectionErrorTest, arri.RpcOptions{Description: "This route will always return an error. The client should automatically retry with exponential backoff."})
-	arri.ScopedEventStreamRpc(&app, "tests", StreamHeartbeatDetectionTest, arri.RpcOptions{Description: `Sends 5 messages quickly then starts sending messages slowly (1s) after that.
+	arriserver.ScopedEventStreamRpc(&app, "tests", StreamAutoReconnect, arriserver.RpcOptions{})
+	arriserver.ScopedEventStreamRpc(&app, "tests", StreamConnectionErrorTest, arriserver.RpcOptions{Description: "This route will always return an error. The client should automatically retry with exponential backoff."})
+	arriserver.ScopedEventStreamRpc(&app, "tests", StreamHeartbeatDetectionTest, arriserver.RpcOptions{Description: `Sends 5 messages quickly then starts sending messages slowly (1s) after that.
 When heartbeat is enabled the client should keep the connection alive regardless of the slowdown of messages.
 When heartbeat is disabled the client should open a new connection sometime after receiving the 5th message.`,
 	})
-	arri.ScopedEventStreamRpc(&app, "tests", StreamLargeObjects, arri.RpcOptions{Description: "Test to ensure that the client can handle receiving streams of large objects. When objects are large messages will sometimes get sent in chunks. Meaning you have to handle receiving a partial message"})
-	arri.ScopedEventStreamRpc(&app, "tests", StreamMessages, arri.RpcOptions{})
-	arri.ScopedEventStreamRpc(&app, "tests", StreamRetryWithNewCredentials, arri.RpcOptions{})
-	arri.ScopedEventStreamRpc(&app, "tests", StreamTenEventsThenEnd, arri.RpcOptions{Description: "When the client receives the 'done' event, it should close the connection and NOT reconnect"})
-	arri.ScopedEventStreamRpc(&app, "users", WatchUser, arri.RpcOptions{})
-	app.Run(arri.RunOptions{Port: 2020})
+	arriserver.ScopedEventStreamRpc(&app, "tests", StreamLargeObjects, arriserver.RpcOptions{Description: "Test to ensure that the client can handle receiving streams of large objects. When objects are large messages will sometimes get sent in chunks. Meaning you have to handle receiving a partial message"})
+	arriserver.ScopedEventStreamRpc(&app, "tests", StreamMessages, arriserver.RpcOptions{})
+	arriserver.ScopedEventStreamRpc(&app, "tests", StreamRetryWithNewCredentials, arriserver.RpcOptions{})
+	arriserver.ScopedEventStreamRpc(&app, "tests", StreamTenEventsThenEnd, arriserver.RpcOptions{Description: "When the client receives the 'done' event, it should close the connection and NOT reconnect"})
+	arriserver.ScopedEventStreamRpc(&app, "users", WatchUser, arriserver.RpcOptions{})
+	app.Run(arriserver.RunOptions{Port: 2020})
 }
 
 type ManuallyAddedModel struct {
@@ -123,7 +124,7 @@ type DeprecatedRpcParams struct {
 	DeprecatedField string `arri:"deprecated"`
 }
 
-func DeprecatedRpc(_ DeprecatedRpcParams, _ RpcEvent) (arri.EmptyMessage, arri.RpcError) {
+func DeprecatedRpc(_ DeprecatedRpcParams, _ RpcEvent) (arri.EmptyMessage, arriserver.RpcError) {
 	return arri.EmptyMessage{}, nil
 }
 
@@ -142,7 +143,7 @@ type DiscriminatorWithEmptyObjectNotEmpty = struct {
 	Baz bool
 }
 
-func SendDiscriminatorWithEmptyObject(params DiscriminatorWithEmptyObject, _ RpcEvent) (DiscriminatorWithEmptyObject, arri.RpcError) {
+func SendDiscriminatorWithEmptyObject(params DiscriminatorWithEmptyObject, _ RpcEvent) (DiscriminatorWithEmptyObject, arriserver.RpcError) {
 	return params, nil
 }
 
@@ -150,19 +151,19 @@ type DefaultPayload struct {
 	Message string
 }
 
-func EmptyParamsGetRequest(_ arri.EmptyMessage, _ RpcEvent) (DefaultPayload, arri.RpcError) {
+func EmptyParamsGetRequest(_ arri.EmptyMessage, _ RpcEvent) (DefaultPayload, arriserver.RpcError) {
 	return DefaultPayload{Message: "ok"}, nil
 }
 
-func EmptyParamsPostRequest(_ arri.EmptyMessage, _ RpcEvent) (DefaultPayload, arri.RpcError) {
+func EmptyParamsPostRequest(_ arri.EmptyMessage, _ RpcEvent) (DefaultPayload, arriserver.RpcError) {
 	return DefaultPayload{Message: "ok"}, nil
 }
 
-func EmptyResponseGetRequest(_ DefaultPayload, _ RpcEvent) (arri.EmptyMessage, arri.RpcError) {
+func EmptyResponseGetRequest(_ DefaultPayload, _ RpcEvent) (arri.EmptyMessage, arriserver.RpcError) {
 	return arri.EmptyMessage{}, nil
 }
 
-func EmptyResponsePostRequest(_ DefaultPayload, _ RpcEvent) (arri.EmptyMessage, arri.RpcError) {
+func EmptyResponsePostRequest(_ DefaultPayload, _ RpcEvent) (arri.EmptyMessage, arriserver.RpcError) {
 	return arri.EmptyMessage{}, nil
 }
 
@@ -171,8 +172,8 @@ type SendErrorParams struct {
 	Message string
 }
 
-func SendError(params SendErrorParams, _ RpcEvent) (arri.EmptyMessage, arri.RpcError) {
-	return arri.EmptyMessage{}, arri.Error(uint32(params.Code), params.Message)
+func SendError(params SendErrorParams, _ RpcEvent) (arri.EmptyMessage, arriserver.RpcError) {
+	return arri.EmptyMessage{}, arriserver.Error(uint32(params.Code), params.Message)
 }
 
 type ObjectWithEveryType struct {
@@ -246,7 +247,7 @@ type ObjectWithEveryType struct {
 	}
 }
 
-func SendObject(params ObjectWithEveryType, _ RpcEvent) (ObjectWithEveryType, arri.RpcError) {
+func SendObject(params ObjectWithEveryType, _ RpcEvent) (ObjectWithEveryType, arriserver.RpcError) {
 	return params, nil
 }
 
@@ -321,7 +322,7 @@ type ObjectWithEveryNullableType struct {
 	}]]]
 }
 
-func SendObjectWithNullableFields(params ObjectWithEveryNullableType, _ RpcEvent) (ObjectWithEveryNullableType, arri.RpcError) {
+func SendObjectWithNullableFields(params ObjectWithEveryNullableType, _ RpcEvent) (ObjectWithEveryNullableType, arriserver.RpcError) {
 	return params, nil
 }
 
@@ -362,7 +363,7 @@ type ObjectWithKebabCaseKeys struct {
 	IsAdmin arri.Option[bool] `key:"is-admin"`
 }
 
-func SendObjectWithKebabCaseKeys(params ObjectWithKebabCaseKeys, _ RpcEvent) (ObjectWithKebabCaseKeys, arri.RpcError) {
+func SendObjectWithKebabCaseKeys(params ObjectWithKebabCaseKeys, _ RpcEvent) (ObjectWithKebabCaseKeys, arriserver.RpcError) {
 	return params, nil
 }
 
@@ -403,7 +404,7 @@ type ObjectWithPascalCaseKeys struct {
 	IsAdmin arri.Option[bool] `key:"IsAdmin"`
 }
 
-func SendObjectWithPascalCaseKeys(params ObjectWithPascalCaseKeys, _ RpcEvent) (ObjectWithPascalCaseKeys, arri.RpcError) {
+func SendObjectWithPascalCaseKeys(params ObjectWithPascalCaseKeys, _ RpcEvent) (ObjectWithPascalCaseKeys, arriserver.RpcError) {
 	return params, nil
 }
 
@@ -444,7 +445,7 @@ type ObjectWithSnakeCaseKeys struct {
 	IsAdmin arri.Option[bool] `key:"is_admin"`
 }
 
-func SendObjectWithSnakeCaseKeys(params ObjectWithSnakeCaseKeys, _ RpcEvent) (ObjectWithSnakeCaseKeys, arri.RpcError) {
+func SendObjectWithSnakeCaseKeys(params ObjectWithSnakeCaseKeys, _ RpcEvent) (ObjectWithSnakeCaseKeys, arriserver.RpcError) {
 	return params, nil
 }
 
@@ -519,7 +520,7 @@ type ObjectWithEveryOptionalType struct {
 	}]
 }
 
-func SendPartialObject(params ObjectWithEveryOptionalType, _ RpcEvent) (ObjectWithEveryOptionalType, arri.RpcError) {
+func SendPartialObject(params ObjectWithEveryOptionalType, _ RpcEvent) (ObjectWithEveryOptionalType, arriserver.RpcError) {
 	return params, nil
 }
 
@@ -529,7 +530,7 @@ type RecursiveObject struct {
 	Value string
 }
 
-func SendRecursiveObject(params RecursiveObject, _ RpcEvent) (RecursiveObject, arri.RpcError) {
+func SendRecursiveObject(params RecursiveObject, _ RpcEvent) (RecursiveObject, arriserver.RpcError) {
 	return params, nil
 }
 
@@ -545,7 +546,7 @@ type RecursiveUnionExternal struct {
 	} `description:"Shape node"`
 }
 
-func SendRecursiveUnionExternal(params RecursiveUnionExternal, _ RpcEvent) (RecursiveUnionExternal, arri.RpcError) {
+func SendRecursiveUnionExternal(params RecursiveUnionExternal, _ RpcEvent) (RecursiveUnionExternal, arriserver.RpcError) {
 	return params, nil
 }
 
@@ -569,7 +570,7 @@ type RecursiveUnionInternal struct {
 	}
 }
 
-func SendRecursiveUnionInternal(params RecursiveUnionInternal, _ RpcEvent) (RecursiveUnionInternal, arri.RpcError) {
+func SendRecursiveUnionInternal(params RecursiveUnionInternal, _ RpcEvent) (RecursiveUnionInternal, arriserver.RpcError) {
 	return params, nil
 }
 
@@ -585,7 +586,7 @@ type RecursiveUnionAdjacent struct {
 	} `description:"Shape node"`
 }
 
-func SendRecursiveUnionAdjacent(params RecursiveUnionAdjacent, _ RpcEvent) (RecursiveUnionAdjacent, arri.RpcError) {
+func SendRecursiveUnionAdjacent(params RecursiveUnionAdjacent, _ RpcEvent) (RecursiveUnionAdjacent, arriserver.RpcError) {
 	return params, nil
 }
 
@@ -604,7 +605,7 @@ type UnionInternalGetRequest struct {
 	Empty *struct{}
 }
 
-func SendUnionInternalGetRequest(params UnionInternalGetRequest, _ RpcEvent) (UnionInternalGetRequest, arri.RpcError) {
+func SendUnionInternalGetRequest(params UnionInternalGetRequest, _ RpcEvent) (UnionInternalGetRequest, arriserver.RpcError) {
 	return params, nil
 }
 
@@ -655,7 +656,7 @@ type UnionVariantShapes struct {
 	}
 }
 
-func SendUnionVariantShapes(params UnionVariantShapes, _ RpcEvent) (UnionVariantShapes, arri.RpcError) {
+func SendUnionVariantShapes(params UnionVariantShapes, _ RpcEvent) (UnionVariantShapes, arriserver.RpcError) {
 	return params, nil
 }
 
@@ -736,7 +737,7 @@ type UnionVariantTypes struct {
 	}
 }
 
-func SendUnionVariantTypes(params UnionVariantTypes, _ RpcEvent) (UnionVariantTypes, arri.RpcError) {
+func SendUnionVariantTypes(params UnionVariantTypes, _ RpcEvent) (UnionVariantTypes, arriserver.RpcError) {
 	return params, nil
 }
 
@@ -749,7 +750,7 @@ type AutoReconnectResponse struct {
 	Message string
 }
 
-func StreamAutoReconnect(params AutoReconnectParams, controller arri.SseController[AutoReconnectResponse], event RpcEvent) arri.RpcError {
+func StreamAutoReconnect(params AutoReconnectParams, controller arriserver.SseController[AutoReconnectResponse], event RpcEvent) arriserver.RpcError {
 	t := time.NewTicker(time.Millisecond)
 	defer t.Stop()
 	var msgCount uint8 = 0
@@ -779,7 +780,7 @@ type StreamHeartbeatDetectionTestResponse struct {
 	Message string
 }
 
-func StreamHeartbeatDetectionTest(params StreamHeartbeatDetectionTestParams, stream arri.SseController[StreamHeartbeatDetectionTestResponse], _ RpcEvent) arri.RpcError {
+func StreamHeartbeatDetectionTest(params StreamHeartbeatDetectionTestParams, stream arriserver.SseController[StreamHeartbeatDetectionTestResponse], _ RpcEvent) arriserver.RpcError {
 	stream.SetHeartbeatInterval(time.Millisecond * 300)
 	stream.SetHeartbeatEnabled(params.HeartbeatEnabled)
 	for i := 0; i < 5; i++ {
@@ -807,10 +808,10 @@ type StreamConnectionErrorTestResponse struct {
 
 func StreamConnectionErrorTest(
 	params StreamConnectionErrorTestParams,
-	controller arri.SseController[StreamConnectionErrorTestResponse],
+	controller arriserver.SseController[StreamConnectionErrorTestResponse],
 	_ RpcEvent,
-) arri.RpcError {
-	return arri.Error(uint32(params.StatusCode), params.StatusMessage)
+) arriserver.RpcError {
+	return arriserver.Error(uint32(params.StatusCode), params.StatusMessage)
 }
 
 type StreamLargeObjectsResponse struct {
@@ -822,7 +823,7 @@ type StreamLargeObjectsResponse struct {
 	}
 }
 
-func StreamLargeObjects(params arri.EmptyMessage, controller arri.SseController[StreamLargeObjectsResponse], _ RpcEvent) arri.RpcError {
+func StreamLargeObjects(params arri.EmptyMessage, controller arriserver.SseController[StreamLargeObjectsResponse], _ RpcEvent) arriserver.RpcError {
 	t := time.NewTicker(time.Millisecond)
 	defer t.Stop()
 	for {
@@ -898,7 +899,7 @@ type ChatMessageUrl = struct {
 	Url       string
 }
 
-func StreamMessages(params ChatMessageParams, controller arri.SseController[ChatMessage], event RpcEvent) arri.RpcError {
+func StreamMessages(params ChatMessageParams, controller arriserver.SseController[ChatMessage], event RpcEvent) arriserver.RpcError {
 	t := time.NewTicker(time.Millisecond)
 	for {
 		select {
@@ -920,14 +921,14 @@ type TestsStreamRetryWithNewCredentialsResponse = struct {
 
 var usedTokens map[string]bool = map[string]bool{}
 
-func StreamRetryWithNewCredentials(_ arri.EmptyMessage, controller arri.SseController[TestsStreamRetryWithNewCredentialsResponse], event RpcEvent) arri.RpcError {
+func StreamRetryWithNewCredentials(_ arri.EmptyMessage, controller arriserver.SseController[TestsStreamRetryWithNewCredentialsResponse], event RpcEvent) arriserver.RpcError {
 	authToken := event.XTestHeader
 	if len(authToken) == 0 {
-		return arri.Error(400, "")
+		return arriserver.Error(400, "")
 	}
 	tokenWasUsed, ok := usedTokens[authToken]
 	if ok && tokenWasUsed {
-		return arri.Error(403, "Token has expired")
+		return arriserver.Error(403, "Token has expired")
 	}
 	usedTokens[authToken] = true
 	t := time.NewTicker(time.Millisecond)
@@ -948,7 +949,7 @@ func StreamRetryWithNewCredentials(_ arri.EmptyMessage, controller arri.SseContr
 	}
 }
 
-func StreamTenEventsThenEnd(_ arri.EmptyMessage, controller arri.SseController[ChatMessage], event RpcEvent) arri.RpcError {
+func StreamTenEventsThenEnd(_ arri.EmptyMessage, controller arriserver.SseController[ChatMessage], event RpcEvent) arriserver.RpcError {
 	t := time.NewTicker(time.Millisecond)
 	defer t.Stop()
 	msgCount := 0
@@ -1022,7 +1023,7 @@ type UserSettings struct {
 	PreferredTheme       string `enum:"dark-mode,light-mode,system"`
 }
 
-func WatchUser(params UsersWatchUserParams, stream arri.SseController[UsersWatchUserResponse], event RpcEvent) arri.RpcError {
+func WatchUser(params UsersWatchUserParams, stream arriserver.SseController[UsersWatchUserResponse], event RpcEvent) arriserver.RpcError {
 	t := time.NewTicker(time.Millisecond)
 	defer t.Stop()
 	msgCount := 0

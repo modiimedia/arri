@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	arri "github.com/modiimedia/arri/languages/go/go-server"
+	arri "github.com/modiimedia/arri/languages/go/go-core"
 )
 
 var options = arri.EncodingOptions{}

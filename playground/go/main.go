@@ -4,18 +4,18 @@ import (
 	"fmt"
 	"net/http"
 
-	arri "github.com/modiimedia/arri/languages/go/go-server"
+	arriserver "github.com/modiimedia/arri/languages/go/go-server"
 )
 
 func main() {
-	app := arri.NewApp(http.DefaultServeMux, arri.AppOptions[arri.DefaultEvent]{
-		OnRequest: func(event *arri.DefaultEvent) arri.RpcError {
+	app := arriserver.NewApp(http.DefaultServeMux, arriserver.AppOptions[arriserver.DefaultEvent]{
+		OnRequest: func(event *arriserver.DefaultEvent) arriserver.RpcError {
 			event.Writer().Header().Add("Access-Control-Allow-Origin", "*")
 			return nil
 		},
-	}, arri.CreateDefaultEvent)
-	arri.Rpc(&app, SayHello, arri.RpcOptions{})
-	app.Run(arri.RunOptions{})
+	}, arriserver.CreateDefaultEvent)
+	arriserver.Rpc(&app, SayHello, arriserver.RpcOptions{})
+	app.Run(arriserver.RunOptions{})
 }
 
 type SayHelloParams struct {
@@ -26,6 +26,6 @@ type SayHelloResponse struct {
 	Message string
 }
 
-func SayHello(params SayHelloParams, event arri.DefaultEvent) (SayHelloResponse, arri.RpcError) {
+func SayHello(params SayHelloParams, event arriserver.DefaultEvent) (SayHelloResponse, arriserver.RpcError) {
 	return SayHelloResponse{Message: fmt.Sprintf("Hello %s", params.Name)}, nil
 }

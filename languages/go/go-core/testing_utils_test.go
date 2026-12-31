@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"time"
 
-	arri "github.com/modiimedia/arri/languages/go/go-server"
+	arri "github.com/modiimedia/arri/languages/go/go-core"
 )
 
 type nestedObject struct {

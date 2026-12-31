@@ -1,8 +1,9 @@
-package arri
+package arriserver
 
 import (
 	"context"
 	"fmt"
+	arri "github.com/modiimedia/arri/languages/go/go-core"
 	"io"
 	"net/http"
 	"reflect"
@@ -12,7 +13,7 @@ import (
 	"time"
 
 	"github.com/iancoleman/strcase"
-	"github.com/modiimedia/arri/languages/go/go-server/utils"
+	"github.com/modiimedia/arri/languages/go/go-core/utils"
 )
 
 type SseController[T any] interface {
@@ -29,7 +30,7 @@ type defaultSseController[T any] struct {
 	writer             http.ResponseWriter
 	request            *http.Request
 	headersSent        bool
-	keyCasing          KeyCasing
+	keyCasing          arri.KeyCasing
 	cancelFunc         context.CancelFunc
 	context            context.Context
 	heartbeatTicker    *time.Ticker
@@ -41,7 +42,7 @@ type defaultSseController[T any] struct {
 	finished bool
 }
 
-func newDefaultSseController[T any](w http.ResponseWriter, r *http.Request, keyCasing KeyCasing, heartbeatInterval time.Duration) *defaultSseController[T] {
+func newDefaultSseController[T any](w http.ResponseWriter, r *http.Request, keyCasing arri.KeyCasing, heartbeatInterval time.Duration) *defaultSseController[T] {
 	rc := http.NewResponseController(w)
 	ctx, cancelFunc := context.WithCancel(r.Context())
 	interval := heartbeatInterval
@@ -126,7 +127,7 @@ func (controller *defaultSseController[T]) Push(message T) RpcError {
 	if !controller.headersSent {
 		controller.startStream()
 	}
-	body, bodyErr := EncodeJSON(message, EncodingOptions{KeyCasing: controller.keyCasing})
+	body, bodyErr := arri.EncodeJSON(message, arri.EncodingOptions{KeyCasing: controller.keyCasing})
 	if bodyErr != nil {
 		return Error(500, bodyErr.Error())
 	}
@@ -177,7 +178,7 @@ func eventStreamRpc[TParams, TResponse any, TEvent Event](app *App[TEvent], serv
 		},
 	)
 	rpcName := rpcNameFromFunctionName(GetFunctionName(handler))
-	encodingOpts := EncodingOptions{
+	encodingOpts := arri.EncodingOptions{
 		KeyCasing: app.options.KeyCasing,
 		MaxDepth:  app.options.MaxDepth,
 	}
@@ -202,18 +203,12 @@ func eventStreamRpc[TParams, TResponse any, TEvent Event](app *App[TEvent], serv
 	paramName := getModelName(rpcName, params.Name(), "Params")
 	hasParams := !utils.IsEmptyMessage(params)
 	if hasParams {
-		paramsDefContext := newTypeDefContext(encodingOpts)
-		paramsSchema, paramsSchemaErr := typeToTypeDef(params, paramsDefContext)
+		paramsSchema, paramsSchemaErr := arri.TypeToTypeDef(params, encodingOpts)
 		if paramsSchemaErr != nil {
 			panic(paramsSchemaErr)
 		}
 		if paramsSchema.Metadata.IsNone() {
 			panic("Procedures cannot accept anonymous structs")
-		}
-		if rpcSchema.Http.Method == HttpMethodGet {
-			if err := validateUrlQueryTypeDef(paramsSchema); err != nil {
-				panic(fmt.Sprintf("error registering %s. GET requests receive params through url query params. %s. use a different http method such as POST for these params", rpcName, err.Error()))
-			}
 		}
 		rpcSchema.Http.Params.Set(paramName)
 		app.definitions.Set(paramName, *paramsSchema)
@@ -227,8 +222,7 @@ func eventStreamRpc[TParams, TResponse any, TEvent Event](app *App[TEvent], serv
 	responseName := getModelName(rpcName, response.Name(), "Response")
 	hasResponse := !utils.IsEmptyMessage(response)
 	if hasResponse {
-		responseDefContext := newTypeDefContext(encodingOpts)
-		responseSchema, responseSchemaErr := typeToTypeDef(response, responseDefContext)
+		responseSchema, responseSchemaErr := arri.TypeToTypeDef(response, encodingOpts)
 		if responseSchemaErr != nil {
 			panic(responseSchemaErr)
 		}
@@ -280,25 +274,15 @@ func eventStreamRpc[TParams, TResponse any, TEvent Event](app *App[TEvent], serv
 			return
 		}
 		if hasParams {
-			switch rpcSchema.Http.Method {
-			case HttpMethodGet:
-				urlValues := r.URL.Query()
-				fromUrlQueryErr := DecodeQueryParams(urlValues, &params, encodingOpts)
-				if fromUrlQueryErr != nil {
-					handleError(false, w, event, fromUrlQueryErr, onError)
-					return
-				}
-			default:
-				b, bErr := io.ReadAll(r.Body)
-				if bErr != nil {
-					handleError(false, w, event, Error(400, bErr.Error()), onError)
-					return
-				}
-				fromJSONErr := DecodeJSON(b, &params, encodingOpts)
-				if fromJSONErr != nil {
-					handleError(false, w, event, fromJSONErr, onError)
-					return
-				}
+			b, bErr := io.ReadAll(r.Body)
+			if bErr != nil {
+				handleError(false, w, event, Error(400, bErr.Error()), onError)
+				return
+			}
+			fromJSONErr := arri.DecodeJSON(b, &params, encodingOpts)
+			if fromJSONErr != nil {
+				handleError(false, w, event, fromJSONErr, onError)
+				return
 			}
 		}
 

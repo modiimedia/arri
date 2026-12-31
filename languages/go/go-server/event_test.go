@@ -1,10 +1,10 @@
-package arri_test
+package arriserver_test
 
 import (
 	"net/http"
 	"testing"
 
-	arri "github.com/modiimedia/arri/languages/go/go-server"
+	arriserver "github.com/modiimedia/arri/languages/go/go-server"
 )
 
 type CustomEvent struct {
@@ -21,10 +21,10 @@ func (e CustomEvent) Writer() http.ResponseWriter {
 }
 
 func TestIsEvent(t *testing.T) {
-	if !arri.IsEvent(arri.DefaultEvent{}) {
+	if !arriserver.IsEvent(arriserver.DefaultEvent{}) {
 		t.Fatal()
 	}
-	if !arri.IsEvent(CustomEvent{}) {
+	if !arriserver.IsEvent(CustomEvent{}) {
 		t.Fatal()
 	}
 }

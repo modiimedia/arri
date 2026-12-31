@@ -1,4 +1,4 @@
-package arri
+package arriserver
 
 import "net/http"
 

@@ -1,14 +1,14 @@
-package arri
+package arriserver
 
 import (
-	"fmt"
+	arri "github.com/modiimedia/arri/languages/go/go-core"
 	"io"
 	"net/http"
 	"reflect"
 	"strings"
 
 	"github.com/iancoleman/strcase"
-	"github.com/modiimedia/arri/languages/go/go-server/utils"
+	"github.com/modiimedia/arri/languages/go/go-core/utils"
 )
 
 type RpcOptions struct {
@@ -23,7 +23,7 @@ func rpc[TParams, TResponse any, TEvent Event](app *App[TEvent], serviceName str
 	handlerType := reflect.TypeOf(handler)
 	rpcSchema, rpcError := ToRpcDef(handler, ArriHttpRpcOptions{})
 	rpcName := rpcNameFromFunctionName(GetFunctionName(handler))
-	encodingOpts := EncodingOptions{
+	encodingOpts := arri.EncodingOptions{
 		KeyCasing: app.options.KeyCasing,
 		MaxDepth:  app.options.MaxDepth,
 	}
@@ -57,18 +57,12 @@ func rpc[TParams, TResponse any, TEvent Event](app *App[TEvent], serviceName str
 	paramsName := getModelName(rpcName, params.Name(), "Params")
 	hasParams := !utils.IsEmptyMessage(params)
 	if hasParams {
-		paramsDefContext := newTypeDefContext(encodingOpts)
-		paramsSchema, paramsSchemaErr := typeToTypeDef(params, paramsDefContext)
+		paramsSchema, paramsSchemaErr := arri.TypeToTypeDef(params, encodingOpts)
 		if paramsSchemaErr != nil {
 			panic(paramsSchemaErr)
 		}
 		if paramsSchema.Metadata.IsNone() {
 			panic("Procedures cannot accept anonymous structs")
-		}
-		if rpcSchema.Http.Method == HttpMethodGet {
-			if err := validateUrlQueryTypeDef(paramsSchema); err != nil {
-				panic(fmt.Sprintf("error registering %s. GET requests receive params through url query params. %s. use a different http method such as POST for these params", rpcName, err.Error()))
-			}
 		}
 		rpcSchema.Http.Params.Set(paramsName)
 		app.definitions.Set(paramsName, *paramsSchema)
@@ -82,8 +76,7 @@ func rpc[TParams, TResponse any, TEvent Event](app *App[TEvent], serviceName str
 	responseName := getModelName(rpcName, response.Name(), "Response")
 	hasResponse := !utils.IsEmptyMessage(response)
 	if hasResponse {
-		responseDefContext := newTypeDefContext(encodingOpts)
-		responseSchema, responseSchemaErr := typeToTypeDef(response, responseDefContext)
+		responseSchema, responseSchemaErr := arri.TypeToTypeDef(response, encodingOpts)
 		if responseSchemaErr != nil {
 			panic(responseSchemaErr)
 		}
@@ -158,25 +151,15 @@ func rpc[TParams, TResponse any, TEvent Event](app *App[TEvent], serviceName str
 			return
 		}
 		if hasParams {
-			switch rpcSchema.Http.Method {
-			case HttpMethodGet:
-				urlValues := r.URL.Query()
-				fromUrlQueryErr := DecodeQueryParams(urlValues, &params, encodingOpts)
-				if fromUrlQueryErr != nil {
-					handleError(false, w, event, fromUrlQueryErr, onError)
-					return
-				}
-			default:
-				b, err := io.ReadAll(r.Body)
-				if err != nil {
-					handleError(false, w, event, Error(400, err.Error()), onError)
-					return
-				}
-				fromJSONErr := DecodeJSON(b, &params, encodingOpts)
-				if fromJSONErr != nil {
-					handleError(false, w, event, fromJSONErr, onError)
-					return
-				}
+			b, err := io.ReadAll(r.Body)
+			if err != nil {
+				handleError(false, w, event, Error(400, err.Error()), onError)
+				return
+			}
+			fromJSONErr := arri.DecodeJSON(b, &params, encodingOpts)
+			if fromJSONErr != nil {
+				handleError(false, w, event, fromJSONErr, onError)
+				return
 			}
 		}
 
@@ -196,9 +179,9 @@ func rpc[TParams, TResponse any, TEvent Event](app *App[TEvent], serviceName str
 		w.WriteHeader(200)
 		var body []byte
 		if hasResponse {
-			json, err := EncodeJSON(response, encodingOpts)
+			json, err := arri.EncodeJSON(response, encodingOpts)
 			if err != nil {
-				handleError(false, w, event, ErrorWithData(500, err.Error(), Some[any](err)), onError)
+				handleError(false, w, event, ErrorWithData(500, err.Error(), arri.Some[any](err)), onError)
 				return
 			}
 			body = json

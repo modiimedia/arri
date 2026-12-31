@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	arri "github.com/modiimedia/arri/languages/go/go-server"
+	arri "github.com/modiimedia/arri/languages/go/go-core"
 )
 
 func TestNullableIsArriModel(t *testing.T) {

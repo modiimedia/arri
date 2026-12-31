@@ -4,8 +4,8 @@ import (
 	"reflect"
 	"testing"
 
-	arri "github.com/modiimedia/arri/languages/go/go-server"
-	"github.com/modiimedia/arri/languages/go/go-server/utils"
+	arri "github.com/modiimedia/arri/languages/go/go-core"
+	"github.com/modiimedia/arri/languages/go/go-core/utils"
 )
 
 type Foo struct {

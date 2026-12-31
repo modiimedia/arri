@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"testing"
 
-	arri "github.com/modiimedia/arri/languages/go/go-server"
+	arri "github.com/modiimedia/arri/languages/go/go-core"
 	"github.com/tidwall/gjson"
 )
 

@@ -1,8 +1,9 @@
-package arri
+package arriserver
 
 import (
 	"flag"
 	"fmt"
+	arri "github.com/modiimedia/arri/languages/go/go-core"
 	"net/http"
 	"os"
 	"time"
@@ -14,28 +15,28 @@ type App[TEvent Event] struct {
 	initializationErrors []error
 	options              AppOptions[TEvent]
 	middleware           []Middleware[TEvent]
-	procedures           *OrderedMap[RpcDef]
-	definitions          *OrderedMap[TypeDef]
+	procedures           *arri.OrderedMap[RpcDef]
+	definitions          *arri.OrderedMap[arri.TypeDef]
 }
 
 func (app *App[TEvent]) GetAppDefinition() AppDef {
-	info := None[AppDefInfo]()
-	name := None[string]()
-	description := None[string]()
-	version := None[string]()
+	info := arri.None[AppDefInfo]()
+	name := arri.None[string]()
+	description := arri.None[string]()
+	version := arri.None[string]()
 
 	if len(app.options.AppName) > 0 {
-		name = Some(app.options.AppName)
+		name = arri.Some(app.options.AppName)
 	}
 	if len(app.options.AppDescription) > 0 {
-		description = Some(app.options.AppDescription)
+		description = arri.Some(app.options.AppDescription)
 	}
 	if len(app.options.AppVersion) > 0 {
-		version = Some(app.options.AppVersion)
+		version = arri.Some(app.options.AppVersion)
 	}
 
 	if name.IsSome() || description.IsSome() || version.IsSome() {
-		info = Some(AppDefInfo{
+		info = arri.Some(AppDefInfo{
 			Name:        name,
 			Description: description,
 			Version:     version,
@@ -54,7 +55,7 @@ func (app *App[TEvent]) Run(options RunOptions) error {
 	defOutput := flag.String("def-out", "", "definition-out")
 	appDefCmd := flag.NewFlagSet("def", flag.ExitOnError)
 	appDefOutput := appDefCmd.String("output", "__definition.json", "output")
-	encodingOptions := EncodingOptions{
+	encodingOptions := arri.EncodingOptions{
 		KeyCasing: app.options.KeyCasing,
 		MaxDepth:  app.options.MaxDepth,
 	}
@@ -77,8 +78,8 @@ func (app *App[TEvent]) Run(options RunOptions) error {
 	return startServer(app, options)
 }
 
-func appDefToFile(appDef AppDef, output string, options EncodingOptions) error {
-	appDefJSON, appDefJSONErr := EncodeJSON(appDef, options)
+func appDefToFile(appDef AppDef, output string, options arri.EncodingOptions) error {
+	appDefJSON, appDefJSONErr := arri.EncodeJSON(appDef, options)
 	if appDefJSONErr != nil {
 		return appDefJSONErr
 	}
@@ -134,7 +135,7 @@ type AppOptions[TEvent Event] struct {
 	// write a description from the generated clients
 	AppDescription string
 	// set the default key casing for all RPC inputs and outputs
-	KeyCasing KeyCasing
+	KeyCasing arri.KeyCasing
 	// max depth that a json input or output can be
 	MaxDepth uint32
 	// if not set it will default to "/procedures"
@@ -156,11 +157,11 @@ func NewApp[TEvent Event](mux *http.ServeMux, options AppOptions[TEvent], create
 		options:              options,
 		initializationErrors: []error{},
 		middleware:           []Middleware[TEvent]{},
-		procedures:           &OrderedMap[RpcDef]{},
-		definitions:          &OrderedMap[TypeDef]{},
+		procedures:           &arri.OrderedMap[RpcDef]{},
+		definitions:          &arri.OrderedMap[arri.TypeDef]{},
 	}
 	defPath := app.options.RpcRoutePrefix + "/__definition"
-	encodingOptions := EncodingOptions{
+	encodingOptions := arri.EncodingOptions{
 		KeyCasing: app.options.KeyCasing,
 		MaxDepth:  app.options.MaxDepth,
 	}
@@ -213,12 +214,12 @@ func NewApp[TEvent Event](mux *http.ServeMux, options AppOptions[TEvent], create
 		response := struct {
 			Title       string
 			Description string
-			Version     Option[string]
+			Version     arri.Option[string]
 			SchemaPath  string
 		}{
 			Title:       app.options.AppName,
 			Description: app.options.AppDescription,
-			Version:     None[string](),
+			Version:     arri.None[string](),
 			SchemaPath:  defPath,
 		}
 		if len(response.Title) == 0 {
@@ -228,14 +229,14 @@ func NewApp[TEvent Event](mux *http.ServeMux, options AppOptions[TEvent], create
 			response.Description = "This server utilizes Arri-RPC. Visit the schema path to see all of the available procedures."
 		}
 		if len(options.AppVersion) > 0 {
-			response.Version = Some(options.AppVersion)
+			response.Version = arri.Some(options.AppVersion)
 		}
 		err = onBeforeResponse(event, response)
 		if err != nil {
 			handleError(false, w, event, err, onError)
 			return
 		}
-		jsonResult, _ := EncodeJSON(response, encodingOptions)
+		jsonResult, _ := arri.EncodeJSON(response, encodingOptions)
 		w.Write(jsonResult)
 		onAfterResponseErr := onAfterResponse(event, response)
 		if onAfterResponseErr != nil {
@@ -259,7 +260,7 @@ func NewApp[TEvent Event](mux *http.ServeMux, options AppOptions[TEvent], create
 		if err != nil {
 			handleError(false, w, event, err, onError)
 		}
-		jsonResult, _ := EncodeJSON(app.GetAppDefinition(), encodingOptions)
+		jsonResult, _ := arri.EncodeJSON(app.GetAppDefinition(), encodingOptions)
 		beforeResponseErr := onBeforeResponse(event, jsonResult)
 		if beforeResponseErr != nil {
 			handleError(false, w, event, beforeResponseErr, onError)
@@ -298,11 +299,11 @@ type DefOptions struct {
 }
 
 func RegisterDef[TEvent Event](app *App[TEvent], input any, options DefOptions) {
-	encodingOpts := EncodingOptions{
+	encodingOpts := arri.EncodingOptions{
 		KeyCasing: app.options.KeyCasing,
 		MaxDepth:  app.options.MaxDepth,
 	}
-	def, err := ToTypeDef(input, encodingOpts)
+	def, err := arri.ToTypeDef(input, encodingOpts)
 	if err != nil {
 		panic(err)
 	}
@@ -310,10 +311,10 @@ func RegisterDef[TEvent Event](app *App[TEvent], input any, options DefOptions) 
 		panic("cannot register anonymous structs as a definition")
 	}
 	if options.IsDeprecated {
-		def.Metadata.Value.IsDeprecated = Some(options.IsDeprecated)
+		def.Metadata.Value.IsDeprecated = arri.Some(options.IsDeprecated)
 	}
 	if len(options.Description) > 0 {
-		def.Metadata.Value.Description = Some(options.Description)
+		def.Metadata.Value.Description = arri.Some(options.Description)
 	}
 	app.definitions.Set(def.Metadata.Unwrap().Id.Unwrap(), *def)
 }

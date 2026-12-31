@@ -1,6 +1,7 @@
-package arri
+package arriserver
 
 import (
+	arri "github.com/modiimedia/arri/languages/go/go-core"
 	"testing"
 	"time"
 )
@@ -8,7 +9,7 @@ import (
 type message struct {
 	Id        string
 	Name      string
-	Email     Nullable[string]
+	Email     arri.Nullable[string]
 	CreatedAt time.Time
 	UpdatedAt time.Time
 	Message   string

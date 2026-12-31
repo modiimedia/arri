@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/iancoleman/strcase"
-	"github.com/modiimedia/arri/languages/go/go-server/utils"
+	"github.com/modiimedia/arri/languages/go/go-core/utils"
 	"github.com/tidwall/gjson"
 )
 

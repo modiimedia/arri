@@ -1,19 +1,20 @@
-package arri
+package arriserver
 
 import (
+	arri "github.com/modiimedia/arri/languages/go/go-core"
 	"strconv"
 )
 
 type RpcError interface {
 	error
 	Code() uint32
-	Data() Option[any]
+	Data() arri.Option[any]
 }
 
 type errorResponse struct {
 	code    uint32
 	message string
-	data    Option[any]
+	data    arri.Option[any]
 }
 
 func (e errorResponse) Error() string {
@@ -24,7 +25,7 @@ func (e errorResponse) Code() uint32 {
 	return e.code
 }
 
-func (e errorResponse) Data() Option[any] {
+func (e errorResponse) Data() arri.Option[any] {
 	return e.data
 }
 
@@ -32,9 +33,9 @@ func RpcErrorToJSON(err RpcError) []byte {
 	output := []byte{}
 	output = append(output, "{\"code\":"+strconv.FormatUint(uint64(err.Code()), 10)...)
 	output = append(output, ",\"message\":"...)
-	AppendNormalizedString(&output, err.Error())
+	arri.AppendNormalizedString(&output, err.Error())
 	if err.Data().IsSome() {
-		dataResult, dataErr := EncodeJSON(err.Data().Unwrap(), EncodingOptions{})
+		dataResult, dataErr := arri.EncodeJSON(err.Data().Unwrap(), arri.EncodingOptions{})
 		if dataErr == nil {
 			output = append(output, ",\"data\":"...)
 			output = append(output, dataResult...)
@@ -103,7 +104,7 @@ func Error(statusCode uint32, message string) errorResponse {
 }
 
 // An Arri RPC error with arbitrary data. If message is empty arri will replace it with a default message based on the status code.
-func ErrorWithData(statusCode uint32, message string, data Option[any]) errorResponse {
+func ErrorWithData(statusCode uint32, message string, data arri.Option[any]) errorResponse {
 	msg := message
 	if len(message) == 0 {
 		defaultMsg, foundDefaultMsg := statusMessages[statusCode]
