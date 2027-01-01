@@ -53,6 +53,9 @@ func Use[T any](app *App[T], middleware Middleware[T]) {
 
 // Runs inner inside every middleware, and returns what the call should send: nil on success.
 func runMiddlewareChain[T any](middlewares []Middleware[T], call *T, inner func() error) *arri.Error {
+	if len(middlewares) == 0 {
+		return errorFromResult(recoverCall(inner))
+	}
 	var dispatch func(index int) *arri.Error
 	dispatch = func(index int) *arri.Error {
 		if index == len(middlewares) {

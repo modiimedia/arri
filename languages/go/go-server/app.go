@@ -3,10 +3,12 @@ package arriserver
 import (
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	arri "github.com/modiimedia/arri/languages/go/go-core"
 )
@@ -85,17 +87,22 @@ type App[T any] struct {
 	reportErrorFn          ErrorReporter
 	exposeUnexpectedErrors bool
 
-	mu          sync.Mutex
+	// guards what's registered. Calls only read it, so they don't wait on each other.
+	mu          sync.RWMutex
 	procedures  []*procedure[T]
 	byName      map[string]*procedure[T]
 	builtIns    map[string]*procedure[T]
 	definitions []namedDefinition
 	middlewares []Middleware[T]
 	transports  []TransportAdapter
-	connections map[*connection[T]]struct{}
 	closeFns    map[int]func(ConnectionCloseEvent)
 	nextCloseFn int
-	state       appState
+
+	// guards connections, and changes of state, so a connection that opens during a shutdown
+	// either is in the shutdown's snapshot or sees the new state
+	connMu      sync.Mutex
+	connections map[*connection[T]]struct{}
+	state       atomic.Int32 // an appState
 }
 
 type namedDefinition struct {
@@ -216,13 +223,17 @@ func (app *App[T]) Transport(adapter TransportAdapter) {
 	}
 	app.transports = append(app.transports, adapter)
 	app.mu.Unlock()
-	adapter.Attach(&transportHost[T]{app: app, adapter: adapter})
+	supported := map[arri.RpcKind]bool{}
+	for _, kind := range kinds {
+		supported[kind] = true
+	}
+	adapter.Attach(&transportHost[T]{app: app, adapter: adapter, supported: supported})
 }
 
 // The registered transport adapters, in registration order
 func (app *App[T]) Transports() []TransportAdapter {
-	app.mu.Lock()
-	defer app.mu.Unlock()
+	app.mu.RLock()
+	defer app.mu.RUnlock()
 	return slices.Clone(app.transports)
 }
 
@@ -243,8 +254,8 @@ func (app *App[T]) OnConnectionClose(listener func(ConnectionCloseEvent)) (remov
 
 // The number of open connections across every transport
 func (app *App[T]) ConnectionCount() int {
-	app.mu.Lock()
-	defer app.mu.Unlock()
+	app.connMu.Lock()
+	defer app.connMu.Unlock()
 	return len(app.connections)
 }
 
@@ -255,10 +266,10 @@ func (app *App[T]) ConnectionCount() int {
 //
 // Long-lived output streams never finish on their own, so give ctx a deadline.
 func (app *App[T]) Shutdown(ctx context.Context) error {
-	app.mu.Lock()
-	app.state = appStopping
+	app.connMu.Lock()
+	app.state.Store(int32(appStopping))
 	connections := app.connectionList()
-	app.mu.Unlock()
+	app.connMu.Unlock()
 	for _, c := range connections {
 		c.goAway("server is shutting down")
 	}
@@ -276,12 +287,14 @@ func (app *App[T]) Shutdown(ctx context.Context) error {
 // Close stops the app immediately: every call in flight is terminated and every connection closed.
 // New calls fail with UNAVAILABLE from then on.
 func (app *App[T]) Close() {
-	app.mu.Lock()
-	app.state = appStopped
+	app.connMu.Lock()
+	app.state.Store(int32(appStopped))
 	// includes connections opened while draining
 	connections := app.connectionList()
+	app.connMu.Unlock()
+	app.mu.RLock()
 	transports := slices.Clone(app.transports)
-	app.mu.Unlock()
+	app.mu.RUnlock()
 	for _, c := range connections {
 		c.shutdown("server stopped")
 	}
@@ -301,14 +314,12 @@ func (app *App[T]) connectionList() []*connection[T] {
 }
 
 func (app *App[T]) isAccepting() bool {
-	app.mu.Lock()
-	defer app.mu.Unlock()
-	return app.state == appRunning
+	return appState(app.state.Load()) == appRunning
 }
 
 func (app *App[T]) getProcedure(name string) *procedure[T] {
-	app.mu.Lock()
-	defer app.mu.Unlock()
+	app.mu.RLock()
+	defer app.mu.RUnlock()
 	if p, ok := app.byName[name]; ok {
 		return p
 	}
@@ -316,15 +327,15 @@ func (app *App[T]) getProcedure(name string) *procedure[T] {
 }
 
 func (app *App[T]) getMiddlewares() []Middleware[T] {
-	app.mu.Lock()
-	defer app.mu.Unlock()
+	app.mu.RLock()
+	defer app.mu.RUnlock()
 	return app.middlewares
 }
 
 // The names of the app's transports that carry kind, in registration order
 func (app *App[T]) transportsSupporting(kind arri.RpcKind) []string {
-	app.mu.Lock()
-	defer app.mu.Unlock()
+	app.mu.RLock()
+	defer app.mu.RUnlock()
 	names := []string{}
 	for _, t := range app.transports {
 		if slices.Contains(t.SupportedKinds(), kind) && !slices.Contains(names, t.Name()) {
@@ -349,51 +360,87 @@ func (app *App[T]) notifyCloseListener(listener func(ConnectionCloseEvent), even
 }
 
 func (app *App[T]) onConnectionClosed(c *connection[T], event ConnectionCloseEvent) {
-	app.mu.Lock()
+	app.connMu.Lock()
 	delete(app.connections, c)
+	app.connMu.Unlock()
+	app.mu.RLock()
+	if len(app.closeFns) == 0 {
+		app.mu.RUnlock()
+		return
+	}
 	listeners := make([]func(ConnectionCloseEvent), 0, len(app.closeFns))
 	for id := 0; id < app.nextCloseFn; id++ {
 		if listener, ok := app.closeFns[id]; ok {
 			listeners = append(listeners, listener)
 		}
 	}
-	app.mu.Unlock()
+	app.mu.RUnlock()
 	for _, listener := range listeners {
 		app.notifyCloseListener(listener, event)
 	}
 }
 
-func (app *App[T]) openConnection(adapter TransportAdapter, sink ConnectionSink) *connection[T] {
-	c := newConnection(app, randomId(), adapter.Name(), adapter.SupportedKinds(), sink)
-	app.mu.Lock()
+func (app *App[T]) openConnection(adapter TransportAdapter, supported map[arri.RpcKind]bool, sink ConnectionSink) *connection[T] {
+	c := newConnection(app, randomId(), adapter.Name(), supported, sink)
+	app.connMu.Lock()
 	app.connections[c] = struct{}{}
-	accepting := app.state == appRunning
-	app.mu.Unlock()
+	accepting := appState(app.state.Load()) == appRunning
+	app.connMu.Unlock()
 	if !accepting {
 		c.goAway("server is shutting down")
 	}
 	return c
 }
 
+// Random bytes for connection ids. crypto/rand costs a system call on some platforms, which showed
+// up in every HTTP call, so the bytes are read 4 KiB at a time. They're still crypto/rand's bytes:
+// only where they wait until they're used changes.
+var idEntropy struct {
+	mu  sync.Mutex
+	buf [4096]byte
+	pos int
+}
+
 // A random v4 UUID: 122 bits of randomness, as the HTTP binding requires of connection ids
 func randomId() string {
 	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		panic(err)
+	idEntropy.mu.Lock()
+	if idEntropy.pos == 0 || idEntropy.pos+len(b) > len(idEntropy.buf) {
+		if _, err := rand.Read(idEntropy.buf[:]); err != nil {
+			idEntropy.mu.Unlock()
+			panic(err)
+		}
+		idEntropy.pos = 0
 	}
+	used := idEntropy.buf[idEntropy.pos : idEntropy.pos+len(b)]
+	copy(b[:], used)
+	clear(used)
+	idEntropy.pos += len(b)
+	idEntropy.mu.Unlock()
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+	var out [36]byte
+	hex.Encode(out[0:8], b[0:4])
+	out[8] = '-'
+	hex.Encode(out[9:13], b[4:6])
+	out[13] = '-'
+	hex.Encode(out[14:18], b[6:8])
+	out[18] = '-'
+	hex.Encode(out[19:23], b[8:10])
+	out[23] = '-'
+	hex.Encode(out[24:36], b[10:16])
+	return string(out[:])
 }
 
 // What an adapter gets when it's attached
 type transportHost[T any] struct {
-	app     *App[T]
-	adapter TransportAdapter
+	app       *App[T]
+	adapter   TransportAdapter
+	supported map[arri.RpcKind]bool
 }
 
 func (h *transportHost[T]) OpenConnection(sink ConnectionSink) Connection {
-	return h.app.openConnection(h.adapter, sink)
+	return h.app.openConnection(h.adapter, h.supported, sink)
 }
 
 func (h *transportHost[T]) Procedure(rpcName string) (ProcedureInfo, bool) {
@@ -405,8 +452,8 @@ func (h *transportHost[T]) Procedure(rpcName string) (ProcedureInfo, bool) {
 }
 
 func (h *transportHost[T]) Procedures() []ProcedureInfo {
-	h.app.mu.Lock()
-	defer h.app.mu.Unlock()
+	h.app.mu.RLock()
+	defer h.app.mu.RUnlock()
 	result := make([]ProcedureInfo, 0, len(h.app.procedures)+len(h.app.builtIns))
 	for _, p := range h.app.procedures {
 		result = append(result, ProcedureInfo{Name: p.name, Kind: p.kind})

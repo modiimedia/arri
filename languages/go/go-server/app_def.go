@@ -37,11 +37,11 @@ type infoDefinition struct {
 //
 // Each procedure's httpPath comes from the app's first [HttpAdapter]. Without one it's left out.
 func (app *App[T]) AppDefinition() ([]byte, error) {
-	app.mu.Lock()
+	app.mu.RLock()
 	procedures := slices.Clone(app.procedures)
 	extra := slices.Clone(app.definitions)
 	transports := slices.Clone(app.transports)
-	app.mu.Unlock()
+	app.mu.RUnlock()
 
 	var httpAdapter *HttpAdapter
 	for _, t := range transports {

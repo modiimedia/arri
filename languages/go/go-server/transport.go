@@ -23,7 +23,8 @@ type TransportAdapter interface {
 	// the key of this transport's entry in the app definition's "transports".
 	Name() string
 	// The procedure kinds this transport carries. Core publishes it in the app definition as the
-	// entry's "supportedKinds", and rejects calls of other kinds with UNIMPLEMENTED.
+	// entry's "supportedKinds", and rejects calls of other kinds with UNIMPLEMENTED. Core reads it
+	// when the transport is registered, so it must not change afterwards.
 	SupportedKinds() []arri.RpcKind
 	// This transport's entry in the app definition's "transports", apart from "supportedKinds":
 	// whatever its clients need to know, such as paths. Encoded with encoding/json, with keys in
@@ -83,6 +84,12 @@ type Connection interface {
 	// Hands a message from the client to core. Returns once the message has been dispatched, not
 	// when the call it belongs to finishes. Messages are handled in the order Receive is called.
 	Receive(msg arri.ClientMessage)
+	// Like Receive, but the call the INVOCATION starts runs on the calling goroutine: it returns
+	// once the call is over, or right away if the call was rejected. For connections that carry a
+	// single call and wait for it anyway (e.g. one HTTP request per call), where starting a
+	// goroutine per call only adds a handoff. Messages for the call can still be passed to Receive
+	// from other goroutines while it runs.
+	RunInvocation(msg *arri.InvocationMessage)
 	// A message from the client could not be used: it failed to parse, or exceeded a size limit.
 	// Pass the request id if it could be recovered so core fails that call rather than leaving it
 	// hanging. Without one, core sends a connection-level ERROR. The connection stays open.

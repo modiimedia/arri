@@ -399,7 +399,14 @@ func (a *HttpAdapter) handleSingleCall(w http.ResponseWriter, r *http.Request, h
 		writeErrorResponse(w, rejection)
 		return
 	}
-	connection.Receive(invocation)
+	// the call runs on this goroutine, so stop it from here if the client goes away meanwhile
+	stopWatching := context.AfterFunc(r.Context(), func() {
+		output.abandon("client disconnected")
+		connection.Close("client disconnected")
+	})
+	connection.RunInvocation(invocation)
+	stopWatching()
+	// the call is over, so the response is normally complete and this returns right away
 	abandonReason := output.wait(r)
 	if abandonReason == "" {
 		abandonReason = "request complete"
@@ -697,22 +704,32 @@ func codecAccept(values []string) string {
 }
 
 func readBody(r *http.Request, maxBytes int64) ([]byte, *arri.Error) {
-	tooLarge := arri.Errorf(arri.CodeMessageTooLarge, "Request body exceeds the limit of %d bytes", maxBytes)
+	tooLarge := func() *arri.Error {
+		return arri.Errorf(arri.CodeMessageTooLarge, "Request body exceeds the limit of %d bytes", maxBytes)
+	}
 	if encoding := r.Header.Get("Content-Encoding"); encoding != "" && strings.ToLower(strings.TrimSpace(encoding)) != "identity" {
 		return nil, arri.Errorf(arri.CodeUnsupportedContentType, "Content-Encoding %q is not supported", encoding)
 	}
 	if r.ContentLength > maxBytes {
-		return nil, tooLarge
+		return nil, tooLarge()
 	}
 	if r.Body == nil || r.ContentLength == 0 {
 		return nil, nil
+	}
+	if r.ContentLength > 0 {
+		// the length is known, so read it in one go. net/http stops the body at Content-Length.
+		body := make([]byte, r.ContentLength)
+		if _, err := io.ReadFull(r.Body, body); err != nil {
+			return nil, arri.Errorf(arri.CodeBadRequest, "failed to read the request body: %v", err)
+		}
+		return body, nil
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
 	if err != nil {
 		return nil, arri.Errorf(arri.CodeBadRequest, "failed to read the request body: %v", err)
 	}
 	if int64(len(body)) > maxBytes {
-		return nil, tooLarge
+		return nil, tooLarge()
 	}
 	if len(body) == 0 {
 		return nil, nil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -129,8 +130,17 @@ func (e *execution[T]) terminate(finalMsg arri.ServerMessage, abortReason *arri.
 	}
 	// like an http.Request's context once ServeHTTP returns, the call's context is done once the
 	// call is over
-	e.cancel(arri.NewError(arri.CodeCancelled, "the call has ended"))
+	e.cancel(errCallEnded)
 	close(e.done)
+}
+
+// The cause of a call's context once the call is over. Shared, since every call that ends normally
+// has the same one.
+var errCallEnded = arri.NewError(arri.CodeCancelled, "the call has ended")
+
+type closeListener struct {
+	id int
+	fn func(ConnectionCloseEvent)
 }
 
 // Core's side of a connection. Owns every call on it, keyed by request id.
@@ -150,23 +160,20 @@ type connection[T any] struct {
 	goingAway atomic.Bool
 	// guarded by mu
 	closeEvent     *ConnectionCloseEvent
-	closeListeners map[int]func(ConnectionCloseEvent)
+	closeListeners []closeListener
 	nextListenerId int
 }
 
-func newConnection[T any](app *App[T], id string, transport string, supported []arri.RpcKind, sink ConnectionSink) *connection[T] {
+// supported is shared by every connection of the transport, and never written to
+func newConnection[T any](app *App[T], id string, transport string, supported map[arri.RpcKind]bool, sink ConnectionSink) *connection[T] {
 	c := &connection[T]{
-		app:            app,
-		id:             id,
-		transport:      transport,
-		sink:           sink,
-		supported:      map[arri.RpcKind]bool{},
-		data:           map[string]any{},
-		calls:          map[string]*execution[T]{},
-		closeListeners: map[int]func(ConnectionCloseEvent){},
-	}
-	for _, kind := range supported {
-		c.supported[kind] = true
+		app:       app,
+		id:        id,
+		transport: transport,
+		sink:      sink,
+		supported: supported,
+		data:      map[string]any{},
+		calls:     map[string]*execution[T]{},
 	}
 	c.callConn = &CallConnection{Id: id, Transport: transport, Data: c.data, conn: c}
 	return c
@@ -185,20 +192,37 @@ func (c *connection[T]) activeCallCount() int {
 }
 
 func (c *connection[T]) Receive(msg arri.ClientMessage) {
+	if started := c.receive(msg); started != nil {
+		go c.run(started)
+	}
+}
+
+func (c *connection[T]) RunInvocation(msg *arri.InvocationMessage) {
+	if started := c.receive(msg); started != nil {
+		c.run(started)
+	}
+}
+
+// Dispatches msg in Receive order. Returns the call msg started, for the caller to run once the
+// lock is released, so messages for that call can be received while it runs.
+func (c *connection[T]) receive(msg arri.ClientMessage) *execution[T] {
 	if c.closed.Load() {
-		return
+		return nil
 	}
 	c.receiveMu.Lock()
 	defer c.receiveMu.Unlock()
+	var started *execution[T]
 	err := recoverCall(func() error {
-		c.dispatch(msg)
+		started = c.dispatch(msg)
 		return nil
 	})
 	if err != nil {
 		// only reachable through a bug in core. Report it without taking the connection down.
 		c.app.reportError(err, ErrorContext{Source: SourceInternal, Connection: c.callConn, Transport: c.transport})
 		c.send(context.Background(), arri.ErrorFrom(err).ToMessage(""))
+		return nil
 	}
+	return started
 }
 
 func (c *connection[T]) ReportInvalidMessage(details InvalidMessageDetails) {
@@ -236,13 +260,8 @@ func (c *connection[T]) Close(reason string) {
 	}
 	event := ConnectionCloseEvent{ConnectionId: c.id, Transport: c.transport, Reason: reason}
 	c.closeEvent = &event
-	listeners := make([]func(ConnectionCloseEvent), 0, len(c.closeListeners))
-	for id := 0; id < c.nextListenerId; id++ {
-		if listener, ok := c.closeListeners[id]; ok {
-			listeners = append(listeners, listener)
-		}
-	}
-	c.closeListeners = map[int]func(ConnectionCloseEvent){}
+	listeners := c.closeListeners
+	c.closeListeners = nil
 	c.mu.Unlock()
 	if len(calls) > 0 {
 		message := reason
@@ -255,7 +274,7 @@ func (c *connection[T]) Close(reason string) {
 		}
 	}
 	for _, listener := range listeners {
-		c.app.notifyCloseListener(listener, event)
+		c.app.notifyCloseListener(listener.fn, event)
 	}
 	c.app.onConnectionClosed(c, event)
 }
@@ -270,11 +289,11 @@ func (c *connection[T]) OnClose(listener func(ConnectionCloseEvent)) func() {
 	}
 	id := c.nextListenerId
 	c.nextListenerId++
-	c.closeListeners[id] = listener
+	c.closeListeners = append(c.closeListeners, closeListener{id: id, fn: listener})
 	return func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		delete(c.closeListeners, id)
+		c.closeListeners = slices.DeleteFunc(c.closeListeners, func(l closeListener) bool { return l.id == id })
 	}
 }
 
@@ -322,15 +341,16 @@ func (c *connection[T]) getCall(reqId string) *execution[T] {
 	return c.calls[reqId]
 }
 
-func (c *connection[T]) dispatch(msg arri.ClientMessage) {
+// Returns the call an INVOCATION started, which the caller runs
+func (c *connection[T]) dispatch(msg arri.ClientMessage) *execution[T] {
 	reqId := arri.ReqIdOf(msg)
 	if !arri.IsValidReqId(reqId) {
 		c.send(context.Background(), arri.Errorf(arri.CodeProtocolError, "%q message has a missing or invalid req-id", msg.Type()).ToMessage(""))
-		return
+		return nil
 	}
 	switch m := msg.(type) {
 	case *arri.InvocationMessage:
-		c.handleInvocation(m)
+		return c.handleInvocation(m)
 	case *arri.StreamStartMessage:
 		c.handleStreamStart(m)
 	case *arri.StreamDataMessage:
@@ -348,28 +368,33 @@ func (c *connection[T]) dispatch(msg arri.ClientMessage) {
 	default:
 		c.send(context.Background(), arri.Errorf(arri.CodeProtocolError, "%q is not a message clients can send", msg.Type()).ToMessage(reqId))
 	}
+	return nil
 }
 
-func (c *connection[T]) handleInvocation(msg *arri.InvocationMessage) {
-	if err := c.startCall(msg); err != nil {
+// Returns the started call, or nil once the client has been told why it was rejected
+func (c *connection[T]) handleInvocation(msg *arri.InvocationMessage) *execution[T] {
+	e, err := c.startCall(msg)
+	if err != nil {
 		c.send(context.Background(), err.ToMessage(msg.ReqId))
+		return nil
 	}
+	return e
 }
 
-// Starts the call, or returns why it was rejected
-func (c *connection[T]) startCall(msg *arri.InvocationMessage) *arri.Error {
+// Registers the call, or returns why it was rejected. The caller runs it.
+func (c *connection[T]) startCall(msg *arri.InvocationMessage) (*execution[T], *arri.Error) {
 	app := c.app
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, exists := c.calls[msg.ReqId]; exists {
 		// the call already using this id keeps going
-		return arri.Errorf(arri.CodeProtocolError, "req-id %q is already in use on this connection", msg.ReqId)
+		return nil, arri.Errorf(arri.CodeProtocolError, "req-id %q is already in use on this connection", msg.ReqId)
 	}
 	if c.goingAway.Load() || !app.isAccepting() {
-		return arri.NewError(arri.CodeUnavailable, "server is not accepting new calls")
+		return nil, arri.NewError(arri.CodeUnavailable, "server is not accepting new calls")
 	}
 	if limit := app.maxConcurrentCalls; limit != nil && len(c.calls) >= *limit {
-		return &arri.Error{
+		return nil, &arri.Error{
 			Code:    arri.CodeRateLimited,
 			Message: fmt.Sprintf("%q would be call %d in progress on this connection, more than the MaxConcurrentCalls limit of %d", msg.RpcName, len(c.calls)+1, *limit),
 			Data:    map[string]int{"limit": *limit},
@@ -377,7 +402,7 @@ func (c *connection[T]) startCall(msg *arri.InvocationMessage) *arri.Error {
 	}
 	proc := app.getProcedure(msg.RpcName)
 	if proc == nil {
-		return arri.Errorf(arri.CodeProcedureNotFound, "procedure %q not found", msg.RpcName)
+		return nil, arri.Errorf(arri.CodeProcedureNotFound, "procedure %q not found", msg.RpcName)
 	}
 	if !c.supported[proc.kind] {
 		data := arri.UnsupportedKindData{
@@ -385,13 +410,13 @@ func (c *connection[T]) startCall(msg *arri.InvocationMessage) *arri.Error {
 			Kind:                proc.kind,
 			AvailableTransports: app.transportsSupporting(proc.kind),
 		}
-		return &arri.Error{Code: arri.CodeUnimplemented, Message: arri.UnsupportedKindMessage(msg.RpcName, data), Data: data}
+		return nil, &arri.Error{Code: arri.CodeUnimplemented, Message: arri.UnsupportedKindMessage(msg.RpcName, data), Data: data}
 	}
 	if !isJsonContentType(msg.ContentType) {
-		return unsupportedContentType(msg.ContentType)
+		return nil, unsupportedContentType(msg.ContentType)
 	}
 	if !acceptsJson(msg.Accept) {
-		return arri.Errorf(arri.CodeNotAcceptable, "cannot produce any of the accepted content types %q", msg.Accept)
+		return nil, arri.Errorf(arri.CodeNotAcceptable, "cannot produce any of the accepted content types %q", msg.Accept)
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	rpcCall := &RpcCall{
@@ -420,8 +445,7 @@ func (c *connection[T]) startCall(msg *arri.InvocationMessage) *arri.Error {
 	}
 	e.call = app.newCall(rpcCall)
 	c.calls[msg.ReqId] = e
-	go c.run(e)
-	return nil
+	return e, nil
 }
 
 func (c *connection[T]) handleStreamStart(msg *arri.StreamStartMessage) {

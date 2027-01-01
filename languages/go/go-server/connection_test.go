@@ -6,6 +6,7 @@ import (
 	"iter"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,7 +26,7 @@ func (t *memoryTransport) SupportedKinds() []arri.RpcKind {
 	}
 	return []arri.RpcKind{arri.KindUnary, arri.KindOutStream, arri.KindInStream, arri.KindDuplexStream}
 }
-func (t *memoryTransport) Describe() map[string]any { return nil }
+func (t *memoryTransport) Describe() map[string]any  { return nil }
 func (t *memoryTransport) Attach(host TransportHost) { t.host = host }
 
 type memorySink struct {
@@ -136,12 +137,17 @@ type testApp struct {
 }
 
 func newTestApp(options AppOptions[testCall]) testApp {
+	return newTestAppWithKinds(options, nil)
+}
+
+// kinds nil means every kind. Core reads them when the transport is registered.
+func newTestAppWithKinds(options AppOptions[testCall], kinds []arri.RpcKind) testApp {
 	options.NewCall = func(call *RpcCall) *testCall { return &testCall{call} }
 	if options.OnError == nil {
 		options.OnError = func(error, ErrorContext) {}
 	}
 	app := NewApp(options)
-	transport := &memoryTransport{}
+	transport := &memoryTransport{kinds: kinds}
 	app.Transport(transport)
 	return testApp{app: app, transport: transport}
 }
@@ -211,8 +217,7 @@ func TestDuplicateRequestId(t *testing.T) {
 }
 
 func TestUnsupportedKind(t *testing.T) {
-	a := newTestApp(AppOptions[testCall]{})
-	a.transport.kinds = []arri.RpcKind{arri.KindUnary}
+	a := newTestAppWithKinds(AppOptions[testCall]{}, []arri.RpcKind{arri.KindUnary})
 	OutStreamRpc(a.app, "count", func(_ arri.EmptyMessage, stream *OutStream[greeting], _ *testCall) error {
 		return nil
 	}, RpcOptions{})
@@ -502,5 +507,59 @@ func TestRegistrationRejectsBadNames(t *testing.T) {
 			}()
 			Rpc(a.app, name, greet, RpcOptions{})
 		}()
+	}
+}
+
+func TestRunInvocationReturnsOnceTheCallIsOver(t *testing.T) {
+	a := newTestApp(AppOptions[testCall]{})
+	var handlerDone atomic.Bool
+	Rpc(a.app, "greet", func(input greeting, call *testCall) (greetingResponse, error) {
+		time.Sleep(20 * time.Millisecond)
+		handlerDone.Store(true)
+		return greet(input, call)
+	}, RpcOptions{})
+	conn, sink := a.connect()
+	conn.RunInvocation(invoke("greet", "1", `{"name":"arri"}`))
+	if !handlerDone.Load() {
+		t.Fatal("RunInvocation returned before the handler finished")
+	}
+	ok, isOk := sink.result(t, "1").(*arri.OkMessage)
+	if !isOk || string(ok.Body) != `{"message":"hello arri"}` {
+		t.Fatalf("unexpected result %s", sink.describe())
+	}
+}
+
+func TestRunInvocationReturnsWhenTheCallIsRejected(t *testing.T) {
+	a := newTestApp(AppOptions[testCall]{})
+	conn, sink := a.connect()
+	conn.RunInvocation(invoke("missing", "1", ``))
+	expectError(t, sink.result(t, "1"), arri.CodeProcedureNotFound)
+}
+
+func TestRunInvocationStillReceivesInput(t *testing.T) {
+	a := newTestApp(AppOptions[testCall]{})
+	started := make(chan struct{})
+	InStreamRpc(a.app, "collect", func(input iter.Seq2[greeting, error], _ *testCall) (greetingResponse, error) {
+		close(started)
+		names := []string{}
+		for item, err := range input {
+			if err != nil {
+				return greetingResponse{}, err
+			}
+			names = append(names, item.Name)
+		}
+		return greetingResponse{Message: strings.Join(names, ",")}, nil
+	}, RpcOptions{})
+	conn, sink := a.connect()
+	go func() {
+		<-started
+		conn.Receive(&arri.StreamStartMessage{ReqId: "1"})
+		conn.Receive(&arri.StreamDataMessage{ReqId: "1", Body: []byte(`{"name":"a"}`)})
+		conn.Receive(&arri.StreamEndMessage{ReqId: "1"})
+	}()
+	conn.RunInvocation(invoke("collect", "1", ``))
+	ok, isOk := sink.result(t, "1").(*arri.OkMessage)
+	if !isOk || string(ok.Body) != `{"message":"a"}` {
+		t.Fatalf("unexpected result %s", sink.describe())
 	}
 }
