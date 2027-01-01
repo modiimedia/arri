@@ -13,6 +13,11 @@ export interface CodegenContext {
     instancePath: string;
     schemaPath: string;
     existingTypeIds: string[];
+    /**
+     * Prepended to a procedure's path in the generated client to get its full name. Set when the
+     * client is generated for a `rootService`.
+     */
+    rpcNamePrefix?: string;
     isOptional?: boolean;
     discriminatorParentId?: string;
     discriminatorKey?: string;

@@ -10,3 +10,6 @@ plugins {
 }
 
 rootProject.name = "arri-codegen-kotlin-reference"
+
+// the client runtime generated clients depend on
+includeBuild("../kotlin-client")
