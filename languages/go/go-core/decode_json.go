@@ -54,9 +54,9 @@ func NewDecoderError(errors []ValidationError) DecoderError {
 }
 
 type ValidationError struct {
-	Message      string
-	InstancePath string
-	SchemaPath   string
+	Message      string `json:"message"`
+	InstancePath string `json:"instancePath"`
+	SchemaPath   string `json:"schemaPath"`
 }
 
 func NewValidationError(message string, instancePath string, schemaPath string) ValidationError {

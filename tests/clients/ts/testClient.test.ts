@@ -33,7 +33,9 @@ import {
     TestClientPrefixed,
 } from './tsClientPrefixed.g';
 
-const baseUrl = 'http://127.0.0.1:2020';
+// ARRI_TEST_PORT lets the tests run against a server on another port, e.g. while developing a server
+const port = Number(process.env.ARRI_TEST_PORT ?? 2020);
+const baseUrl = `http://127.0.0.1:${port}`;
 const headers = {
     'x-test-header': 'test',
 };
@@ -1524,7 +1526,7 @@ describe('browser origins', () => {
         return new Promise((resolve, reject) => {
             const req = httpRequest({
                 hostname: '127.0.0.1',
-                port: 2020,
+                port,
                 path: '/rpcs/arri/ws',
                 headers: {
                     connection: 'Upgrade',
@@ -1566,7 +1568,7 @@ describe('rejected WebSocket connections', () => {
             transport: 'ws',
             dispatchers: [
                 new WsDispatcher({
-                    url: `ws://127.0.0.1:2020/rpcs/arri/ws?reject-connection=${code}`,
+                    url: `ws://127.0.0.1:${port}/rpcs/arri/ws?reject-connection=${code}`,
                 }),
             ],
         });

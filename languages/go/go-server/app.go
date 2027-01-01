@@ -1,320 +1,406 @@
 package arriserver
 
 import (
-	"flag"
+	"context"
+	"crypto/rand"
 	"fmt"
+	"reflect"
+	"slices"
+	"sync"
+
 	arri "github.com/modiimedia/arri/languages/go/go-core"
-	"net/http"
-	"os"
-	"time"
 )
 
-type App[TEvent Event] struct {
-	Mux                  *http.ServeMux
-	createEvent          func(w http.ResponseWriter, r *http.Request) (*TEvent, RpcError)
-	initializationErrors []error
-	options              AppOptions[TEvent]
-	middleware           []Middleware[TEvent]
-	procedures           *arri.OrderedMap[RpcDef]
-	definitions          *arri.OrderedMap[arri.TypeDef]
+// Included in the app definition. Version becomes the generated clients' version, which they send
+// with every call in the client-version header.
+type AppInfo struct {
+	Title       string
+	Description string
+	Version     string
 }
 
-func (app *App[TEvent]) GetAppDefinition() AppDef {
-	info := arri.None[AppDefInfo]()
-	name := arri.None[string]()
-	description := arri.None[string]()
-	version := arri.None[string]()
-
-	if len(app.options.AppName) > 0 {
-		name = arri.Some(app.options.AppName)
-	}
-	if len(app.options.AppDescription) > 0 {
-		description = arri.Some(app.options.AppDescription)
-	}
-	if len(app.options.AppVersion) > 0 {
-		version = arri.Some(app.options.AppVersion)
-	}
-
-	if name.IsSome() || description.IsSome() || version.IsSome() {
-		info = arri.Some(AppDefInfo{
-			Name:        name,
-			Description: description,
-			Version:     version,
-		})
-	}
-
-	return AppDef{
-		SchemaVersion: "0.0.9",
-		Info:          info,
-		Procedures:    *app.procedures,
-		Definitions:   *app.definitions,
-	}
-}
-
-func (app *App[TEvent]) Run(options RunOptions) error {
-	defOutput := flag.String("def-out", "", "definition-out")
-	appDefCmd := flag.NewFlagSet("def", flag.ExitOnError)
-	appDefOutput := appDefCmd.String("output", "__definition.json", "output")
-	encodingOptions := arri.EncodingOptions{
-		KeyCasing: app.options.KeyCasing,
-		MaxDepth:  app.options.MaxDepth,
-	}
-	if len(os.Args) >= 2 {
-		switch os.Args[1] {
-		case "def", "definition":
-			appDefCmd.Parse(os.Args[2:])
-			return appDefToFile(app.GetAppDefinition(), *appDefOutput, encodingOptions)
-		}
-	}
-	if len(os.Args) > 1 {
-		flag.Parse()
-	}
-	if len(*defOutput) > 0 {
-		err := appDefToFile(app.GetAppDefinition(), *defOutput, encodingOptions)
-		if err != nil {
-			return err
-		}
-	}
-	return startServer(app, options)
-}
-
-func appDefToFile(appDef AppDef, output string, options arri.EncodingOptions) error {
-	appDefJSON, appDefJSONErr := arri.EncodeJSON(appDef, options)
-	if appDefJSONErr != nil {
-		return appDefJSONErr
-	}
-	writeFileErr := os.WriteFile(output, appDefJSON, 0644)
-	if writeFileErr != nil {
-		return writeFileErr
-	}
-	return nil
-}
-
-func printServerStartMessages[TEvent Event](app *App[TEvent], port uint32, isHttps bool) {
-	protocol := "http"
-	if isHttps {
-		protocol = "https"
-	}
-	baseUrl := fmt.Sprintf("%v://localhost:%v", protocol, port)
-	fmt.Printf("Starting server at %v\n", baseUrl)
-	if len(app.options.RpcRoutePrefix) > 0 {
-		fmt.Printf("Procedures path: %v%v\n", baseUrl, app.options.RpcRoutePrefix)
-	}
-	defPath := app.options.RpcDefinitionPath
-	if len(defPath) == 0 {
-		defPath = "/__definition"
-	}
-	fmt.Printf("App Definition Path: %v%v\n\n", baseUrl, app.options.RpcRoutePrefix+defPath)
-}
-
-func startServer[TEvent Event](app *App[TEvent], options RunOptions) error {
-	port := options.Port
-	if port == 0 {
-		port = 3000
-	}
-	keyFile := options.KeyFile
-	certFile := options.CertFile
-	if len(keyFile) > 0 && len(certFile) > 0 {
-		printServerStartMessages(app, port, true)
-		return http.ListenAndServeTLS(fmt.Sprintf(":%v", port), certFile, keyFile, app.Mux)
-	}
-	printServerStartMessages(app, port, false)
-	return http.ListenAndServe(fmt.Sprintf(":%v", port), app.Mux)
-}
-
-type RunOptions struct {
-	Port     uint32
-	CertFile string
-	KeyFile  string
-}
-
-type AppOptions[TEvent Event] struct {
-	AppName string
-	// The current app version. Generated clients will send this in the "client-version" header
-	AppVersion string
-	// write a description from the generated clients
-	AppDescription string
-	// set the default key casing for all RPC inputs and outputs
+type AppOptions[T any] struct {
+	// Required. Creates the app's call type for each call. Runs before any middleware.
+	//
+	//	NewCall: func(call *arriserver.RpcCall) *MyCall { return &MyCall{RpcCall: call} },
+	NewCall func(call *RpcCall) *T
+	Info    AppInfo
+	// The key casing of every procedure's input and output. Defaults to camelCase.
 	KeyCasing arri.KeyCasing
-	// max depth that a json input or output can be
+	// How deeply nested input and output may be. Defaults to 200.
 	MaxDepth uint32
-	// if not set it will default to "/procedures"
-	RpcRoutePrefix string
-	// if not set it will default to "/{RpcRoutePrefix}/__definition"
-	RpcDefinitionPath string
-	OnRequest         func(*TEvent) RpcError
-	OnBeforeResponse  func(*TEvent, any) RpcError
-	OnAfterResponse   func(*TEvent, any) RpcError
-	OnError           func(*TEvent, error)
-	// how often to send a heartbeat message over open connections default is 20 seconds
-	HeartbeatInterval time.Duration
+	// How many input stream items a call may have waiting for its handler to read them. A client
+	// that sends more fails the call with RATE_LIMITED, so a slow handler can't be made to buffer
+	// unbounded input. Applies to input and bidirectional streams. Defaults to 1000.
+	// arri.Some(arri.Null[int]()) turns the limit off.
+	MaxQueuedInputItems arri.Option[arri.Nullable[int]]
+	// How many calls a connection may have in progress at once. A call over the limit fails with
+	// RATE_LIMITED before any middleware runs, so one client can't make the server run unbounded
+	// handlers. Defaults to 100. arri.Some(arri.Null[int]()) turns the limit off.
+	//
+	// This counts calls per connection: the calls on one WebSocket, or the input and bidirectional
+	// streams on one HTTP logical connection. Every other HTTP call is its own connection, so this
+	// never limits them. To limit calls per user, or across the server, use middleware.
+	MaxConcurrentCalls arri.Option[arri.Nullable[int]]
+	// Receives errors that mean the server has a bug, wherever they happen: calls that fail with
+	// INTERNAL or OUTPUT_ENCODING_ERROR (which is what any error that isn't an *arri.Error
+	// becomes), transport hooks that fail, close listeners that panic. Defaults to log.Printf.
+	//
+	// Expected failures (NOT_FOUND, INVALID_INPUT, ...) aren't sent here: they're call outcomes,
+	// which middleware can log.
+	OnError ErrorReporter
+	// Send the message (and, for panics, the stack trace) of unexpected errors to clients, instead
+	// of a generic "internal server error". For development only: they can contain anything, e.g.
+	// database details.
+	ExposeUnexpectedErrors bool
+	// Turns off the built-in arri.describe procedure, which serves the app definition. It then
+	// fails with UNIMPLEMENTED, and anything that discovers the API from the server (e.g.
+	// `arri codegen <url>`) needs the definition as a file instead. To keep the definition from the
+	// public but not from your own tools, restrict arri.describe with middleware instead.
+	DisableDiscovery bool
 }
 
-func NewApp[TEvent Event](mux *http.ServeMux, options AppOptions[TEvent], createEvent func(w http.ResponseWriter, r *http.Request) (*TEvent, RpcError)) App[TEvent] {
-	app := App[TEvent]{
-		Mux:                  mux,
-		createEvent:          createEvent,
-		options:              options,
-		initializationErrors: []error{},
-		middleware:           []Middleware[TEvent]{},
-		procedures:           &arri.OrderedMap[RpcDef]{},
-		definitions:          &arri.OrderedMap[arri.TypeDef]{},
-	}
-	defPath := app.options.RpcRoutePrefix + "/__definition"
-	encodingOptions := arri.EncodingOptions{
-		KeyCasing: app.options.KeyCasing,
-		MaxDepth:  app.options.MaxDepth,
-	}
-	if len(app.options.RpcDefinitionPath) > 0 {
-		defPath = app.options.RpcDefinitionPath
-	}
-	onRequest := app.options.OnRequest
-	if onRequest == nil {
-		onRequest = func(t *TEvent) RpcError {
-			return nil
-		}
-	}
-	onBeforeResponse := app.options.OnBeforeResponse
-	if onBeforeResponse == nil {
-		onBeforeResponse = func(t *TEvent, a any) RpcError {
-			return nil
-		}
-	}
-	onAfterResponse := app.options.OnAfterResponse
-	if onAfterResponse == nil {
-		onAfterResponse = func(t *TEvent, a any) RpcError {
-			return nil
-		}
-	}
-	onError := app.options.OnError
-	if onError == nil {
-		onError = func(t *TEvent, err error) {}
-	}
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == "OPTIONS" {
-			handlePreflightRequest(w)
-			return
-		}
-		w.Header().Add("Content-Type", "application/json")
-		event, err := app.createEvent(w, r)
-		if err != nil {
-			handleError(false, w, event, err, onError)
-			return
-		}
-		err = onRequest(event)
-		if err != nil {
-			handleError(false, w, event, err, onError)
-			return
-		}
-		if r.URL.Path != "/" {
-			handleError(false, w, event, Error(404, ""), onError)
-			return
-		}
-		w.WriteHeader(200)
-		response := struct {
-			Title       string
-			Description string
-			Version     arri.Option[string]
-			SchemaPath  string
-		}{
-			Title:       app.options.AppName,
-			Description: app.options.AppDescription,
-			Version:     arri.None[string](),
-			SchemaPath:  defPath,
-		}
-		if len(response.Title) == 0 {
-			response.Title = "Arri-RPC Server"
-		}
-		if len(response.Description) == 0 {
-			response.Description = "This server utilizes Arri-RPC. Visit the schema path to see all of the available procedures."
-		}
-		if len(options.AppVersion) > 0 {
-			response.Version = arri.Some(options.AppVersion)
-		}
-		err = onBeforeResponse(event, response)
-		if err != nil {
-			handleError(false, w, event, err, onError)
-			return
-		}
-		jsonResult, _ := arri.EncodeJSON(response, encodingOptions)
-		w.Write(jsonResult)
-		onAfterResponseErr := onAfterResponse(event, response)
-		if onAfterResponseErr != nil {
-			handleError(true, w, event, onAfterResponseErr, onError)
-			return
-		}
-	})
+// See AppOptions.MaxQueuedInputItems
+const DefaultMaxQueuedInputItems = 1000
 
-	mux.HandleFunc(defPath, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == "OPTIONS" {
-			handlePreflightRequest(w)
-			return
-		}
-		w.Header().Add("Content-Type", "application/json")
-		event, err := app.createEvent(w, r)
-		if err != nil {
-			handleError(false, w, event, err, onError)
-			return
-		}
-		err = onRequest(event)
-		if err != nil {
-			handleError(false, w, event, err, onError)
-		}
-		jsonResult, _ := arri.EncodeJSON(app.GetAppDefinition(), encodingOptions)
-		beforeResponseErr := onBeforeResponse(event, jsonResult)
-		if beforeResponseErr != nil {
-			handleError(false, w, event, beforeResponseErr, onError)
-			return
-		}
-		w.WriteHeader(200)
-		w.Write(jsonResult)
-		err = onAfterResponse(event, jsonResult)
-		if err != nil {
-			handleError(true, w, event, err, onError)
-			return
-		}
-	})
+// See AppOptions.MaxConcurrentCalls
+const DefaultMaxConcurrentCalls = 100
+
+type appState int
+
+const (
+	appRunning appState = iota
+	appStopping
+	appStopped
+)
+
+// An Arri RPC app: its procedures, middleware and transports. T is the app's call type, which
+// handlers and middleware receive (see AppOptions.NewCall).
+type App[T any] struct {
+	newCall                func(call *RpcCall) *T
+	info                   AppInfo
+	encoding               arri.EncodingOptions
+	maxQueuedInputItems    *int
+	maxConcurrentCalls     *int
+	reportErrorFn          ErrorReporter
+	exposeUnexpectedErrors bool
+
+	mu          sync.Mutex
+	procedures  []*procedure[T]
+	byName      map[string]*procedure[T]
+	builtIns    map[string]*procedure[T]
+	definitions []namedDefinition
+	middlewares []Middleware[T]
+	transports  []TransportAdapter
+	connections map[*connection[T]]struct{}
+	closeFns    map[int]func(ConnectionCloseEvent)
+	nextCloseFn int
+	state       appState
+}
+
+type namedDefinition struct {
+	name string
+	def  *arri.TypeDef
+}
+
+// NewApp creates an app. Register procedures with [Rpc], [OutStreamRpc], [InStreamRpc] and
+// [DuplexStreamRpc], middleware with [Use], and transports with [App.Transport].
+func NewApp[T any](options AppOptions[T]) *App[T] {
+	if options.NewCall == nil {
+		panic("arri: AppOptions.NewCall is required. It creates the app's call type for each call, e.g. func(call *arriserver.RpcCall) *MyCall { return &MyCall{RpcCall: call} }")
+	}
+	onError := options.OnError
+	if onError == nil {
+		onError = defaultErrorReporter
+	}
+	app := &App[T]{
+		newCall:                options.NewCall,
+		info:                   options.Info,
+		encoding:               arri.EncodingOptions{KeyCasing: options.KeyCasing, MaxDepth: options.MaxDepth},
+		maxQueuedInputItems:    positiveLimitOption("MaxQueuedInputItems", options.MaxQueuedInputItems, DefaultMaxQueuedInputItems),
+		maxConcurrentCalls:     positiveLimitOption("MaxConcurrentCalls", options.MaxConcurrentCalls, DefaultMaxConcurrentCalls),
+		reportErrorFn:          onError,
+		exposeUnexpectedErrors: options.ExposeUnexpectedErrors,
+		byName:                 map[string]*procedure[T]{},
+		builtIns:               map[string]*procedure[T]{},
+		connections:            map[*connection[T]]struct{}{},
+		closeFns:               map[int]func(ConnectionCloseEvent){},
+	}
+	app.registerBuiltIns(!options.DisableDiscovery)
 	return app
 }
 
-func handleError[TEvent Event](
-	responseSent bool,
-	w http.ResponseWriter,
-	event *TEvent,
-	err RpcError,
-	onError func(*TEvent, error),
-) {
-	onError(event, err)
-	if responseSent {
-		return
+// Resolves an option that null turns off: omitted means the default. Returns nil for off.
+func positiveLimitOption(name string, option arri.Option[arri.Nullable[int]], defaultValue int) *int {
+	if option.IsNone() {
+		return &defaultValue
 	}
-	w.WriteHeader(int(err.Code()))
-	body := RpcErrorToJSON(err)
-	w.Write(body)
+	value := option.Unwrap()
+	if value.IsNull() {
+		return nil
+	}
+	if value.Value <= 0 {
+		panic(fmt.Sprintf("arri: %s must be a positive number, or arri.Some(arri.Null[int]()) for no limit. Got %d.", name, value.Value))
+	}
+	return &value.Value
 }
 
-type DefOptions struct {
-	IsDeprecated bool
-	Description  string
+func (app *App[T]) register(p *procedure[T]) {
+	if !arri.IsValidRpcName(p.name) {
+		panic(fmt.Sprintf("arri: %q is not a valid rpc name", p.name))
+	}
+	if arri.IsReservedRpcName(p.name) {
+		panic(fmt.Sprintf("arri: %q is a reserved rpc name. Names starting with %q are reserved for built-in procedures.", p.name, arri.ReservedRpcNamePrefix))
+	}
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	if _, exists := app.byName[p.name]; exists {
+		panic(fmt.Sprintf("arri: an rpc named %q is already registered", p.name))
+	}
+	app.procedures = append(app.procedures, p)
+	app.byName[p.name] = p
 }
 
-func RegisterDef[TEvent Event](app *App[TEvent], input any, options DefOptions) {
-	encodingOpts := arri.EncodingOptions{
-		KeyCasing: app.options.KeyCasing,
-		MaxDepth:  app.options.MaxDepth,
-	}
-	def, err := arri.ToTypeDef(input, encodingOpts)
+// RegisterDefinition adds a type to the app definition that no procedure references, so generated
+// clients include it too. value's type must be named, since its name becomes the type's name.
+func (app *App[T]) RegisterDefinition(value any) {
+	def, err := arri.TypeToTypeDef(reflect.TypeOf(value), app.encoding)
 	if err != nil {
-		panic(err)
+		panic(fmt.Sprintf("arri: cannot describe %T: %v", value, err))
 	}
 	if def.Metadata.IsNone() || def.Metadata.Unwrap().Id.IsNone() {
-		panic("cannot register anonymous structs as a definition")
+		panic(fmt.Sprintf("arri: RegisterDefinition needs a named type, got %T", value))
 	}
-	if options.IsDeprecated {
-		def.Metadata.Value.IsDeprecated = arri.Some(options.IsDeprecated)
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	app.definitions = append(app.definitions, namedDefinition{name: def.Metadata.Unwrap().Id.Unwrap(), def: def})
+}
+
+// Transport registers a transport adapter. Register every transport before serving calls.
+func (app *App[T]) Transport(adapter TransportAdapter) {
+	kinds := adapter.SupportedKinds()
+	if len(kinds) == 0 {
+		panic(fmt.Sprintf("arri: transport %q must support at least one kind of procedure", adapter.Name()))
 	}
-	if len(options.Description) > 0 {
-		def.Metadata.Value.Description = arri.Some(options.Description)
+	for _, kind := range kinds {
+		if !arri.IsRpcKind(string(kind)) {
+			panic(fmt.Sprintf("arri: transport %q lists an unknown procedure kind: %q", adapter.Name(), kind))
+		}
 	}
-	app.definitions.Set(def.Metadata.Unwrap().Id.Unwrap(), *def)
+	app.mu.Lock()
+	if slices.Contains(app.transports, adapter) {
+		app.mu.Unlock()
+		panic(fmt.Sprintf("arri: transport %q is already registered with this app", adapter.Name()))
+	}
+	app.transports = append(app.transports, adapter)
+	app.mu.Unlock()
+	adapter.Attach(&transportHost[T]{app: app, adapter: adapter})
+}
+
+// The registered transport adapters, in registration order
+func (app *App[T]) Transports() []TransportAdapter {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	return slices.Clone(app.transports)
+}
+
+// OnConnectionClose runs listener whenever any connection closes, on any transport. It runs after
+// the connection's own listeners. Returns a function that removes the listener.
+func (app *App[T]) OnConnectionClose(listener func(ConnectionCloseEvent)) (remove func()) {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	id := app.nextCloseFn
+	app.nextCloseFn++
+	app.closeFns[id] = listener
+	return func() {
+		app.mu.Lock()
+		defer app.mu.Unlock()
+		delete(app.closeFns, id)
+	}
+}
+
+// The number of open connections across every transport
+func (app *App[T]) ConnectionCount() int {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	return len(app.connections)
+}
+
+// Shutdown stops the app gracefully, like http.Server.Shutdown: it stops accepting new calls, sends
+// GOAWAY on every connection, and waits for the calls in flight to finish. Once ctx is done it
+// stops waiting and terminates the calls that are left, and returns ctx's error. Every connection
+// is closed when it returns. New calls fail with UNAVAILABLE from then on.
+//
+// Long-lived output streams never finish on their own, so give ctx a deadline.
+func (app *App[T]) Shutdown(ctx context.Context) error {
+	app.mu.Lock()
+	app.state = appStopping
+	connections := app.connectionList()
+	app.mu.Unlock()
+	for _, c := range connections {
+		c.goAway("server is shutting down")
+	}
+	var waitErr error
+	for _, c := range connections {
+		if err := c.waitIdle(ctx); err != nil {
+			waitErr = err
+			break
+		}
+	}
+	app.Close()
+	return waitErr
+}
+
+// Close stops the app immediately: every call in flight is terminated and every connection closed.
+// New calls fail with UNAVAILABLE from then on.
+func (app *App[T]) Close() {
+	app.mu.Lock()
+	app.state = appStopped
+	// includes connections opened while draining
+	connections := app.connectionList()
+	transports := slices.Clone(app.transports)
+	app.mu.Unlock()
+	for _, c := range connections {
+		c.shutdown("server stopped")
+	}
+	for i := len(transports) - 1; i >= 0; i-- {
+		if stopper, ok := transports[i].(interface{ Stop() }); ok {
+			stopper.Stop()
+		}
+	}
+}
+
+func (app *App[T]) connectionList() []*connection[T] {
+	result := make([]*connection[T], 0, len(app.connections))
+	for c := range app.connections {
+		result = append(result, c)
+	}
+	return result
+}
+
+func (app *App[T]) isAccepting() bool {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	return app.state == appRunning
+}
+
+func (app *App[T]) getProcedure(name string) *procedure[T] {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	if p, ok := app.byName[name]; ok {
+		return p
+	}
+	return app.builtIns[name]
+}
+
+func (app *App[T]) getMiddlewares() []Middleware[T] {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	return app.middlewares
+}
+
+// The names of the app's transports that carry kind, in registration order
+func (app *App[T]) transportsSupporting(kind arri.RpcKind) []string {
+	app.mu.Lock()
+	defer app.mu.Unlock()
+	names := []string{}
+	for _, t := range app.transports {
+		if slices.Contains(t.SupportedKinds(), kind) && !slices.Contains(names, t.Name()) {
+			names = append(names, t.Name())
+		}
+	}
+	return names
+}
+
+func (app *App[T]) reportError(err error, context ErrorContext) {
+	safelyReport(app.reportErrorFn, err, context)
+}
+
+func (app *App[T]) notifyCloseListener(listener func(ConnectionCloseEvent), event ConnectionCloseEvent) {
+	err := recoverCall(func() error {
+		listener(event)
+		return nil
+	})
+	if err != nil {
+		app.reportError(err, ErrorContext{Source: SourceCloseListener, Transport: event.Transport})
+	}
+}
+
+func (app *App[T]) onConnectionClosed(c *connection[T], event ConnectionCloseEvent) {
+	app.mu.Lock()
+	delete(app.connections, c)
+	listeners := make([]func(ConnectionCloseEvent), 0, len(app.closeFns))
+	for id := 0; id < app.nextCloseFn; id++ {
+		if listener, ok := app.closeFns[id]; ok {
+			listeners = append(listeners, listener)
+		}
+	}
+	app.mu.Unlock()
+	for _, listener := range listeners {
+		app.notifyCloseListener(listener, event)
+	}
+}
+
+func (app *App[T]) openConnection(adapter TransportAdapter, sink ConnectionSink) *connection[T] {
+	c := newConnection(app, randomId(), adapter.Name(), adapter.SupportedKinds(), sink)
+	app.mu.Lock()
+	app.connections[c] = struct{}{}
+	accepting := app.state == appRunning
+	app.mu.Unlock()
+	if !accepting {
+		c.goAway("server is shutting down")
+	}
+	return c
+}
+
+// A random v4 UUID: 122 bits of randomness, as the HTTP binding requires of connection ids
+func randomId() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(err)
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// What an adapter gets when it's attached
+type transportHost[T any] struct {
+	app     *App[T]
+	adapter TransportAdapter
+}
+
+func (h *transportHost[T]) OpenConnection(sink ConnectionSink) Connection {
+	return h.app.openConnection(h.adapter, sink)
+}
+
+func (h *transportHost[T]) Procedure(rpcName string) (ProcedureInfo, bool) {
+	p := h.app.getProcedure(rpcName)
+	if p == nil {
+		return ProcedureInfo{}, false
+	}
+	return ProcedureInfo{Name: p.name, Kind: p.kind}, true
+}
+
+func (h *transportHost[T]) Procedures() []ProcedureInfo {
+	h.app.mu.Lock()
+	defer h.app.mu.Unlock()
+	result := make([]ProcedureInfo, 0, len(h.app.procedures)+len(h.app.builtIns))
+	for _, p := range h.app.procedures {
+		result = append(result, ProcedureInfo{Name: p.name, Kind: p.kind})
+	}
+	names := make([]string, 0, len(h.app.builtIns))
+	for name := range h.app.builtIns {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		result = append(result, ProcedureInfo{Name: name, Kind: h.app.builtIns[name].kind})
+	}
+	return result
+}
+
+func (h *transportHost[T]) ReportError(err error, context ErrorContext) {
+	context.Transport = h.adapter.Name()
+	h.app.reportError(err, context)
 }
