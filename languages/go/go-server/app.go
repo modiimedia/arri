@@ -161,9 +161,20 @@ func (app *App[T]) register(p *procedure[T]) {
 	app.byName[p.name] = p
 }
 
-// RegisterDefinition adds a type to the app definition that no procedure references, so generated
-// clients include it too. value's type must be named, since its name becomes the type's name.
-func (app *App[T]) RegisterDefinition(value any) {
+// Metadata for a type registered with [App.RegisterDefinition]
+type DefinitionOptions struct {
+	Description    string
+	IsDeprecated   bool
+	DeprecatedNote string
+}
+
+// RegisterDefinition adds a type to the app definition, so generated clients include it. value's
+// type must be named, since its name becomes the type's name.
+//
+// Use it for a type no procedure references, or to describe a procedure's input or output type:
+// a registered type replaces the definition a procedure produced under the same name, so options
+// such as IsDeprecated show up on it.
+func (app *App[T]) RegisterDefinition(value any, options DefinitionOptions) {
 	def, err := arri.TypeToTypeDef(reflect.TypeOf(value), app.encoding)
 	if err != nil {
 		panic(fmt.Sprintf("arri: cannot describe %T: %v", value, err))
@@ -171,9 +182,20 @@ func (app *App[T]) RegisterDefinition(value any) {
 	if def.Metadata.IsNone() || def.Metadata.Unwrap().Id.IsNone() {
 		panic(fmt.Sprintf("arri: RegisterDefinition needs a named type, got %T", value))
 	}
+	metadata := def.Metadata.Unwrap()
+	if options.Description != "" {
+		metadata.Description = arri.Some(options.Description)
+	}
+	if options.IsDeprecated {
+		metadata.IsDeprecated = arri.Some(true)
+	}
+	if options.DeprecatedNote != "" {
+		metadata.DeprecatedNote = arri.Some(options.DeprecatedNote)
+	}
+	def.Metadata = arri.Some(metadata)
 	app.mu.Lock()
 	defer app.mu.Unlock()
-	app.definitions = append(app.definitions, namedDefinition{name: def.Metadata.Unwrap().Id.Unwrap(), def: def})
+	app.definitions = append(app.definitions, namedDefinition{name: metadata.Id.Unwrap(), def: def})
 }
 
 // Transport registers a transport adapter. Register every transport before serving calls.

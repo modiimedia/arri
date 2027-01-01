@@ -15,7 +15,8 @@ import (
 )
 
 func registerProcedures(app *arriserver.App[Call]) {
-	app.RegisterDefinition(ManuallyAddedModel{})
+	// the TS server marks the type itself deprecated, not only its field
+	app.RegisterDefinition(DeprecatedRpcParams{}, arriserver.DefinitionOptions{IsDeprecated: true})
 	arriserver.Rpc(app, "tests.nested.emptyParamsRequest", EmptyParamsRequest, arriserver.RpcOptions{})
 	arriserver.Rpc(app, "tests.nested.emptyResponseRequest", EmptyResponseRequest, arriserver.RpcOptions{})
 	arriserver.Rpc(app, "tests.callInfo", CallInfoRpc, arriserver.RpcOptions{
@@ -102,6 +103,7 @@ func registerProcedures(app *arriserver.App[Call]) {
 	arriserver.OutStreamRpc(app, "users.watchUser", WatchUser, arriserver.RpcOptions{
 		Description: "Sends the user ten times, then ends the stream",
 	})
+	app.RegisterDefinition(ManuallyAddedModel{}, arriserver.DefinitionOptions{})
 }
 
 func Echo[T any](input T, _ *Call) (T, error) {

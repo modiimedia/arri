@@ -378,7 +378,11 @@ Clients are generated from the app definition, which lists the app's procedures,
 
 You can also get it with `app.AppDefinition()`. Clients can fetch it from the built-in `arri.describe` procedure unless `DisableDiscovery` is set.
 
-Types that no procedure uses can be added with `app.RegisterDefinition(MyType{})`.
+Types that no procedure uses can be added with `app.RegisterDefinition(MyType{}, arriserver.DefinitionOptions{})`. Registering a procedure's input or output type replaces the definition the procedure produced, which is how to give the type itself a description or mark it deprecated:
+
+```go
+app.RegisterDefinition(GetUserParams{}, arriserver.DefinitionOptions{IsDeprecated: true})
+```
 
 ## Shutting Down
 
