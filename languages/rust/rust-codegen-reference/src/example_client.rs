@@ -27,7 +27,7 @@ fn arri_context(config: ArriClientConfig) -> ArriClientContext {
             transports: ExampleClient::transports(),
         },
     )
-    .expect("the client's dispatchers could be set up")
+    .expect("the client could be set up")
 }
 
 #[derive(Clone)]
@@ -39,7 +39,7 @@ pub struct ExampleClient {
 impl ExampleClient {
     /// # Panics
     ///
-    /// If a dispatcher in the config can't be set up (e.g. it has no url). Use
+    /// If the client can't work as configured (e.g. it has no url for its transport). Use
     /// [`ArriClientContext::new`] and [`ExampleClient::from_context`] to handle that error instead.
     pub fn new(config: ArriClientConfig) -> Self {
         Self::from_context(arri_context(config))
@@ -91,7 +91,7 @@ pub struct ExampleClientBooksService {
 impl ExampleClientBooksService {
     /// # Panics
     ///
-    /// If a dispatcher in the config can't be set up (e.g. it has no url). Use
+    /// If the client can't work as configured (e.g. it has no url for its transport). Use
     /// [`ArriClientContext::new`] and [`ExampleClientBooksService::from_context`] to handle that error instead.
     pub fn new(config: ArriClientConfig) -> Self {
         Self::from_context(arri_context(config))

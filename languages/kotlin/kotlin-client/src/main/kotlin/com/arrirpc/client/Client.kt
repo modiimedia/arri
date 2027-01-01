@@ -33,7 +33,9 @@ class ArriClientConfig(
     val transport: String? = null,
     /**
      * Headers sent with every call, resolved again for each call (and each reconnect of an output
-     * stream), e.g. to read a fresh access token
+     * stream), e.g. to read a fresh access token. If it throws, the call fails: with that error if
+     * it's an [ArriClientError], or else with `CONNECTION_ERROR` caused by it (so output streams
+     * retry it).
      */
     val headers: (suspend () -> Map<String, String>)? = null,
     /**
@@ -65,8 +67,9 @@ class ArriClientConfig(
     val dispatchers: List<RpcDispatcher> = emptyList(),
     /**
      * Called with every [ArriClientError] a call fails with, before the call throws it. Not called
-     * when the calling coroutine is cancelled, or for a lost connection an output stream reconnects
-     * after.
+     * for `CANCELLED`, which only comes from this client (the call was cancelled, or the client
+     * closed), when the calling coroutine is cancelled, or for a lost connection an output stream
+     * reconnects after.
      */
     val onError: ((ArriClientError) -> Unit)? = null,
 )
@@ -117,6 +120,11 @@ class ArriClientContext(
     init {
         for (dispatcher in config.dispatchers) dispatchers[dispatcher.transport] = dispatcher
         for (dispatcher in dispatchers.values) dispatcher.setup(dispatcherSetup(dispatcher.transport))
+        // Calls that don't name a transport need one. Without it no call could work, so fail here
+        // rather than on every call
+        val default = config.transport ?: transports.names.firstOrNull(::canUse)
+        require(default != null) { noUsableTransport() }
+        missingDispatcher(default)?.let { throw IllegalArgumentException(it) }
     }
 
     private fun dispatcherSetup(transport: String) =
@@ -134,33 +142,38 @@ class ArriClientContext(
         }
         val usable = transports.names.filter(::canUse)
         usable.firstOrNull { carries(it, kind) }?.let { return it }
-        val first = usable.firstOrNull() ?: throw noUsableTransport()
+        val first = usable.firstOrNull()
+            ?: throw ArriClientError(ErrorCode.UNIMPLEMENTED, message = noUsableTransport())
         throw unsupportedKind(rpcName, first, kind)
     }
 
     /** The dispatcher for a transport, created when first needed */
     fun getDispatcher(transport: String): RpcDispatcher {
         dispatchers[transport]?.let { return it }
-        if ((transport == "http" || transport == "ws") && transport !in transports) {
-            val offered = transports.names
-            throw ArriClientError(
-                ErrorCode.UNIMPLEMENTED,
-                message = "The server doesn't offer the \"$transport\" transport. Its app definition lists ${
-                    if (offered.isEmpty()) "none" else offered.joinToString(", ") { "\"$it\"" }
-                }.",
-            )
-        }
+        missingDispatcher(transport)?.let { throw ArriClientError(ErrorCode.UNIMPLEMENTED, message = it) }
         return dispatchers.computeIfAbsent(transport) {
-            val dispatcher = when (transport) {
-                "http" -> HttpDispatcher()
-                "ws" -> WsDispatcher()
-                else -> throw IllegalStateException(
-                    "No dispatcher for transport \"$transport\". Pass one in the dispatchers option.",
-                )
-            }
+            val dispatcher = if (transport == "http") HttpDispatcher() else WsDispatcher()
             dispatcher.setup(dispatcherSetup(transport))
             dispatcher
         }
+    }
+
+    /** Why this client has no dispatcher for [transport] and can't create one, if it can't */
+    private fun missingDispatcher(transport: String): String? {
+        if (dispatchers.containsKey(transport)) return null
+        if (transport != "http" && transport != "ws") {
+            return "No dispatcher for transport \"$transport\". Pass one in the dispatchers option."
+        }
+        if (transport !in transports) {
+            val offered = transports.names
+            return "The server doesn't offer the \"$transport\" transport. Its app definition lists ${
+                if (offered.isEmpty()) "none" else offered.joinToString(", ") { "\"$it\"" }
+            }."
+        }
+        if (config.baseUrl == null) {
+            return "The \"$transport\" transport needs a baseUrl. Set baseUrl, or pass a dispatcher for it in the dispatchers option."
+        }
+        return null
     }
 
     /**
@@ -182,12 +195,10 @@ class ArriClientContext(
     private fun unsupportedKind(rpcName: String, transport: String, kind: RpcKind) =
         unsupportedKindError(rpcName, transport, kind, transports.names.filter { carries(it, kind) })
 
-    private fun noUsableTransport(): IllegalStateException {
+    private fun noUsableTransport(): String {
         val offered = transports.names
-        return IllegalStateException(
-            if (offered.isEmpty()) "The server's app definition lists no transports"
-            else "This client can't use any of the server's transports (${offered.joinToString(", ") { "\"$it\"" }}). Set baseUrl, or pass a dispatcher for one of them in the dispatchers option.",
-        )
+        return if (offered.isEmpty()) "The server's app definition lists no transports"
+        else "This client can't use any of the server's transports (${offered.joinToString(", ") { "\"$it\"" }}). Set baseUrl, or pass a dispatcher for one of them in the dispatchers option."
     }
 
     /** Cancels every call in progress and closes connections. The client can still be used afterwards. */
@@ -233,12 +244,17 @@ class ArriClientContext(
         var failedAttempts = 0
         reportingErrors {
             while (true) {
-                val call = dispatch(RpcKind.OutStream, codec, headers, transport, reader.lastMsgId, body)
-                val error = readStream(call, codec, collector, onStart = {
-                    failedAttempts = 0
-                    onOpen?.invoke()
-                }, onItem = { msgId -> if (msgId != null) reader.lastMsgId = msgId })
-                    ?: return@reportingErrors
+                val error = try {
+                    val call = dispatch(RpcKind.OutStream, codec, headers, transport, reader.lastMsgId, body)
+                    readStream(call, codec, collector, onStart = {
+                        failedAttempts = 0
+                        onOpen?.invoke()
+                    }, onItem = { msgId -> if (msgId != null) reader.lastMsgId = msgId })
+                        ?: return@reportingErrors
+                } catch (e: ArriClientError) {
+                    // e.g. the headers function failed, which a reconnect may fix like a lost connection
+                    e
+                }
                 if (!autoReconnect || error.code !in RECONNECT_ERROR_CODES) throw error
                 failedAttempts++
                 delay(reconnectDelay(failedAttempts))
@@ -307,7 +323,10 @@ class ArriClientContext(
         }
     }
 
-    /** Resolves the headers, then dispatches the call */
+    /**
+     * Resolves the headers, then dispatches the call. If the headers function throws something
+     * other than an [ArriClientError], the call fails with `CONNECTION_ERROR`, caused by it.
+     */
     private suspend fun dispatch(
         kind: RpcKind,
         codec: ProcedureCodec<*, *>,
@@ -318,7 +337,14 @@ class ArriClientContext(
     ): DispatchedCall {
         val dispatcher = getDispatcher(chooseTransport(kind, codec.rpcName, transport))
         val merged = ArriHeaders()
-        config.headers?.invoke()?.forEach { (key, value) -> merged[key] = value }
+        val clientHeaders = try {
+            config.headers?.invoke()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw toClientError(e)
+        }
+        clientHeaders?.forEach { (key, value) -> merged[key] = value }
         for ((key, value) in headers) merged[key] = value
         return dispatcher.dispatch(
             CallRequest(
@@ -334,12 +360,12 @@ class ArriClientContext(
         )
     }
 
-    /** Calls [ArriClientConfig.onError] with any [ArriClientError] [block] throws */
+    /** Calls [ArriClientConfig.onError] with any [ArriClientError] [block] throws, except `CANCELLED` */
     private suspend inline fun <T> reportingErrors(block: () -> T): T {
         try {
             return block()
         } catch (e: ArriClientError) {
-            config.onError?.invoke(e)
+            if (e.code != ErrorCode.CANCELLED) config.onError?.invoke(e)
             throw e
         }
     }

@@ -68,9 +68,9 @@ The root client holds every service and procedure. Services share the root clien
 | ------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | baseUrl       | `String?`                                   | The server's address. The built-in dispatchers work out their own urls from it and the app definition                                  |
 | transport     | `String?`                                   | The transport every call uses, such as `"http"` or `"ws"`. Defaults to the first transport in the app definition that carries the call |
-| headers       | `FutureOr<Map<String, String>> Function()?` | Headers sent with every call. It runs again before each call and each reconnect                                                        |
+| headers       | `FutureOr<Map<String, String>> Function()?` | Headers sent with every call. It runs again before each call and each reconnect. If it throws, the call fails with `CONNECTION_ERROR` (or the `ArriError` it threw) |
 | dispatchers   | `List<RpcDispatcher>`                       | Dispatchers to use instead of the built-in ones, such as `HttpDispatcher(httpClient: myClient)` or a custom transport                  |
-| onError       | `void Function(ArriError)?`                 | Called with every error a call fails with, except cancellations the caller asked for                                                   |
+| onError       | `void Function(ArriError)?`                 | Called with every error a call fails with, except `CANCELLED` (which only comes from the client: a cancelled call, or `close()`)       |
 | autoReconnect | `bool`                                      | Whether output streams reconnect after the connection is lost. Defaults to `true`                                                      |
 | timeout       | `Duration?`                                 | How long unary calls and input streams wait for their result. Defaults to none                                                         |
 

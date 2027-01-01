@@ -136,3 +136,11 @@ public struct ArriClientError: Error, @unchecked Sendable, CustomStringConvertib
         return ArriClientError(code: .streamClosed, message: "the server already finished the call")
     }
 }
+
+/// A client that can't work as configured, e.g. one without a `baseURL` for its transport. Thrown
+/// when the client is created, so the mistake shows before any call.
+public struct ArriClientSetupError: Error, CustomStringConvertible, Equatable {
+    public let message: String
+    public init(_ message: String) { self.message = message }
+    public var description: String { message }
+}

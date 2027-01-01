@@ -74,12 +74,12 @@ public final class WsDispatcher: ArriDispatcher, @unchecked Sendable {
             url = base + (setup.entry?.string("path") ?? arriDefaultWebSocketPath)
         }
         guard let resolved = url else {
-            throw ArriClientError(code: .unimplemented, message: "The \(transport) transport needs a url, or a baseURL to derive it from")
+            throw ArriClientSetupError("The \(transport) transport needs a url, or a baseURL to derive it from")
         }
         try state.withLock { s in
             if s.isSetUp {
                 if s.url != resolved {
-                    throw ArriClientError(code: .unimplemented, message: "This \(transport) dispatcher is already set up for \(s.url ?? ""), so it can't also be used for \(resolved). Give each client its own dispatcher.")
+                    throw ArriClientSetupError("This \(transport) dispatcher is already set up for \(s.url ?? ""), so it can't also be used for \(resolved). Give each client its own dispatcher.")
                 }
                 return
             }

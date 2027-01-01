@@ -9,7 +9,8 @@ use arri_client::{
     futures::StreamExt,
     reqwest,
     serde_json::{self, json},
-    ArriClientConfig, CallOptions, ErrorCode, OutStreamOptions, WsDispatcher,
+    ArriClientConfig, ArriClientContext, ArriClientContextOptions, CallOptions, ErrorCode,
+    OutStreamOptions, WsDispatcher,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -91,26 +92,39 @@ async fn transports_can_be_chosen_per_call() {
 
 #[tokio::test]
 async fn unknown_transports_fail_with_unimplemented() {
-    let client = client("carrier-pigeon");
+    let client = client("http");
     let err = expect_code(
         client
             .tests
             .nested
-            .empty_params_request(CallOptions::new())
+            .empty_params_request(CallOptions::new().transport("carrier-pigeon"))
             .await,
         ErrorCode::Unimplemented,
     );
     assert!(err.message.contains("carrier-pigeon"), "{}", err.message);
+}
+
+#[test]
+fn clients_that_cannot_use_any_transport_fail_when_created() {
+    let context = |config: ArriClientConfig| {
+        ArriClientContext::new(
+            config,
+            ArriClientContextOptions {
+                client_version: None,
+                transports: TestClient::transports(),
+            },
+        )
+    };
+    // a client-wide transport nobody can dispatch
+    let Err(err) = context(config("carrier-pigeon")) else {
+        panic!("expected an error");
+    };
+    assert!(err.message.contains("carrier-pigeon"), "{}", err.message);
     // clients without a base url can't use the built-in transports
-    let client = TestClient::new(ArriClientConfig::new());
-    expect_code(
-        client
-            .tests
-            .nested
-            .empty_params_request(CallOptions::new())
-            .await,
-        ErrorCode::Unimplemented,
-    );
+    let Err(err) = context(ArriClientConfig::new()) else {
+        panic!("expected an error");
+    };
+    assert!(err.message.contains("Set a base url"), "{}", err.message);
 }
 
 #[tokio::test]

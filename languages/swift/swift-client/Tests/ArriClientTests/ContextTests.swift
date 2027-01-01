@@ -60,9 +60,9 @@ let everyKindTransports = [
     ArriTransportDefinition(name: "ws", json: #"{"path":"/ws","supportedKinds":["unary","out_stream","in_stream","duplex_stream"]}"#),
 ]
 
-func makeContext(_ dispatcher: ScriptedDispatcher, transports: [ArriTransportDefinition] = everyKindTransports, headers: (@Sendable () async -> [String: String])? = nil) throws -> ArriClientContext {
+func makeContext(_ dispatcher: ScriptedDispatcher, transports: [ArriTransportDefinition] = everyKindTransports, headers: (@Sendable () async throws -> [String: String])? = nil, onError: (@Sendable (ArriClientError) -> Void)? = nil) throws -> ArriClientContext {
     return try ArriClientContext(
-        config: ArriClientConfig(headers: headers, dispatchers: [dispatcher]),
+        config: ArriClientConfig(headers: headers, dispatchers: [dispatcher], onError: onError),
         clientVersion: "1",
         transports: transports
     )
@@ -179,6 +179,112 @@ final class ContextTests: XCTestCase {
             XCTAssertEqual(error.message, "\"chat\" is a bidirectional stream, which the server doesn't serve over \"http\". It's available over \"ws\".")
             XCTAssertEqual(error.data, JSON(["transport": "http", "kind": "duplex_stream", "availableTransports": ["ws"]]))
         }
+    }
+
+    func testAClientThatCannotUseAnyTransportFailsWhenItIsCreated() {
+        let http = [ArriTransportDefinition(name: "http", json: #"{"supportedKinds":["unary"]}"#)]
+        func expectSetupError(_ message: String, _ config: ArriClientConfig, _ transports: [ArriTransportDefinition]) {
+            XCTAssertThrowsError(try ArriClientContext(config: config, clientVersion: nil, transports: transports)) { error in
+                XCTAssertEqual(error as? ArriClientSetupError, ArriClientSetupError(message))
+            }
+        }
+        expectSetupError(
+            "This client can't use any of the server's transports (\"http\"). Set baseURL, or pass a dispatcher for one of them in the dispatchers option.",
+            ArriClientConfig(), http
+        )
+        expectSetupError("The server's app definition lists no transports", ArriClientConfig(baseURL: "http://localhost:1"), [])
+        expectSetupError(
+            "The \"http\" transport needs a baseURL. Set baseURL, or pass a dispatcher for it in the dispatchers option.",
+            ArriClientConfig(transport: "http"), http
+        )
+        expectSetupError(
+            "The server doesn't offer the \"ws\" transport. Its app definition lists \"http\".",
+            ArriClientConfig(baseURL: "http://localhost:1", transport: "ws"), http
+        )
+        expectSetupError(
+            "No dispatcher for transport \"tcp\". Pass one in the dispatchers option.",
+            ArriClientConfig(baseURL: "http://localhost:1", transport: "tcp"), http
+        )
+        expectSetupError("The http transport needs a baseURL", ArriClientConfig(dispatchers: [HttpDispatcher()]), http)
+    }
+
+    func testACallOnATransportThisClientCannotUseIsUnimplemented() async throws {
+        let context = try makeContext(ScriptedDispatcher([]))
+        do {
+            let _: EmptyArriModel = try await context.unary(procedure, input: EmptyArriModel(), options: ArriCallOptions(transport: "tcp"))
+            XCTFail("expected an error")
+        } catch let error as ArriClientError {
+            XCTAssertEqual(error.code, .unimplemented)
+            XCTAssertEqual(error.message, "No dispatcher for transport \"tcp\". Pass one in the dispatchers option.")
+        }
+    }
+
+    func testCancelledNeverReachesOnError() async throws {
+        let errors = Locked<[ArriErrorCode]>([])
+        let dispatcher = ScriptedDispatcher([
+            { _, responses in responses.fail(ArriClientError.cancelled("closed")) },
+            streamScript(["1"]) { $0.fail(ArriClientError.cancelled("closed")) },
+            { _, responses in responses.fail(ArriClientError.cancelled("closed")) },
+            { _, responses in responses.fail(ArriClientError(code: .notFound, message: "no")) },
+        ])
+        let context = try makeContext(dispatcher, onError: { error in errors.withLock { $0.append(error.code) } })
+        do {
+            let _: EmptyArriModel = try await context.unary(procedure, input: EmptyArriModel())
+        } catch {}
+        let stream: ArriOutputStream<EmptyArriModel> = context.outStream(procedure, input: EmptyArriModel())
+        do {
+            for try await _ in stream {}
+        } catch {}
+        let input: ArriInputStreamCall<EmptyArriModel, EmptyArriModel> = context.inStream(procedure)
+        do {
+            _ = try await input.result
+        } catch {}
+        XCTAssertEqual(errors.current, [])
+        do {
+            let _: EmptyArriModel = try await context.unary(procedure, input: EmptyArriModel())
+        } catch {}
+        XCTAssertEqual(errors.current, [.notFound])
+    }
+
+    func testAHeadersFunctionThatThrowsFailsTheCallWithConnectionError() async throws {
+        struct NoToken: Error {}
+        let errors = Locked<[ArriErrorCode]>([])
+        let dispatcher = ScriptedDispatcher([])
+        let context = try makeContext(dispatcher, headers: { throw NoToken() }, onError: { error in errors.withLock { $0.append(error.code) } })
+        do {
+            let _: EmptyArriModel = try await context.unary(procedure, input: EmptyArriModel())
+            XCTFail("expected an error")
+        } catch let error as ArriClientError {
+            XCTAssertEqual(error.code, .connectionError)
+            XCTAssertTrue(error.cause is NoToken)
+        }
+        XCTAssertEqual(errors.current, [.connectionError])
+        XCTAssertEqual(dispatcher.requests.current.count, 0)
+        // An ArriClientError picks its own code
+        let unauthenticated = try makeContext(dispatcher, headers: { throw ArriClientError(code: .unauthenticated, message: "log in") })
+        do {
+            let _: EmptyArriModel = try await unauthenticated.unary(procedure, input: EmptyArriModel())
+            XCTFail("expected an error")
+        } catch let error as ArriClientError {
+            XCTAssertEqual(error.code, .unauthenticated)
+        }
+    }
+
+    func testAnOutputStreamReconnectsAfterItsHeadersFunctionFails() async throws {
+        struct RefreshFailed: Error {}
+        let dispatcher = ScriptedDispatcher([streamScript(["1"]) { $0.finish() }])
+        let attempts = Locked(0)
+        let context = try makeContext(dispatcher, headers: {
+            let n = attempts.withLock { n -> Int in n += 1; return n }
+            if n == 1 { throw RefreshFailed() }
+            return ["authorization": "Bearer 2"]
+        })
+        let stream: ArriOutputStream<EmptyArriModel> = context.outStream(procedure, input: EmptyArriModel())
+        var count = 0
+        for try await _ in stream { count += 1 }
+        XCTAssertEqual(count, 1)
+        XCTAssertEqual(attempts.current, 2)
+        XCTAssertEqual(dispatcher.requests.current.map { $0.headers.get("authorization") }, ["Bearer 2"])
     }
 
     func testCallsTimeOut() async throws {

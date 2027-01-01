@@ -98,8 +98,8 @@ class ArriClientContext {
   ///   lists them. Each is set up with its entry from the app definition and [baseUrl] when the
   ///   context is created.
   /// - [onError]: called with every error a call fails with, before the call reports it. Not
-  ///   called when you cancel a call yourself, or for a lost connection an output stream
-  ///   reconnects after.
+  ///   called for `CANCELLED`, which only comes from this client (you cancelled the call, or
+  ///   closed the client), or for a lost connection an output stream reconnects after.
   /// - [autoReconnect]: reconnect output streams that lose their connection (`CONNECTION_ERROR`)
   ///   or that the server can't continue for now (`UNAVAILABLE`). The stream is called again with
   ///   the id of the last item received, and [headers] is called again. Input and bidirectional
@@ -131,6 +131,12 @@ class ArriClientContext {
     for (final dispatcher in _dispatchers.values) {
       dispatcher.setup(_dispatcherSetup(dispatcher.transport));
     }
+    // Calls that don't name a transport need one. Without it no call could work, so fail here
+    // rather than on every call
+    final defaultTransport = _transport ?? _firstUsableTransport();
+    if (defaultTransport == null) throw ArgumentError(_noUsableTransport());
+    final missing = _missingDispatcher(defaultTransport);
+    if (missing != null) throw ArgumentError(missing);
   }
 
   DispatcherSetup _dispatcherSetup(String transport) =>
@@ -151,7 +157,9 @@ class ArriClientContext {
     for (final transport in usable) {
       if (_carries(transport, kind)) return transport;
     }
-    if (usable.isEmpty) throw _noUsableTransport();
+    if (usable.isEmpty) {
+      throw ArriError(ArriErrorCode.unimplemented, message: _noUsableTransport());
+    }
     throw _unsupportedKind(rpcName, usable.first, kind);
   }
 
@@ -160,29 +168,35 @@ class ArriClientContext {
   /// definition's transports that this client can use.
   RpcDispatcher getDispatcher([String? transport]) {
     transport ??= _transport ?? _firstUsableTransport();
+    if (transport == null) {
+      throw ArriError(ArriErrorCode.unimplemented, message: _noUsableTransport());
+    }
     final existing = _dispatchers[transport];
     if (existing != null) return existing;
-    if ((transport == 'http' || transport == 'ws') &&
-        !transports.containsKey(transport)) {
-      final offered = transports.keys.map((t) => '"$t"').join(', ');
-      throw ArriError(
-        ArriErrorCode.unimplemented,
-        message:
-            'The server doesn\'t offer the "$transport" transport. Its app definition lists ${offered.isEmpty ? 'none' : offered}.',
-      );
+    final missing = _missingDispatcher(transport);
+    if (missing != null) {
+      throw ArriError(ArriErrorCode.unimplemented, message: missing);
     }
-    final RpcDispatcher dispatcher = switch (transport) {
-      'http' => HttpDispatcher(),
-      'ws' => WsDispatcher(),
-      _ => throw ArriError(
-          ArriErrorCode.unimplemented,
-          message:
-              'No dispatcher for transport "$transport". Pass one in the dispatchers option.',
-        ),
-    };
+    final dispatcher = transport == 'http' ? HttpDispatcher() : WsDispatcher();
     dispatcher.setup(_dispatcherSetup(transport));
     _dispatchers[transport] = dispatcher;
     return dispatcher;
+  }
+
+  /// Why this client has no dispatcher for [transport] and can't create one, if it can't
+  String? _missingDispatcher(String transport) {
+    if (_dispatchers.containsKey(transport)) return null;
+    if (transport != 'http' && transport != 'ws') {
+      return 'No dispatcher for transport "$transport". Pass one in the dispatchers option.';
+    }
+    if (!transports.containsKey(transport)) {
+      final offered = transports.keys.map((t) => '"$t"').join(', ');
+      return 'The server doesn\'t offer the "$transport" transport. Its app definition lists ${offered.isEmpty ? 'none' : offered}.';
+    }
+    if (_baseUrl == null) {
+      return 'The "$transport" transport needs a baseUrl. Set baseUrl, or pass a dispatcher for it in the dispatchers option.';
+    }
+    return null;
   }
 
   /// Whether the server serves [kind] over [transport], as far as the definition says. Transports
@@ -202,11 +216,11 @@ class ArriClientContext {
     return false;
   }
 
-  String _firstUsableTransport() {
+  String? _firstUsableTransport() {
     for (final transport in transports.keys) {
       if (_canUse(transport)) return transport;
     }
-    throw _noUsableTransport();
+    return null;
   }
 
   ArriError _unsupportedKind(String rpcName, String transport, RpcKind kind) =>
@@ -218,14 +232,16 @@ class ArriClientContext {
             transports.keys.where((t) => _carries(t, kind)).toList(),
       );
 
-  ArriError _noUsableTransport() {
+  String _noUsableTransport() {
     final offered = transports.keys.map((t) => '"$t"').join(', ');
-    return ArriError(
-      ArriErrorCode.unimplemented,
-      message: offered.isEmpty
-          ? "The server's app definition lists no transports"
-          : "This client can't use any of the server's transports ($offered). Set baseUrl, or pass a dispatcher for one of them in the dispatchers option.",
-    );
+    return offered.isEmpty
+        ? "The server's app definition lists no transports"
+        : "This client can't use any of the server's transports ($offered). Set baseUrl, or pass a dispatcher for one of them in the dispatchers option.";
+  }
+
+  /// Passes [error] to `onError`, unless it's `CANCELLED`
+  void _report(ArriError error) {
+    if (error.code != ArriErrorCode.cancelled) _onError?.call(error);
   }
 
   /// Cancel every call in progress and close connections. The client can still be used
@@ -249,7 +265,6 @@ class ArriClientContext {
     Future<void>? abortTrigger,
     String? transport,
   }) async {
-    var isCancelledByCaller = false;
     final TOut output;
     try {
       final call = _dispatch(
@@ -259,15 +274,12 @@ class ArriClientContext {
         transport: transport,
         body: codec.encodeInput(input),
       );
-      _onAbort(abortTrigger, () {
-        isCancelledByCaller = true;
-        call.cancel('abortTrigger completed');
-      });
+      _onAbort(abortTrigger, () => call.cancel('abortTrigger completed'));
       final body = await _withTimeout(_result(call), _timeoutFor(timeout), call);
       output = _decode(codec, body);
     } catch (err) {
       final error = ArriError.from(err);
-      if (!isCancelledByCaller) _onError?.call(error);
+      _report(error);
       throw error;
     }
     return output;
@@ -322,13 +334,7 @@ class ArriClientContext {
       headers: headers,
       transport: transport,
     );
-    var isCancelledByCaller = false;
-    void cancel([String? reason]) {
-      isCancelledByCaller = true;
-      call.cancel(reason);
-    }
-
-    _onAbort(abortTrigger, () => cancel('abortTrigger completed'));
+    _onAbort(abortTrigger, () => call.cancel('abortTrigger completed'));
     // The dispatcher only knows the call was cancelled. send() fails with TIMEOUT, like result
     ArriError? timeoutError;
     final result = _withTimeout(
@@ -338,7 +344,7 @@ class ArriClientContext {
       onTimeout: (error) => timeoutError = error,
     ).then((body) => _decode(codec, body)).catchError((Object err) {
       final error = ArriError.from(err);
-      if (!isCancelledByCaller) _onError?.call(error);
+      _report(error);
       throw error;
     });
     // callers may only look at end(); don't report the failure as unhandled too
@@ -362,7 +368,7 @@ class ArriClientContext {
         return result;
       },
       result: result,
-      cancel: cancel,
+      cancel: call.cancel,
     );
   }
 
@@ -713,7 +719,7 @@ class ArriOutputStream<T> extends Stream<T> {
   void _fail(ArriError error) {
     if (_isFinished) return;
     _call.cancel(error.message);
-    _onClientError?.call(error);
+    if (error.code != ArriErrorCode.cancelled) _onClientError?.call(error);
     _controller.addError(error);
     _finish();
   }

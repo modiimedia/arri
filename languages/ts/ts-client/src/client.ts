@@ -62,8 +62,9 @@ export interface ArriClientConfig {
      */
     dispatchers?: RpcDispatcher[];
     /**
-     * Called with every error a call fails with, before the call reports it. Not called when you
-     * cancel a call yourself, or for a lost connection an output stream reconnects after.
+     * Called with every error a call fails with, before the call reports it. Not called for
+     * `CANCELLED`, which only comes from this client (you cancelled the call, or closed the client),
+     * or for a lost connection an output stream reconnects after.
      */
     onError?: (error: ArriClientError) => void;
     /**
@@ -119,7 +120,8 @@ export interface StreamHooks<TOut> {
      */
     onMessage?: (item: TOut) => void;
     /**
-     * The stream failed. Not called when you cancel the stream yourself.
+     * The stream failed. Not called for `CANCELLED`, which only comes from this client (you
+     * cancelled the stream, or closed the client).
      */
     onError?: (error: ArriClientError) => void;
     /**
@@ -276,6 +278,11 @@ export class ArriClientContext {
         for (const dispatcher of this.dispatchers.values()) {
             dispatcher.setup?.(this.dispatcherSetup(dispatcher.transport));
         }
+        // Calls that don't name a transport need one. Without it no call could work, so fail here
+        // rather than on every call
+        const transport = this.config.transport ?? this.firstUsableTransport();
+        const missing = this.missingDispatcher(transport);
+        if (missing !== undefined) throw new Error(missing);
     }
 
     private dispatcherSetup(transport: string): DispatcherSetup {
@@ -320,35 +327,35 @@ export class ArriClientContext {
         transport ??= this.config.transport ?? this.firstUsableTransport();
         const existing = this.dispatchers.get(transport);
         if (existing) return existing;
-        if (
-            (transport === 'http' || transport === 'ws') &&
-            !(transport in this.transports)
-        ) {
-            const offered = Object.keys(this.transports);
-            throw new ArriClientError('UNIMPLEMENTED', {
-                message: `The server doesn't offer the "${transport}" transport. Its app definition lists ${
-                    offered.length
-                        ? offered.map((t) => `"${t}"`).join(', ')
-                        : 'none'
-                }.`,
-            });
+        const missing = this.missingDispatcher(transport);
+        if (missing !== undefined) {
+            throw new ArriClientError('UNIMPLEMENTED', { message: missing });
         }
-        let dispatcher: RpcDispatcher;
-        switch (transport) {
-            case 'http':
-                dispatcher = new HttpDispatcher();
-                break;
-            case 'ws':
-                dispatcher = new WsDispatcher();
-                break;
-            default:
-                throw new Error(
-                    `No dispatcher for transport "${transport}". Pass one in the dispatchers option.`,
-                );
-        }
+        const dispatcher =
+            transport === 'http' ? new HttpDispatcher() : new WsDispatcher();
         dispatcher.setup?.(this.dispatcherSetup(transport));
         this.dispatchers.set(transport, dispatcher);
         return dispatcher;
+    }
+
+    /** Why this client has no dispatcher for `transport` and can't create one, if it can't */
+    private missingDispatcher(transport: string): string | undefined {
+        if (this.dispatchers.has(transport)) return undefined;
+        if (transport !== 'http' && transport !== 'ws') {
+            return `No dispatcher for transport "${transport}". Pass one in the dispatchers option.`;
+        }
+        if (!(transport in this.transports)) {
+            const offered = Object.keys(this.transports);
+            return `The server doesn't offer the "${transport}" transport. Its app definition lists ${
+                offered.length
+                    ? offered.map((t) => `"${t}"`).join(', ')
+                    : 'none'
+            }.`;
+        }
+        if (this.config.baseUrl === undefined) {
+            return `The "${transport}" transport needs a baseUrl. Set baseUrl, or pass a dispatcher for it in the dispatchers option.`;
+        }
+        return undefined;
     }
 
     /**
@@ -431,7 +438,7 @@ export class ArriClientContext {
             );
         } catch (err) {
             const error = toClientError(err);
-            this.config.onError?.(error);
+            this.report(error);
             throw error;
         }
     }
@@ -479,7 +486,7 @@ export class ArriClientContext {
             (body) => decode(codec, body),
             (err) => {
                 const error = toClientError(err);
-                this.config.onError?.(error);
+                this.report(error);
                 throw error;
             },
         );
@@ -530,6 +537,11 @@ export class ArriClientContext {
         };
     }
 
+    /** Passes `error` to the client's onError, unless it's `CANCELLED` */
+    private report(error: ArriClientError) {
+        if (error.code !== 'CANCELLED') this.config.onError?.(error);
+    }
+
     private timeoutFor(options: CallOptions | undefined): number | undefined {
         return options?.timeoutMs ?? this.config.timeoutMs;
     }
@@ -571,7 +583,12 @@ export class ArriClientContext {
         if (typeof headers !== 'function') {
             return start(toArriHeaders(headers));
         }
-        const resolved = headers();
+        let resolved: MaybePromise<HeaderInput>;
+        try {
+            resolved = headers();
+        } catch (err) {
+            return failedCall(toClientError(err));
+        }
         if (resolved instanceof Promise) {
             return resolved.then((value) => start(toArriHeaders(value)));
         }
@@ -655,8 +672,12 @@ class StreamReader<TOut> implements OutputStream<TOut> {
         try {
             for await (const item of this.read()) onMessage(item);
         } catch (err) {
-            // read() has already reported it, unless nobody was listening
-            if (!this.options.hooks.onError && !this.options.onClientError) {
+            // read() has already reported it, unless nobody was listening. Cancelling isn't an error
+            if (
+                !this.options.hooks.onError &&
+                !this.options.onClientError &&
+                toClientError(err).code !== 'CANCELLED'
+            ) {
                 // eslint-disable-next-line no-console
                 console.error(
                     `[arri] Unhandled error in stream "${this.options.codec.rpcName}". Pass onError to handle it.`,
@@ -702,8 +723,10 @@ class StreamReader<TOut> implements OutputStream<TOut> {
             const error = toClientError(err);
             // a decode failure ends the stream
             this.call.cancel(error.message);
-            this.options.onClientError?.(error);
-            hooks.onError?.(error);
+            if (error.code !== 'CANCELLED') {
+                this.options.onClientError?.(error);
+                hooks.onError?.(error);
+            }
             throw error;
         } finally {
             hooks.onClose?.();

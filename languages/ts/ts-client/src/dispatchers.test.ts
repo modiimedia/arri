@@ -831,6 +831,88 @@ describe.each(['http', 'ws'] as const)('%s dispatcher', (transport) => {
         expect(onError.mock.calls[0]![0]).toMatchObject({ code: 'NOT_FOUND' });
     });
 
+    test('the client onError hook is not called for cancelled calls', async () => {
+        const onError = vi.fn();
+        const { ctx } = await setup(transport, undefined, { onError });
+        const controller = new AbortController();
+        const call = ctx.unary(json('waitForever'), undefined, {
+            signal: controller.signal,
+        });
+        await sleep(20);
+        controller.abort();
+        await expectError(call, { code: 'CANCELLED' });
+        const input = ctx.inStream(json<Num, Num>('sum'));
+        await input.send({ n: 1 });
+        input.cancel();
+        await expectError(input.result, { code: 'CANCELLED' });
+        const streamOnError = vi.fn();
+        const stream = ctx.outStream(json<undefined, Num>('tick'), undefined, {
+            signal: controller.signal,
+            onError: streamOnError,
+        });
+        await expectError(
+            (async () => {
+                for await (const _ of stream) {
+                    // nothing
+                }
+            })(),
+            { code: 'CANCELLED' },
+        );
+        expect(streamOnError).not.toHaveBeenCalled();
+        expect(onError).not.toHaveBeenCalled();
+    });
+
+    test('a headers function that throws fails the call with CONNECTION_ERROR', async () => {
+        const { ctx: base, port } = await setup(transport);
+        await base.close();
+        const onError = vi.fn();
+        const cause = new Error('no token');
+        for (const headers of [
+            () => {
+                throw cause;
+            },
+            () => Promise.reject(cause),
+        ]) {
+            const ctx = new ArriClientContext(
+                {
+                    baseUrl: `http://127.0.0.1:${port}`,
+                    transport,
+                    headers,
+                    onError,
+                },
+                { transports: servedTransports },
+            );
+            cleanup.push(() => ctx.close());
+            const err = await ctx
+                .unary(json('whoami'), undefined)
+                .catch((e: unknown) => e as ArriClientError);
+            expect(err).toMatchObject({
+                code: 'CONNECTION_ERROR',
+                message: 'no token',
+            });
+            expect((err as ArriClientError).cause).toBe(cause);
+        }
+        expect(onError).toHaveBeenCalledTimes(2);
+        // An ArriClientError picks its own code
+        const ctx = new ArriClientContext(
+            {
+                baseUrl: `http://127.0.0.1:${port}`,
+                transport,
+                headers: () => {
+                    throw new ArriClientError('UNAUTHENTICATED', {
+                        message: 'log in again',
+                    });
+                },
+            },
+            { transports: servedTransports },
+        );
+        cleanup.push(() => ctx.close());
+        await expectError(ctx.unary(json('whoami'), undefined), {
+            code: 'UNAUTHENTICATED',
+            message: 'log in again',
+        });
+    });
+
     test('an unreachable server is a CONNECTION_ERROR', async () => {
         const ctx = new ArriClientContext(
             {
@@ -1512,20 +1594,44 @@ describe('transports the app definition lists', () => {
         expect(sockets).toBe(0);
     });
 
-    test('an empty definition lists none', async () => {
+    test('an empty definition lists none', () => {
+        expect(
+            () =>
+                new ArriClientContext(
+                    { baseUrl: 'http://example.test' },
+                    { transports: {} },
+                ),
+        ).toThrow("The server's app definition lists no transports");
+        expect(
+            () =>
+                new ArriClientContext(
+                    { baseUrl: 'http://example.test', transport: 'http' },
+                    { transports: {} },
+                ),
+        ).toThrow(
+            'The server doesn\'t offer the "http" transport. Its app definition lists none.',
+        );
+    });
+
+    test('a call on a transport the server does not offer fails with UNIMPLEMENTED', async () => {
         const ctx = new ArriClientContext(
             { baseUrl: 'http://example.test' },
-            { transports: {} },
+            { transports: { ws: everyKind } },
         );
-        await expectError(ctx.unary(json<Num, Num>('echo'), { n: 1 }), {
-            message: "The server's app definition lists no transports",
-        });
         await expectError(
             ctx.unary(json<Num, Num>('echo'), { n: 1 }, { transport: 'http' }),
             {
                 code: 'UNIMPLEMENTED',
                 message:
-                    'The server doesn\'t offer the "http" transport. Its app definition lists none.',
+                    'The server doesn\'t offer the "http" transport. Its app definition lists "ws".',
+            },
+        );
+        await expectError(
+            ctx.unary(json<Num, Num>('echo'), { n: 1 }, { transport: 'tcp' }),
+            {
+                code: 'UNIMPLEMENTED',
+                message:
+                    'No dispatcher for transport "tcp". Pass one in the dispatchers option.',
             },
         );
     });
@@ -1909,14 +2015,29 @@ describe('choosing a transport', () => {
         expect(calls).toEqual(['ws unary']);
     });
 
-    test("a client that can't use any of the server's transports says so", async () => {
-        const ctx = new ArriClientContext(
-            {},
-            { transports: { tcp: everyKind } },
-        );
-        const [error] = await callEach(ctx, ['unary']);
-        expect(error!.message).toBe(
+    test("a client that can't use any of the server's transports fails when it's created", () => {
+        expect(
+            () => new ArriClientContext({}, { transports: { tcp: everyKind } }),
+        ).toThrow(
             'This client can\'t use any of the server\'s transports ("tcp"). Set baseUrl, or pass a dispatcher for one of them in the dispatchers option.',
+        );
+        expect(
+            () =>
+                new ArriClientContext(
+                    { transport: 'http' },
+                    { transports: { http: everyKind } },
+                ),
+        ).toThrow(
+            'The "http" transport needs a baseUrl. Set baseUrl, or pass a dispatcher for it in the dispatchers option.',
+        );
+        expect(
+            () =>
+                new ArriClientContext(
+                    { baseUrl: 'http://example.test', transport: 'tcp' },
+                    { transports: { http: everyKind } },
+                ),
+        ).toThrow(
+            'No dispatcher for transport "tcp". Pass one in the dispatchers option.',
         );
     });
 });

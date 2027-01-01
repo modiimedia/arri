@@ -280,14 +280,53 @@ void main() {
             isA<ArriError>().having((e) => e.code, 'code', 'UNIMPLEMENTED')),
       );
     });
-    test("a client that can't use any transport says so", () {
+    test("a client that can't use any transport fails when it's created", () {
+      void expectArgumentError(void Function() create, String message) =>
+          expect(
+            create,
+            throwsA(isA<ArgumentError>()
+                .having((e) => e.message, 'message', equals(message))),
+          );
+      expectArgumentError(
+        () => context({
+          'http': {'supportedKinds': everyKind},
+        }, baseUrl: null),
+        'This client can\'t use any of the server\'s transports ("http"). Set baseUrl, or pass a dispatcher for one of them in the dispatchers option.',
+      );
+      expectArgumentError(
+        () => context({}),
+        "The server's app definition lists no transports",
+      );
+      expectArgumentError(
+        () => context({
+          'http': {'supportedKinds': everyKind},
+        }, transport: 'http', baseUrl: null),
+        'The "http" transport needs a baseUrl. Set baseUrl, or pass a dispatcher for it in the dispatchers option.',
+      );
+      expectArgumentError(
+        () => context({
+          'http': {'supportedKinds': everyKind},
+        }, transport: 'ws'),
+        'The server doesn\'t offer the "ws" transport. Its app definition lists "http".',
+      );
+      expectArgumentError(
+        () => context({
+          'http': {'supportedKinds': everyKind},
+        }, transport: 'tcp'),
+        'No dispatcher for transport "tcp". Pass one in the dispatchers option.',
+      );
+    });
+    test("a call on a transport this client can't use fails with UNIMPLEMENTED",
+        () async {
       final ctx = context({
         'http': {'supportedKinds': everyKind},
-      }, baseUrl: null);
-      expect(
-        () => ctx.chooseTransport(RpcKind.unary, 'a'),
+      });
+      await expectLater(
+        ctx.unary(stringCodec, 'a', transport: 'tcp'),
         throwsA(isA<ArriError>()
-            .having((e) => e.message, 'message', contains('Set baseUrl'))),
+            .having((e) => e.code, 'code', 'UNIMPLEMENTED')
+            .having((e) => e.message, 'message',
+                'No dispatcher for transport "tcp". Pass one in the dispatchers option.')),
       );
     });
     test("built-in transports the server doesn't list fail without connecting",
@@ -334,18 +373,24 @@ void main() {
       ArriClientContext(
         baseUrl: 'http://a',
         dispatchers: [dispatcher],
-        transports: {},
+        transports: {
+          'ws': {'supportedKinds': everyKind},
+        },
       );
       ArriClientContext(
         baseUrl: 'http://a',
         dispatchers: [dispatcher],
-        transports: {},
+        transports: {
+          'ws': {'supportedKinds': everyKind},
+        },
       );
       expect(
         () => ArriClientContext(
           baseUrl: 'http://b',
           dispatchers: [dispatcher],
-          transports: {},
+          transports: {
+          'ws': {'supportedKinds': everyKind},
+        },
         ),
         throwsStateError,
       );
@@ -418,6 +463,54 @@ void main() {
       dispatcher.calls.last.fail(const ArriError('NOT_FOUND'));
       await expectLater(failing, throwsA(isA<ArriError>()));
       expect(errors.map((e) => e.code), equals(['NOT_FOUND']));
+    });
+    test('CANCELLED never reaches onError, e.g. when the client is closed',
+        () async {
+      final errors = <ArriError>[];
+      final dispatcher = FakeDispatcher();
+      final ctx = fakeContext(dispatcher, onError: errors.add);
+      final unary = ctx.unary(stringCodec, 'a');
+      final input = ctx.inStream(stringCodec);
+      final output = ctx.outStream(stringCodec, 'a');
+      for (final call in dispatcher.calls) {
+        call.fail(const ArriError('CANCELLED'));
+      }
+      final isCancelled =
+          throwsA(isA<ArriError>().having((e) => e.code, 'code', 'CANCELLED'));
+      await expectLater(unary, isCancelled);
+      await expectLater(input.result, isCancelled);
+      await expectLater(output.toList(), isCancelled);
+      expect(errors, isEmpty);
+    });
+    test('a headers function that throws fails the call with CONNECTION_ERROR',
+        () async {
+      final cause = StateError('no token');
+      for (final headers in <ArriHeadersFn>[
+        () => throw cause,
+        () async => throw cause,
+      ]) {
+        final errors = <ArriError>[];
+        final dispatcher = FakeDispatcher();
+        final ctx =
+            fakeContext(dispatcher, headers: headers, onError: errors.add);
+        await expectLater(
+          ctx.unary(stringCodec, 'a'),
+          throwsA(isA<ArriError>()
+              .having((e) => e.code, 'code', 'CONNECTION_ERROR')
+              .having((e) => e.cause, 'cause', same(cause))),
+        );
+        expect(dispatcher.calls, isEmpty);
+        expect(errors.map((e) => e.code), equals(['CONNECTION_ERROR']));
+      }
+      // An ArriError picks its own code
+      final ctx = fakeContext(
+        FakeDispatcher(),
+        headers: () => throw const ArriError('UNAUTHENTICATED'),
+      );
+      await expectLater(
+        ctx.unary(stringCodec, 'a'),
+        throwsA(isA<ArriError>().having((e) => e.code, 'code', 'UNAUTHENTICATED')),
+      );
     });
   });
 

@@ -82,11 +82,11 @@ await client.close()
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | baseURL       | Where the server is. The built-in `http` and `ws` dispatchers need it                                                                                                                             |
 | transport     | The transport every call uses unless it says otherwise. Calls fail with `UNIMPLEMENTED` rather than switch if it can't carry them. Defaults to the first transport in the app definition that can |
-| headers       | An async closure returning headers for each call                                                                                                                                                  |
+| headers       | An async closure returning headers for each call. If it throws, the call fails with `CONNECTION_ERROR` (or the `ArriClientError` it threw)                                                        |
 | timeout       | How long unary calls and input streams may take. `.milliseconds(n)` or `.disabled`. No timeout by default                                                                                         |
 | idleTimeout   | How long a connection with no calls stays open. Defaults to 60 seconds; `.disabled` keeps it open                                                                                                 |
 | autoReconnect | Whether output streams reconnect after the connection drops. Defaults to `true`                                                                                                                   |
-| onError       | Called with every error a call throws                                                                                                                                                             |
+| onError       | Called with every error a call throws, except `CANCELLED` (which only comes from the client: a cancelled call or task, or `close()`)                                                              |
 | dispatchers   | Dispatchers to use in place of the built-in ones, or for transports of your own. See [Transports](#transports)                                                                                    |
 
 Each service can also be created on its own. Services created from the same `ArriClientContext` share its configuration and connections.

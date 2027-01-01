@@ -14,8 +14,10 @@ public struct ArriClientConfig: Sendable {
     /// kind.
     public var transport: String?
     /// Computes the headers sent with every call. It runs again for each call (and each reconnect of
-    /// an output stream), so it can return a fresh access token.
-    public var headers: (@Sendable () async -> [String: String])?
+    /// an output stream), so it can return a fresh access token. If it throws, the call fails: with
+    /// that error if it's an ``ArriClientError``, or else with `CONNECTION_ERROR` caused by it (so
+    /// output streams retry it).
+    public var headers: (@Sendable () async throws -> [String: String])?
     /// How long the built-in transports keep a connection open with no calls in progress: the
     /// WebSocket, and the HTTP logical connection that input and bidirectional streams use. The next
     /// call opens a new one. Defaults to 60 seconds. `.disabled` keeps connections open until
@@ -26,8 +28,9 @@ public struct ArriClientConfig: Sendable {
     /// `transport` name as a built-in one replaces it. The built-in `http` and `ws` dispatchers are
     /// otherwise created when first needed, if the app definition lists them.
     public var dispatchers: [any ArriDispatcher]
-    /// Called with every error a call fails with, before the call reports it. Not called when you
-    /// cancel a call yourself, or for a lost connection an output stream reconnects after.
+    /// Called with every error a call fails with, before the call reports it. Not called for
+    /// `CANCELLED`, which only comes from this client (the call or its task was cancelled, or the
+    /// client closed), or for a lost connection an output stream reconnects after.
     public var onError: (@Sendable (ArriClientError) -> Void)?
     /// Reconnect output streams that lose their connection (`CONNECTION_ERROR`) or that the server
     /// can't continue for now (`UNAVAILABLE`). The stream is called again with the id of the last
@@ -41,7 +44,7 @@ public struct ArriClientConfig: Sendable {
     public init(
         baseURL: String? = nil,
         transport: String? = nil,
-        headers: (@Sendable () async -> [String: String])? = nil,
+        headers: (@Sendable () async throws -> [String: String])? = nil,
         idleTimeout: ArriTimeout? = nil,
         dispatchers: [any ArriDispatcher] = [],
         onError: (@Sendable (ArriClientError) -> Void)? = nil,
@@ -143,7 +146,8 @@ public final class ArriClientContext: @unchecked Sendable {
     ///     one the server doesn't list fails without connecting. Dispatchers passed in
     ///     `config.dispatchers` are always used.
     ///
-    /// Throws if one of `config.dispatchers` can't be set up (e.g. it has no address).
+    /// Throws an ``ArriClientSetupError`` if one of `config.dispatchers` can't be set up (e.g. it has
+    /// no address), or if calls that don't name a transport couldn't use any.
     public init(config: ArriClientConfig, clientVersion: String?, transports: [ArriTransportDefinition]) throws {
         self.config = config
         self.clientVersion = clientVersion
@@ -155,6 +159,14 @@ public final class ArriClientContext: @unchecked Sendable {
         self.dispatchers = Locked(byName)
         for dispatcher in byName.values {
             try dispatcher.setup(dispatcherSetup(dispatcher.transport))
+        }
+        // Calls that don't name a transport need one. Without it no call could work, so fail here
+        // rather than on every call
+        guard let defaultTransport = config.transport ?? transports.map(\.name).first(where: canUse) else {
+            throw ArriClientSetupError(noUsableTransport())
+        }
+        if let missing = missingDispatcher(defaultTransport) {
+            throw ArriClientSetupError(missing)
         }
     }
 
@@ -179,7 +191,9 @@ public final class ArriClientContext: @unchecked Sendable {
         if let chosen = usable.first(where: { carries($0, kind) }) {
             return chosen
         }
-        guard let first = usable.first else { throw noUsableTransport() }
+        guard let first = usable.first else {
+            throw ArriClientError(code: .unimplemented, message: noUsableTransport())
+        }
         throw unsupportedKind(rpcName, first, kind)
     }
 
@@ -190,21 +204,16 @@ public final class ArriClientContext: @unchecked Sendable {
         if let transport = transport ?? config.transport {
             name = transport
         } else {
-            guard let first = transports.map(\.name).first(where: canUse) else { throw noUsableTransport() }
+            guard let first = transports.map(\.name).first(where: canUse) else {
+                throw ArriClientError(code: .unimplemented, message: noUsableTransport())
+            }
             name = first
         }
         if let existing = dispatchers.withLock({ $0[name] }) { return existing }
-        if (name == "http" || name == "ws") && entry(name) == nil {
-            let offered = transports.map { "\"\($0.name)\"" }
-            throw ArriClientError(code: .unimplemented, message: "The server doesn't offer the \"\(name)\" transport. Its app definition lists \(offered.isEmpty ? "none" : offered.joined(separator: ", ")).")
+        if let missing = missingDispatcher(name) {
+            throw ArriClientError(code: .unimplemented, message: missing)
         }
-        let created: any ArriDispatcher
-        switch name {
-        case "http": created = HttpDispatcher()
-        case "ws": created = WsDispatcher()
-        default:
-            throw ArriClientError(code: .unimplemented, message: "No dispatcher for transport \"\(name)\". Pass one in the dispatchers option.")
-        }
+        let created: any ArriDispatcher = name == "http" ? HttpDispatcher() : WsDispatcher()
         try created.setup(dispatcherSetup(name))
         return dispatchers.withLock { d in
             if let existing = d[name] { return existing }
@@ -218,6 +227,22 @@ public final class ArriClientContext: @unchecked Sendable {
     private func carries(_ transport: String, _ kind: ArriRpcKind) -> Bool {
         guard let entry = entry(transport) else { return true }
         return entry.supportedKinds.contains(kind)
+    }
+
+    /// Why this client has no dispatcher for `transport` and can't create one, if it can't
+    private func missingDispatcher(_ transport: String) -> String? {
+        if dispatchers.withLock({ $0[transport] }) != nil { return nil }
+        if transport != "http" && transport != "ws" {
+            return "No dispatcher for transport \"\(transport)\". Pass one in the dispatchers option."
+        }
+        if entry(transport) == nil {
+            let offered = transports.map { "\"\($0.name)\"" }
+            return "The server doesn't offer the \"\(transport)\" transport. Its app definition lists \(offered.isEmpty ? "none" : offered.joined(separator: ", "))."
+        }
+        if config.baseURL == nil {
+            return "The \"\(transport)\" transport needs a baseURL. Set baseURL, or pass a dispatcher for it in the dispatchers option."
+        }
+        return nil
     }
 
     /// Whether this client has, or can create, a dispatcher for `transport`
@@ -245,14 +270,11 @@ public final class ArriClientContext: @unchecked Sendable {
         )
     }
 
-    private func noUsableTransport() -> ArriClientError {
+    private func noUsableTransport() -> String {
         let offered = transports.map { "\"\($0.name)\"" }
-        return ArriClientError(
-            code: .unimplemented,
-            message: offered.isEmpty
-                ? "The server's app definition lists no transports"
-                : "This client can't use any of the server's transports (\(offered.joined(separator: ", "))). Set baseURL, or pass a dispatcher for one of them in the dispatchers option."
-        )
+        return offered.isEmpty
+            ? "The server's app definition lists no transports"
+            : "This client can't use any of the server's transports (\(offered.joined(separator: ", "))). Set baseURL, or pass a dispatcher for one of them in the dispatchers option."
     }
 
     /// Cancels every call in progress and closes connections. The client can still be used afterwards.
@@ -284,7 +306,7 @@ public final class ArriClientContext: @unchecked Sendable {
             return TOut(JSONData: body ?? Data())
         } catch {
             let clientError = ArriClientError.from(error)
-            config.onError?(clientError)
+            if clientError.code != .cancelled { config.onError?(clientError) }
             throw clientError
         }
     }
@@ -351,7 +373,15 @@ public final class ArriClientContext: @unchecked Sendable {
         let clientVersion = self.clientVersion
         return DeferredCall {
             var headers = ArriHeaders()
-            let clientHeaders = await headersFn?() ?? [:]
+            // anything but an ArriClientError becomes CONNECTION_ERROR
+            let clientHeaders: [String: String]
+            do {
+                clientHeaders = try await headersFn?() ?? [:]
+            } catch is CancellationError {
+                throw ArriClientError.cancelled("the task was cancelled")
+            } catch {
+                throw ArriClientError.from(error)
+            }
             do {
                 for (key, value) in clientHeaders { try headers.set(key, value) }
                 for (key, value) in callHeaders { try headers.set(key, value) }
@@ -587,7 +617,7 @@ final class StreamReader<TOut: ArriClientModel>: @unchecked Sendable {
                 if !autoReconnect || !reconnectErrorCodes.contains(clientError.code) {
                     finish()
                     call.cancel(reason: clientError.message)
-                    onError?(clientError)
+                    if clientError.code != .cancelled { onError?(clientError) }
                     throw clientError
                 }
                 let attempt = state.withLock { s -> Int in
@@ -682,7 +712,7 @@ public final class ArriInputStreamCall<TIn: ArriClientModel, TOut: ArriClientMod
                 return TOut(JSONData: body ?? Data())
             } catch {
                 let clientError = ArriClientError.from(error)
-                onError?(clientError)
+                if clientError.code != .cancelled { onError?(clientError) }
                 throw clientError
             }
         }

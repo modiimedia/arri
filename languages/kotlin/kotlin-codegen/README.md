@@ -56,12 +56,12 @@ fun main() = runBlocking {
 | ------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | baseUrl       | `String`                               | Where the server is. Used by the first-party transports the app definition lists                                  |
 | transport     | `String?`                              | The transport calls use. Defaults to the first first-party transport in the app definition                        |
-| headers       | `(suspend () -> Map<String, String>)?` | Headers sent with every call                                                                                      |
+| headers       | `(suspend () -> Map<String, String>)?` | Headers sent with every call. If it throws, the call fails with `CONNECTION_ERROR` (or the `ArriClientError` it threw) |
 | timeout       | `Duration?`                            | How long unary and input stream calls may take. Defaults to no timeout                                            |
 | idleTimeout   | `Duration?`                            | How long an unused connection stays open. Defaults to 60 seconds. `null` keeps it open                            |
 | autoReconnect | `Boolean`                              | Whether output streams reconnect when they drop. Defaults to `true`                                               |
 | dispatchers   | `List<RpcDispatcher>`                  | Dispatchers to use instead of the default ones, e.g. an `HttpDispatcher(httpClient = ...)`, or a custom transport |
-| onError       | `((ArriClientError) -> Unit)?`         | Called with every error a call fails with                                                                         |
+| onError       | `((ArriClientError) -> Unit)?`         | Called with every error a call fails with, except `CANCELLED` (which only comes from the client)                 |
 
 ### Calling procedures
 

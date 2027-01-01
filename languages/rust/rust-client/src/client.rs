@@ -361,7 +361,7 @@ struct ContextInner {
 
 impl ArriClientContext {
     /// Sets up every dispatcher in the config. Fails if one of them can't work with what it's
-    /// given (e.g. it has no address).
+    /// given (e.g. it has no address), or if calls that don't name a transport couldn't use any.
     pub fn new(
         config: ArriClientConfig,
         options: ArriClientContextOptions,
@@ -382,6 +382,22 @@ impl ArriClientContext {
             dispatcher.setup(&context.dispatcher_setup(transport))?;
         }
         *context.lock_dispatchers() = dispatchers;
+        // Calls that don't name a transport need one. Without it no call could work, so fail here
+        // rather than on every call
+        let default_transport = match context.inner.config.transport.clone() {
+            Some(transport) => transport,
+            None => context
+                .inner
+                .transports
+                .names()
+                .find(|t| context.can_use(t))
+                .ok_or_else(|| DispatcherSetupError::new(context.no_usable_transport()))?
+                .to_string(),
+        };
+        let missing = context.missing_dispatcher(&default_transport, &context.lock_dispatchers());
+        if let Some(message) = missing {
+            return Err(DispatcherSetupError::new(message));
+        }
         Ok(context)
     }
 
@@ -433,7 +449,10 @@ impl ArriClientContext {
         }
         match usable.first() {
             Some(first) => Err(self.unsupported_kind(rpc_name, first, kind)),
-            None => Err(self.no_usable_transport()),
+            None => Err(ArriClientError::new(
+                ErrorCode::Unimplemented,
+                self.no_usable_transport(),
+            )),
         }
     }
 
@@ -451,34 +470,22 @@ impl ArriClientContext {
                 .transports
                 .names()
                 .find(|t| self.can_use(t))
-                .ok_or_else(|| self.no_usable_transport())?
+                .ok_or_else(|| {
+                    ArriClientError::new(ErrorCode::Unimplemented, self.no_usable_transport())
+                })?
                 .to_string(),
         };
         let mut dispatchers = self.lock_dispatchers();
         if let Some(existing) = dispatchers.get(&transport) {
             return Ok(existing.clone());
         }
-        let is_built_in = transport == "http" || transport == "ws";
-        if is_built_in && !self.inner.transports.contains(&transport) {
-            return Err(ArriClientError::new(
-                ErrorCode::Unimplemented,
-                format!(
-                    "The server doesn't offer the {transport:?} transport. Its app definition lists {}.",
-                    self.offered()
-                ),
-            ));
+        if let Some(message) = self.missing_dispatcher(&transport, &dispatchers) {
+            return Err(ArriClientError::new(ErrorCode::Unimplemented, message));
         }
-        let dispatcher: Arc<dyn RpcDispatcher> = match transport.as_str() {
-            "http" => Arc::new(HttpDispatcher::new()),
-            "ws" => Arc::new(WsDispatcher::new()),
-            _ => {
-                return Err(ArriClientError::new(
-                    ErrorCode::Unimplemented,
-                    format!(
-                        "No dispatcher for transport {transport:?}. Pass one with ArriClientConfig::dispatcher()."
-                    ),
-                ))
-            }
+        let dispatcher: Arc<dyn RpcDispatcher> = if transport == "http" {
+            Arc::new(HttpDispatcher::new())
+        } else {
+            Arc::new(WsDispatcher::new())
         };
         dispatcher
             .setup(&self.dispatcher_setup(&transport))
@@ -496,6 +503,34 @@ impl ArriClientContext {
             None => true,
             Some(entry) => entry.supported_kinds.contains(&kind),
         }
+    }
+
+    /// Why this client has no dispatcher for `transport` and can't create one, if it can't
+    fn missing_dispatcher(
+        &self,
+        transport: &str,
+        dispatchers: &HashMap<String, Arc<dyn RpcDispatcher>>,
+    ) -> Option<String> {
+        if dispatchers.contains_key(transport) {
+            return None;
+        }
+        if transport != "http" && transport != "ws" {
+            return Some(format!(
+                "No dispatcher for transport {transport:?}. Pass one with ArriClientConfig::dispatcher()."
+            ));
+        }
+        if !self.inner.transports.contains(transport) {
+            return Some(format!(
+                "The server doesn't offer the {transport:?} transport. Its app definition lists {}.",
+                self.offered()
+            ));
+        }
+        if self.inner.config.base_url.is_none() {
+            return Some(format!(
+                "The {transport:?} transport needs a base url. Set one with ArriClientConfig::base_url(), or pass a dispatcher for it with ArriClientConfig::dispatcher()."
+            ));
+        }
+        None
     }
 
     /// Whether this client has, or can create, a dispatcher for `transport`
@@ -543,16 +578,15 @@ impl ArriClientContext {
         }))
     }
 
-    fn no_usable_transport(&self) -> ArriClientError {
-        let message = if self.inner.transports.is_empty() {
+    fn no_usable_transport(&self) -> String {
+        if self.inner.transports.is_empty() {
             "The server's app definition lists no transports".to_string()
         } else {
             format!(
                 "This client can't use any of the server's transports ({}). Set a base url, or pass a dispatcher for one of them.",
                 self.offered()
             )
-        };
-        ArriClientError::new(ErrorCode::Unimplemented, message)
+        }
     }
 
     /// Cancel every call in progress and close connections. The client can still be used
@@ -1237,6 +1271,71 @@ mod tests {
             sent: sent.clone(),
         });
         (DispatchedCall::new(receiver, handle), queue, sent)
+    }
+
+    fn new_context(
+        config: ArriClientConfig,
+        transports: &str,
+    ) -> Result<ArriClientContext, DispatcherSetupError> {
+        ArriClientContext::new(
+            config,
+            ArriClientContextOptions {
+                client_version: None,
+                transports: TransportDefinitions::from_json(transports).unwrap(),
+            },
+        )
+    }
+
+    const HTTP: &str = r#"{"http":{"supportedKinds":["unary","out_stream","in_stream","duplex_stream"]}}"#;
+
+    #[test]
+    fn a_client_that_cannot_use_any_transport_fails_when_it_is_created() {
+        let cases = [
+            (
+                ArriClientConfig::new(),
+                HTTP,
+                r#"This client can't use any of the server's transports ("http"). Set a base url, or pass a dispatcher for one of them."#,
+            ),
+            (
+                ArriClientConfig::new().base_url("http://localhost:1"),
+                "{}",
+                "The server's app definition lists no transports",
+            ),
+            (
+                ArriClientConfig::new().transport("http"),
+                HTTP,
+                r#"The "http" transport needs a base url. Set one with ArriClientConfig::base_url(), or pass a dispatcher for it with ArriClientConfig::dispatcher()."#,
+            ),
+            (
+                ArriClientConfig::new().base_url("http://localhost:1").transport("ws"),
+                HTTP,
+                r#"The server doesn't offer the "ws" transport. Its app definition lists "http"."#,
+            ),
+            (
+                ArriClientConfig::new().base_url("http://localhost:1").transport("tcp"),
+                HTTP,
+                r#"No dispatcher for transport "tcp". Pass one with ArriClientConfig::dispatcher()."#,
+            ),
+        ];
+        for (config, transports, message) in cases {
+            let Err(err) = new_context(config, transports) else {
+                panic!("expected {message:?}");
+            };
+            assert_eq!(err.message, message);
+        }
+    }
+
+    #[test]
+    fn a_call_on_a_transport_this_client_cannot_use_is_unimplemented() {
+        let ctx = new_context(ArriClientConfig::new().base_url("http://localhost:1"), HTTP).unwrap();
+        let Err(err) = ctx.dispatcher(Some("tcp")) else {
+            panic!("expected an error");
+        };
+        assert_eq!(err.code, ErrorCode::Unimplemented);
+        assert_eq!(
+            err.message,
+            r#"No dispatcher for transport "tcp". Pass one with ArriClientConfig::dispatcher()."#
+        );
     }
 
     #[tokio::test]

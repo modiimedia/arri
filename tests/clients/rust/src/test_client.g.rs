@@ -27,7 +27,7 @@ fn arri_context(config: ArriClientConfig) -> ArriClientContext {
             transports: TestClient::transports(),
         },
     )
-    .expect("the client's dispatchers could be set up")
+    .expect("the client could be set up")
 }
 
 #[derive(Clone)]
@@ -40,7 +40,7 @@ pub struct TestClient {
 impl TestClient {
     /// # Panics
     ///
-    /// If a dispatcher in the config can't be set up (e.g. it has no url). Use
+    /// If the client can't work as configured (e.g. it has no url for its transport). Use
     /// [`ArriClientContext::new`] and [`TestClient::from_context`] to handle that error instead.
     pub fn new(config: ArriClientConfig) -> Self {
         Self::from_context(arri_context(config))
@@ -77,7 +77,7 @@ pub struct TestClientTestsService {
 impl TestClientTestsService {
     /// # Panics
     ///
-    /// If a dispatcher in the config can't be set up (e.g. it has no url). Use
+    /// If the client can't work as configured (e.g. it has no url for its transport). Use
     /// [`ArriClientContext::new`] and [`TestClientTestsService::from_context`] to handle that error instead.
     pub fn new(config: ArriClientConfig) -> Self {
         Self::from_context(arri_context(config))
@@ -656,7 +656,7 @@ pub struct TestClientTestsNestedService {
 impl TestClientTestsNestedService {
     /// # Panics
     ///
-    /// If a dispatcher in the config can't be set up (e.g. it has no url). Use
+    /// If the client can't work as configured (e.g. it has no url for its transport). Use
     /// [`ArriClientContext::new`] and [`TestClientTestsNestedService::from_context`] to handle that error instead.
     pub fn new(config: ArriClientConfig) -> Self {
         Self::from_context(arri_context(config))
@@ -709,7 +709,7 @@ pub struct TestClientUsersService {
 impl TestClientUsersService {
     /// # Panics
     ///
-    /// If a dispatcher in the config can't be set up (e.g. it has no url). Use
+    /// If the client can't work as configured (e.g. it has no url for its transport). Use
     /// [`ArriClientContext::new`] and [`TestClientUsersService::from_context`] to handle that error instead.
     pub fn new(config: ArriClientConfig) -> Self {
         Self::from_context(arri_context(config))

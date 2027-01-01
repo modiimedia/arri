@@ -201,7 +201,7 @@ fn arri_context(config: ArriClientConfig) -> ArriClientContext {
             transports: ${clientName}::transports(),
         },
     )
-    .expect("the client's dispatchers could be set up")
+    .expect("the client could be set up")
 }
 
 ${rustServiceStruct({

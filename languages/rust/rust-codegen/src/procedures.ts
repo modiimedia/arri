@@ -214,7 +214,7 @@ ${subServices.map((service) => `    pub ${service.key}: ${service.name},`).join(
 impl ${name} {
     /// # Panics
     ///
-    /// If a dispatcher in the config can't be set up (e.g. it has no url). Use
+    /// If the client can't work as configured (e.g. it has no url for its transport). Use
     /// [\`ArriClientContext::new\`] and [\`${name}::from_context\`] to handle that error instead.
     pub fn new(config: ArriClientConfig) -> Self {
         Self::from_context(arri_context(config))

@@ -156,13 +156,13 @@ public final class HttpDispatcher: ArriDispatcher, @unchecked Sendable {
 
     public func setup(_ setup: ArriDispatcherSetup) throws {
         guard let base = optionBaseURL ?? setup.baseURL.map(trimTrailingSlashes) else {
-            throw ArriClientError(code: .unimplemented, message: "The \(transport) transport needs a baseURL")
+            throw ArriClientSetupError("The \(transport) transport needs a baseURL")
         }
         let prefix = optionPrefix ?? trimTrailingSlashes(setup.entry?.string("prefix") ?? "")
         try state.withLock { s in
             if s.isSetUp {
                 if s.baseURL != base || s.prefix != prefix {
-                    throw ArriClientError(code: .unimplemented, message: "This \(transport) dispatcher is already set up for \(s.baseURL ?? "")\(s.prefix), so it can't also be used for \(base)\(prefix). Give each client its own dispatcher.")
+                    throw ArriClientSetupError("This \(transport) dispatcher is already set up for \(s.baseURL ?? "")\(s.prefix), so it can't also be used for \(base)\(prefix). Give each client its own dispatcher.")
                 }
                 return
             }
