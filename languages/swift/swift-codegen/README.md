@@ -57,41 +57,67 @@ then add `ArriClient` as a dependency to your target
 
 ## Using the Generated Code
 
+The generated code needs macOS 10.15, iOS 13, tvOS 13, watchOS 6 or later.
+
 ### Initialize the client
 
 ```swift
-
-let client = MyClient(
+let client = try MyClient(ArriClientConfig(
     baseURL: "https://example.com",
-    delegate: DefaultRequestDelegate(),
-    headers: {
-        var headers: Dictionary<String, String> = Dictionary()
-        return headers
-    },
-    // optional
-    onError: { err in
-        // do something
-    }
-)
+    // read before every call, and again before an output stream reconnects
+    headers: { ["authorization": await getToken()] }
+))
 
-await client.myProcedure()
+let user = try await client.users.getUser(GetUserParams(userId: "1"))
+
+// cancels every call in progress and closes connections
+await client.close()
 ```
 
-The root client will be a struct containing all of the sub-services and procedures. If you only need a particular service you can initialize just that service.
+`MyClient(_:)` throws if one of the `dispatchers` you pass can't be set up.
 
-For example if we have some procedures grouped under `"users"` we can initialize just the users service like so.
+**Options** (all optional):
+
+| Name          | Description                                                                                                                                                                                       |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| baseURL       | Where the server is. The built-in `http` and `ws` dispatchers need it                                                                                                                             |
+| transport     | The transport every call uses unless it says otherwise. Calls fail with `UNIMPLEMENTED` rather than switch if it can't carry them. Defaults to the first transport in the app definition that can |
+| headers       | An async closure returning headers for each call                                                                                                                                                  |
+| timeout       | How long unary calls and input streams may take. `.milliseconds(n)` or `.disabled`. No timeout by default                                                                                         |
+| idleTimeout   | How long a connection with no calls stays open. Defaults to 60 seconds; `.disabled` keeps it open                                                                                                 |
+| autoReconnect | Whether output streams reconnect after the connection drops. Defaults to `true`                                                                                                                   |
+| onError       | Called with every error a call throws                                                                                                                                                             |
+| dispatchers   | Dispatchers to use in place of the built-in ones, or for transports of your own. See [Transports](#transports)                                                                                    |
+
+Each service can also be created on its own. Services created from the same `ArriClientContext` share its configuration and connections.
 
 ```swift
-let usersService = MyClientUsersService(
-    baseURL: "https://example.com",
-    delegate: DefaultRequestDelegate(),
-    headers: {
-        var headers: Dictionary<String, String> = Dictionary()
-        return headers
-    }
-)
+let context = try ArriClientContext(config: config, clientVersion: "1", transports: MyClient.transports)
+let users = MyClientUsersService(context: context)
+```
 
-usersService.someProcedure()
+### Errors
+
+Every call throws `ArriClientError`, which carries a string `code` (e.g. `.notFound`, `.unauthenticated`, or the raw value of a custom code), a `message`, optional `data`, the HTTP status for HTTP calls, and the original error as `cause` when there is one.
+
+```swift
+do {
+    try await client.users.getUser(params)
+} catch let error as ArriClientError where error.code == .notFound {
+    // ...
+}
+```
+
+Cancelling the task awaiting a call cancels the call, which then throws `CANCELLED`.
+
+### Per-call options
+
+```swift
+try await client.users.getUser(params, options: ArriCallOptions(
+    headers: ["x-request-source": "settings"], // merged over the client's headers
+    transport: "ws",
+    timeout: .milliseconds(5000)
+))
 ```
 
 ### Using the Generated Types
@@ -119,59 +145,54 @@ public protocol ArriClientEnum: Equatable {
 }
 ```
 
-### Calling Event Stream Procedures
+### Output streams
 
-Event Stream Procedures spawn a [Task](https://developer.apple.com/documentation/swift/task)
+Output streams are `AsyncSequence`s. Breaking out of the loop, cancelling the task, or calling `cancel()` ends the stream; the loop then ends without an error.
 
 ```swift
-var msgCount = 0
-var openCount = 0
-let params = WatchUserParams()
-
-// event stream procedures return a task that you can cancel whenever
-let task: Task<(), Never> = client.users.watchUser(
-    params,
-    options: EventSourceOptions(
-        onMessage: { msg, eventSource in
-            msgCount += 1
-            print("New message: \(msg)")
-        },
-        onRequest: nil,
-        onRequestError: nil,
-        onResponse: { _, eventSource in
-            openCount += 1
-            print("Established connection!")
-        },
-        onResponseError: { err, eventSource in
-            print("The server returned an error: \(err)")
-            // you can also cancel the task from inside one of these hooks
-            // by calling `cancel()` on the EventSource.
-            // this will cause the parent Task to be completed
-            eventSource.cancel()
-        },
-        onClose: nil,
-        maxRetryCount: nil,
-        maxRetryInterval: nil,
-    )
-)
-
-// if you want to wait for the task to finished
-await task.result
-// this will continue indefinitely unless the server sends a "done" event
-// or you call `cancel()` on the EventSource
+let stream = client.users.watchUser(params, options: ArriOutStreamOptions(
+    onOpen: { print("connected") }
+))
+for try await user in stream {
+    print(user)
+}
 ```
 
-#### Available Event Source Options
+If the connection drops or the server says it's unavailable, the stream reconnects with backoff and resumes after the last item it received (`stream.lastMsgId`). Other errors are thrown from the loop. Pass `autoReconnect: false` to throw those too. A stream can only be iterated once.
 
-- `onMessage` - Closure that fires whenever a "message" event is received from the server. This is the only required option.
-- `onRequest` - Closure that fires when a request has been created but has not been executed yet.
-- `onRequestError` - Closure that fires when there was an error in creating the request (i.e. a malformed URL), or if we were unable to connect to the server. (i.e a `connectionRefused` error)
-- `onResponse` - Closure that fires when we receive a response from the server
-- `onResponseError` - Closure that fires when the server has not responded with status code from `200` - `299` or the `Content-Type` header does not contain `text/event-stream`
-- `onClose` - Closure that fires when the EventSource is closed. (This will only fire if the EventSource was already able successfully receive a response from the server.)
-- `maxRetryCount` - Limit the number of times that the EventSource tries to reconnect to the server. When set to `nil` it will retry indefinitely. (Default is `nil`)
-- `maxRetryInterval` - Set the max delay time between retries in milliseconds. Default is `30000`.
+### Input streams
 
-## Additional Notes
+```swift
+let call = client.chats.uploadMessages()
+try await call.send(message)
+try await call.send(contentsOf: someAsyncSequence)
+let result = try await call.end() // or `try await call.result` if the server ends it
+```
 
-Currently the `DefaultRequestDelegate()` relies on [AsyncHTTPClient](https://github.com/swift-server/async-http-client). I would like to eventually remove this dependency, so if anyone knows how to get Server Sent Events working with Foundation Swift libraries please open an issue. Please note that these clients needs to run on Linux, so the proposed solution needs to work without making use of `URLSession.asyncBytes` or any of the other APIs that only work on Apple platforms.
+Input streams never reconnect. `call.cancel()` stops them.
+
+### Bidirectional streams
+
+```swift
+let call = client.chats.chat()
+Task {
+    for try await message in call {
+        print(message)
+    }
+}
+try await call.send(message)
+try await call.end()
+```
+
+Bidirectional streams never reconnect either.
+
+### Transports
+
+The client talks to the server over the transports listed in its app definition (`MyClient.transports`). It has built-in dispatchers for `http` (using [AsyncHTTPClient](https://github.com/swift-server/async-http-client)) and `ws` (using `URLSessionWebSocketTask`). Pass your own to change their settings, or to use a transport of your own by implementing `ArriDispatcher`:
+
+```swift
+let client = try MyClient(ArriClientConfig(
+    baseURL: "https://example.com",
+    dispatchers: [WsDispatcher(url: "wss://ws.example.com/rpcs/arri/ws")]
+))
+```

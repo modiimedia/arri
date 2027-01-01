@@ -5,6 +5,13 @@ import PackageDescription
 
 let package = Package(
     name: "swift-codegen-reference",
+    platforms: [
+        .iOS(.v13),
+        .macCatalyst(.v13),
+        .macOS(.v10_15),
+        .tvOS(.v13),
+        .watchOS(.v6),
+    ],
     products: [
         // Products define the executables and libraries a package produces, making them visible to other packages.
         .library(
@@ -18,7 +25,6 @@ let package = Package(
     ],
     dependencies: [
         .package(name: "ArriClient", path: "../swift-client"),
-        .package(url: "https://github.com/swift-server/async-http-client.git", from: "1.25.2")
     ],
     targets: [
         // Targets are the basic building blocks of a package, defining a module or a test suite.
@@ -27,7 +33,6 @@ let package = Package(
             name: "SwiftCodegenReferenceMain",
             dependencies: [
                 "ArriClient",
-                .product(name: "AsyncHTTPClient", package: "async-http-client"),
                 "SwiftCodegenReference"
             ]
 

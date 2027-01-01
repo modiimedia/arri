@@ -1,536 +1,383 @@
 import Foundation
 import ArriClient
 
-@available(macOS 10.15, iOS 13, tvOS 13, macCatalyst 13, *)
-public class TestClient {
-    let baseURL: String
-    let delegate: ArriRequestDelegate
-    let headers: () -> Dictionary<String, String>
-    let onError: (Error) -> Void
+public final class TestClient {
+    /// The app definition's settings for each transport, in the server's order of preference
+    public static let transports: [ArriTransportDefinition] = [
+        ArriTransportDefinition(name: "http", json: #"{"prefix":"/rpcs","supportedKinds":["unary","out_stream","in_stream","duplex_stream"]}"#),
+        ArriTransportDefinition(name: "ws", json: #"{"path":"/rpcs/arri/ws","supportedKinds":["unary","out_stream","in_stream","duplex_stream"]}"#),
+    ]
+
+    let _ctx: ArriClientContext
     public let tests: TestClientTestsService
     public let users: TestClientUsersService
-    public init(
-        baseURL: String,
-        delegate: ArriRequestDelegate,
-        headers: @escaping () -> Dictionary<String, String>,
-        onError: @escaping ((Error) -> Void) = { _ -> Void in }
-    ) {
-        self.baseURL = baseURL
-        self.delegate = delegate
-        self.headers = headers
-        self.onError = onError
-        self.tests = TestClientTestsService(
-            baseURL: baseURL,
-            delegate: delegate,
-            headers: headers,
-            onError: onError
-        )
-        self.users = TestClientUsersService(
-            baseURL: baseURL,
-            delegate: delegate,
-            headers: headers,
-            onError: onError
-        )    
+
+    /// Throws if a dispatcher in `config.dispatchers` can't be set up
+    public convenience init(_ config: ArriClientConfig) throws {
+        self.init(context: try ArriClientContext(
+            config: config,
+            clientVersion: "10",
+            transports: TestClient.transports
+        ))
     }
 
-        
+    /// Shares the configuration and connections of another client
+    public init(context: ArriClientContext) {
+        self._ctx = context
+        self.tests = TestClientTestsService(context: context)
+        self.users = TestClientUsersService(context: context)
+    }
+
+    /// Cancels every call in progress and closes connections. The client can still be used afterwards.
+    public func close() async {
+        await self._ctx.close()
+    }
+
+
 }
 
-@available(macOS 10.15, iOS 13, tvOS 13, macCatalyst 13, *)
-public class TestClientTestsService {
-    let baseURL: String
-    let delegate: ArriRequestDelegate
-    let headers: () -> Dictionary<String, String>
-    let onError: (Error) -> Void
+public final class TestClientTestsService {
+    let _ctx: ArriClientContext
     public let nested: TestClientTestsNestedService
-    public init(
-        baseURL: String,
-        delegate: ArriRequestDelegate,
-        headers: @escaping () -> Dictionary<String, String>,
-        onError: @escaping ((Error) -> Void) = { _ -> Void in }
-    ) {
-        self.baseURL = baseURL
-        self.delegate = delegate
-        self.headers = headers
-        self.onError = onError
-        self.nested = TestClientTestsNestedService(
-            baseURL: baseURL,
-            delegate: delegate,
-            headers: headers,
-            onError: onError
-        )    
+
+    /// Throws if a dispatcher in `config.dispatchers` can't be set up
+    public convenience init(_ config: ArriClientConfig) throws {
+        self.init(context: try ArriClientContext(
+            config: config,
+            clientVersion: "10",
+            transports: TestClient.transports
+        ))
+    }
+
+    /// Shares the configuration and connections of another client
+    public init(context: ArriClientContext) {
+        self._ctx = context
+        self.nested = TestClientTestsNestedService(context: context)
+    }
+
+    /// Responds with what the server knows about the call: its custom headers, client version, transport and connection.
+    public func callInfo(options: ArriCallOptions = ArriCallOptions()) async throws -> CallInfo {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.callInfo", httpPath: "/rpcs/tests/call-info"),
+            input: EmptyArriModel(),
+            options: options
+        )
     }
     /// If the target language supports it. Generated code should mark this procedure as deprecated.
     @available(*, deprecated)
-    public func deprecatedRpc(_ params: DeprecatedRpcParams) async throws -> () {
-        let _: EmptyArriModel = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/deprecated-rpc",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    public func deprecatedRpc(_ input: DeprecatedRpcParams, options: ArriCallOptions = ArriCallOptions()) async throws {
+        let _: EmptyArriModel = try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.deprecatedRpc", httpPath: "/rpcs/tests/deprecated-rpc"),
+            input: input,
+            options: options
         )
-        
     }
-    public func sendDiscriminatorWithEmptyObject(_ params: DiscriminatorWithEmptyObject) async throws -> DiscriminatorWithEmptyObject {
-        let result: DiscriminatorWithEmptyObject = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-discriminator-with-empty-object",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    /// Sends back every object it receives, as it receives it
+    public func echoObjectStream(options: ArriDuplexStreamOptions = ArriDuplexStreamOptions()) -> ArriDuplexStreamCall<ObjectWithEveryType, ObjectWithEveryType> {
+        return self._ctx.duplexStream(
+            ArriProcedure(rpcName: "tests.echoObjectStream", httpPath: "/rpcs/tests/echo-object-stream"),
+            options: options
         )
-        return result
     }
-    public func sendError(_ params: SendErrorParams) async throws -> () {
-        let _: EmptyArriModel = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-error",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    /// Sends back every item it receives, failing with FAILED_PRECONDITION on the first item marked fail, while the client may still be sending.
+    public func echoThenFail(options: ArriDuplexStreamOptions = ArriDuplexStreamOptions()) -> ArriDuplexStreamCall<FailingStreamItem, FailingStreamItem> {
+        return self._ctx.duplexStream(
+            ArriProcedure(rpcName: "tests.echoThenFail", httpPath: "/rpcs/tests/echo-then-fail"),
+            options: options
         )
-        
     }
-    public func sendObject(_ params: ObjectWithEveryType) async throws -> ObjectWithEveryType {
-        let result: ObjectWithEveryType = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-object",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    /// Sends back every item it receives until the input ends. Tracked by its x-tracking-id header.
+    public func echoUntilCancelled(options: ArriDuplexStreamOptions = ArriDuplexStreamOptions()) -> ArriDuplexStreamCall<EchoUntilCancelledItem, EchoUntilCancelledItem> {
+        return self._ctx.duplexStream(
+            ArriProcedure(rpcName: "tests.echoUntilCancelled", httpPath: "/rpcs/tests/echo-until-cancelled"),
+            options: options
         )
-        return result
     }
-    public func sendObjectWithKebabCaseKeys(_ params: ObjectWithKebabCaseKeys) async throws -> ObjectWithKebabCaseKeys {
-        let result: ObjectWithKebabCaseKeys = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-object-with-kebab-case-keys",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    /// Reports what happened to a tracked call's handler on the server. Tests use it to check that cancelling a call stops its handler.
+    public func getCallStatus(_ input: GetCallStatusParams, options: ArriCallOptions = ArriCallOptions()) async throws -> GetCallStatusResponse {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.getCallStatus", httpPath: "/rpcs/tests/get-call-status"),
+            input: input,
+            options: options
         )
-        return result
     }
-    public func sendObjectWithNullableFields(_ params: ObjectWithEveryNullableType) async throws -> ObjectWithEveryNullableType {
-        let result: ObjectWithEveryNullableType = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-object-with-nullable-fields",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    public func sendDiscriminatorWithEmptyObject(_ input: DiscriminatorWithEmptyObject, options: ArriCallOptions = ArriCallOptions()) async throws -> DiscriminatorWithEmptyObject {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendDiscriminatorWithEmptyObject", httpPath: "/rpcs/tests/send-discriminator-with-empty-object"),
+            input: input,
+            options: options
         )
-        return result
     }
-    public func sendObjectWithPascalCaseKeys(_ params: ObjectWithPascalCaseKeys) async throws -> ObjectWithPascalCaseKeys {
-        let result: ObjectWithPascalCaseKeys = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-object-with-pascal-case-keys",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    /// Responds with an error made from the input. Use it to test how clients surface errors.
+    public func sendError(_ input: SendErrorParams, options: ArriCallOptions = ArriCallOptions()) async throws {
+        let _: EmptyArriModel = try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendError", httpPath: "/rpcs/tests/send-error"),
+            input: input,
+            options: options
         )
-        return result
     }
-    public func sendObjectWithSnakeCaseKeys(_ params: ObjectWithSnakeCaseKeys) async throws -> ObjectWithSnakeCaseKeys {
-        let result: ObjectWithSnakeCaseKeys = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-object-with-snake-case-keys",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    public func sendObject(_ input: ObjectWithEveryType, options: ArriCallOptions = ArriCallOptions()) async throws -> ObjectWithEveryType {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendObject", httpPath: "/rpcs/tests/send-object"),
+            input: input,
+            options: options
         )
-        return result
     }
-    public func sendPartialObject(_ params: ObjectWithEveryOptionalType) async throws -> ObjectWithEveryOptionalType {
-        let result: ObjectWithEveryOptionalType = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-partial-object",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    public func sendObjectWithKebabCaseKeys(_ input: ObjectWithKebabCaseKeys, options: ArriCallOptions = ArriCallOptions()) async throws -> ObjectWithKebabCaseKeys {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendObjectWithKebabCaseKeys", httpPath: "/rpcs/tests/send-object-with-kebab-case-keys"),
+            input: input,
+            options: options
         )
-        return result
     }
-    public func sendRecursiveObject(_ params: RecursiveObject) async throws -> RecursiveObject {
-        let result: RecursiveObject = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-recursive-object",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    public func sendObjectWithNullableFields(_ input: ObjectWithEveryNullableType, options: ArriCallOptions = ArriCallOptions()) async throws -> ObjectWithEveryNullableType {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendObjectWithNullableFields", httpPath: "/rpcs/tests/send-object-with-nullable-fields"),
+            input: input,
+            options: options
         )
-        return result
     }
-    public func sendRecursiveUnionAdjacent(_ params: RecursiveUnionAdjacent) async throws -> RecursiveUnionAdjacent {
-        let result: RecursiveUnionAdjacent = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-recursive-union-adjacent",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    public func sendObjectWithPascalCaseKeys(_ input: ObjectWithPascalCaseKeys, options: ArriCallOptions = ArriCallOptions()) async throws -> ObjectWithPascalCaseKeys {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendObjectWithPascalCaseKeys", httpPath: "/rpcs/tests/send-object-with-pascal-case-keys"),
+            input: input,
+            options: options
         )
-        return result
     }
-    public func sendRecursiveUnionExternal(_ params: RecursiveUnionExternal) async throws -> RecursiveUnionExternal {
-        let result: RecursiveUnionExternal = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-recursive-union-external",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    public func sendObjectWithSnakeCaseKeys(_ input: ObjectWithSnakeCaseKeys, options: ArriCallOptions = ArriCallOptions()) async throws -> ObjectWithSnakeCaseKeys {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendObjectWithSnakeCaseKeys", httpPath: "/rpcs/tests/send-object-with-snake-case-keys"),
+            input: input,
+            options: options
         )
-        return result
     }
-    public func sendRecursiveUnionInternal(_ params: RecursiveUnionInternal) async throws -> RecursiveUnionInternal {
-        let result: RecursiveUnionInternal = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-recursive-union-internal",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    public func sendPartialObject(_ input: ObjectWithEveryOptionalType, options: ArriCallOptions = ArriCallOptions()) async throws -> ObjectWithEveryOptionalType {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendPartialObject", httpPath: "/rpcs/tests/send-partial-object"),
+            input: input,
+            options: options
         )
-        return result
     }
-    /// GET requests send params through url query params. Only internally tagged unions can be represented this way.
-    public func sendUnionInternalGetRequest(_ params: UnionInternalGetRequest) async throws -> UnionInternalGetRequest {
-        let result: UnionInternalGetRequest = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-union-internal-get-request",
-            method: "GET",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    public func sendRecursiveObject(_ input: RecursiveObject, options: ArriCallOptions = ArriCallOptions()) async throws -> RecursiveObject {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendRecursiveObject", httpPath: "/rpcs/tests/send-recursive-object"),
+            input: input,
+            options: options
         )
-        return result
+    }
+    public func sendRecursiveUnionAdjacent(_ input: RecursiveUnionAdjacent, options: ArriCallOptions = ArriCallOptions()) async throws -> RecursiveUnionAdjacent {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendRecursiveUnionAdjacent", httpPath: "/rpcs/tests/send-recursive-union-adjacent"),
+            input: input,
+            options: options
+        )
+    }
+    public func sendRecursiveUnionExternal(_ input: RecursiveUnionExternal, options: ArriCallOptions = ArriCallOptions()) async throws -> RecursiveUnionExternal {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendRecursiveUnionExternal", httpPath: "/rpcs/tests/send-recursive-union-external"),
+            input: input,
+            options: options
+        )
+    }
+    public func sendRecursiveUnionInternal(_ input: RecursiveUnionInternal, options: ArriCallOptions = ArriCallOptions()) async throws -> RecursiveUnionInternal {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendRecursiveUnionInternal", httpPath: "/rpcs/tests/send-recursive-union-internal"),
+            input: input,
+            options: options
+        )
+    }
+    /// Echoes an internally tagged union with an empty variant
+    public func sendUnionInternalGetRequest(_ input: UnionInternalGetRequest, options: ArriCallOptions = ArriCallOptions()) async throws -> UnionInternalGetRequest {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendUnionInternalGetRequest", httpPath: "/rpcs/tests/send-union-internal-get-request"),
+            input: input,
+            options: options
+        )
     }
     /// Union variants with no fields, only optional fields, a mix of required, optional, and nullable fields, and nested fields.
-    public func sendUnionVariantShapes(_ params: UnionVariantShapes) async throws -> UnionVariantShapes {
-        let result: UnionVariantShapes = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-union-variant-shapes",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    public func sendUnionVariantShapes(_ input: UnionVariantShapes, options: ArriCallOptions = ArriCallOptions()) async throws -> UnionVariantShapes {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendUnionVariantShapes", httpPath: "/rpcs/tests/send-union-variant-shapes"),
+            input: input,
+            options: options
         )
-        return result
     }
     /// Union variants of every value type, nested unions, and names that are reserved words in many languages.
-    public func sendUnionVariantTypes(_ params: UnionVariantTypes) async throws -> UnionVariantTypes {
-        let result: UnionVariantTypes = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-union-variant-types",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    public func sendUnionVariantTypes(_ input: UnionVariantTypes, options: ArriCallOptions = ArriCallOptions()) async throws -> UnionVariantTypes {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendUnionVariantTypes", httpPath: "/rpcs/tests/send-union-variant-types"),
+            input: input,
+            options: options
         )
-        return result
     }
-    public func streamAutoReconnect(_ params: AutoReconnectParams, options: EventSourceOptions<AutoReconnectResponse>) -> Task<(), Never> {
-        let task = Task {
-            var eventSource = EventSource<AutoReconnectResponse>(
-                url: "\(self.baseURL)/rpcs/tests/stream-auto-reconnect",
-                method: "POST",
-                headers: self.headers,
-                params: params,
-                delegate: self.delegate,
-                clientVersion: "10",
-                options: options
-            )
-            await eventSource.sendRequest()
-        }
-        return task
-    }
-    /// This route will always return an error. The client should automatically retry with exponential backoff.
-    public func streamConnectionErrorTest(_ params: StreamConnectionErrorTestParams, options: EventSourceOptions<StreamConnectionErrorTestResponse>) -> Task<(), Never> {
-        let task = Task {
-            var eventSource = EventSource<StreamConnectionErrorTestResponse>(
-                url: "\(self.baseURL)/rpcs/tests/stream-connection-error-test",
-                method: "POST",
-                headers: self.headers,
-                params: params,
-                delegate: self.delegate,
-                clientVersion: "10",
-                options: options
-            )
-            await eventSource.sendRequest()
-        }
-        return task
-    }
-    /// Sends 5 messages quickly then starts sending messages slowly (1s) after that.
-    /// When heartbeat is enabled the client should keep the connection alive regardless of the slowdown of messages.
-    /// When heartbeat is disabled the client should open a new connection sometime after receiving the 5th message.
-    public func streamHeartbeatDetectionTest(_ params: StreamHeartbeatDetectionTestParams, options: EventSourceOptions<StreamHeartbeatDetectionTestResponse>) -> Task<(), Never> {
-        let task = Task {
-            var eventSource = EventSource<StreamHeartbeatDetectionTestResponse>(
-                url: "\(self.baseURL)/rpcs/tests/stream-heartbeat-detection-test",
-                method: "POST",
-                headers: self.headers,
-                params: params,
-                delegate: self.delegate,
-                clientVersion: "10",
-                options: options
-            )
-            await eventSource.sendRequest()
-        }
-        return task
+    /// Sends messageCount messages, then fails with UNAVAILABLE, as a server that is restarting would. Clients should reconnect, which starts the count over.
+    public func streamAutoReconnect(_ input: AutoReconnectParams, options: ArriOutStreamOptions = ArriOutStreamOptions()) -> ArriOutputStream<AutoReconnectResponse> {
+        return self._ctx.outStream(
+            ArriProcedure(rpcName: "tests.streamAutoReconnect", httpPath: "/rpcs/tests/stream-auto-reconnect"),
+            input: input,
+            options: options
+        )
     }
     /// Test to ensure that the client can handle receiving streams of large objects. When objects are large messages will sometimes get sent in chunks. Meaning you have to handle receiving a partial message
-    public func streamLargeObjects(options: EventSourceOptions<StreamLargeObjectsResponse>) -> Task<(), Never> {
-        let task = Task {
-            var eventSource = EventSource<StreamLargeObjectsResponse>(
-                url: "\(self.baseURL)/rpcs/tests/stream-large-objects",
-                method: "POST",
-                headers: self.headers,
-                params: nil,
-                delegate: self.delegate,
-                clientVersion: "10",
-                options: options
-            )
-            await eventSource.sendRequest()
-        }
-        return task
+    public func streamLargeObjects(options: ArriOutStreamOptions = ArriOutStreamOptions()) -> ArriOutputStream<StreamLargeObjectsResponse> {
+        return self._ctx.outStream(
+            ArriProcedure(rpcName: "tests.streamLargeObjects", httpPath: "/rpcs/tests/stream-large-objects"),
+            input: EmptyArriModel(),
+            options: options
+        )
     }
-    public func streamMessages(_ params: ChatMessageParams, options: EventSourceOptions<ChatMessage>) -> Task<(), Never> {
-        let task = Task {
-            var eventSource = EventSource<ChatMessage>(
-                url: "\(self.baseURL)/rpcs/tests/stream-messages",
-                method: "POST",
-                headers: self.headers,
-                params: params,
-                delegate: self.delegate,
-                clientVersion: "10",
-                options: options
-            )
-            await eventSource.sendRequest()
-        }
-        return task
+    /// Streams random chat messages until the client cancels
+    public func streamMessages(_ input: ChatMessageParams, options: ArriOutStreamOptions = ArriOutStreamOptions()) -> ArriOutputStream<ChatMessage> {
+        return self._ctx.outStream(
+            ArriProcedure(rpcName: "tests.streamMessages", httpPath: "/rpcs/tests/stream-messages"),
+            input: input,
+            options: options
+        )
     }
-    public func streamRetryWithNewCredentials(options: EventSourceOptions<TestsStreamRetryWithNewCredentialsResponse>) -> Task<(), Never> {
-        let task = Task {
-            var eventSource = EventSource<TestsStreamRetryWithNewCredentialsResponse>(
-                url: "\(self.baseURL)/rpcs/tests/stream-retry-with-new-credentials",
-                method: "POST",
-                headers: self.headers,
-                params: nil,
-                delegate: self.delegate,
-                clientVersion: "10",
-                options: options
-            )
-            await eventSource.sendRequest()
-        }
-        return task
+    /// Sends items 0 to total - 1, each with its index as its msgId, failing with UNAVAILABLE after every perConnection items. A client that reconnects with the last msgId it received gets every item exactly once.
+    public func streamResumable(_ input: StreamResumableParams, options: ArriOutStreamOptions = ArriOutStreamOptions()) -> ArriOutputStream<StreamResumableResponse> {
+        return self._ctx.outStream(
+            ArriProcedure(rpcName: "tests.streamResumable", httpPath: "/rpcs/tests/stream-resumable"),
+            input: input,
+            options: options
+        )
     }
-    /// When the client receives the 'done' event, it should close the connection and NOT reconnect
-    public func streamTenEventsThenEnd(options: EventSourceOptions<ChatMessage>) -> Task<(), Never> {
-        let task = Task {
-            var eventSource = EventSource<ChatMessage>(
-                url: "\(self.baseURL)/rpcs/tests/stream-ten-events-then-end",
-                method: "POST",
-                headers: self.headers,
-                params: nil,
-                delegate: self.delegate,
-                clientVersion: "10",
-                options: options
-            )
-            await eventSource.sendRequest()
-        }
-        return task
+    /// Each x-test-header value works once. Sends 10 messages, then fails with UNAVAILABLE. A client that reconnects has to send a new value, so it must resolve its headers again.
+    public func streamRetryWithNewCredentials(options: ArriOutStreamOptions = ArriOutStreamOptions()) -> ArriOutputStream<StreamRetryWithNewCredentialsResponse> {
+        return self._ctx.outStream(
+            ArriProcedure(rpcName: "tests.streamRetryWithNewCredentials", httpPath: "/rpcs/tests/stream-retry-with-new-credentials"),
+            input: EmptyArriModel(),
+            options: options
+        )
     }
-        
+    /// Sends ten messages, then ends the stream
+    public func streamTenEventsThenEnd(options: ArriOutStreamOptions = ArriOutStreamOptions()) -> ArriOutputStream<ChatMessage> {
+        return self._ctx.outStream(
+            ArriProcedure(rpcName: "tests.streamTenEventsThenEnd", httpPath: "/rpcs/tests/stream-ten-events-then-end"),
+            input: EmptyArriModel(),
+            options: options
+        )
+    }
+    /// Sends itemCount items, then fails with FAILED_PRECONDITION. Clients should not reconnect.
+    public func streamThenFail(_ input: StreamThenFailParams, options: ArriOutStreamOptions = ArriOutStreamOptions()) -> ArriOutputStream<StreamThenFailResponse> {
+        return self._ctx.outStream(
+            ArriProcedure(rpcName: "tests.streamThenFail", httpPath: "/rpcs/tests/stream-then-fail"),
+            input: input,
+            options: options
+        )
+    }
+    /// Sends an item every 10ms until the call is cancelled. Tracked by its x-tracking-id header.
+    public func streamUntilCancelled(options: ArriOutStreamOptions = ArriOutStreamOptions()) -> ArriOutputStream<StreamUntilCancelledResponse> {
+        return self._ctx.outStream(
+            ArriProcedure(rpcName: "tests.streamUntilCancelled", httpPath: "/rpcs/tests/stream-until-cancelled"),
+            input: EmptyArriModel(),
+            options: options
+        )
+    }
+    /// Sends one message, waits pauseMs, then sends another and ends. With a pause several heartbeat intervals long, it checks that heartbeats keep an idle stream open.
+    public func streamWithPause(_ input: StreamWithPauseParams, options: ArriOutStreamOptions = ArriOutStreamOptions()) -> ArriOutputStream<StreamWithPauseResponse> {
+        return self._ctx.outStream(
+            ArriProcedure(rpcName: "tests.streamWithPause", httpPath: "/rpcs/tests/stream-with-pause"),
+            input: input,
+            options: options
+        )
+    }
+    /// Collects a stream of chat messages and responds with all of them once the input ends
+    public func uploadChatMessages(options: ArriCallOptions = ArriCallOptions()) -> ArriInputStreamCall<ChatMessage, UploadChatMessagesResult> {
+        return self._ctx.inStream(
+            ArriProcedure(rpcName: "tests.uploadChatMessages", httpPath: "/rpcs/tests/upload-chat-messages"),
+            options: options
+        )
+    }
+    /// Counts the items it receives, failing with FAILED_PRECONDITION on the first item marked fail, while the client may still be sending.
+    public func uploadThenFail(options: ArriCallOptions = ArriCallOptions()) -> ArriInputStreamCall<FailingStreamItem, UploadThenFailResponse> {
+        return self._ctx.inStream(
+            ArriProcedure(rpcName: "tests.uploadThenFail", httpPath: "/rpcs/tests/upload-then-fail"),
+            options: options
+        )
+    }
+    /// Counts the items it receives until the input ends. Tracked by its x-tracking-id header.
+    public func uploadUntilCancelled(options: ArriCallOptions = ArriCallOptions()) -> ArriInputStreamCall<UploadUntilCancelledItem, UploadUntilCancelledResponse> {
+        return self._ctx.inStream(
+            ArriProcedure(rpcName: "tests.uploadUntilCancelled", httpPath: "/rpcs/tests/upload-until-cancelled"),
+            options: options
+        )
+    }
+    /// Never responds: waits until the call is cancelled. Tracked by its x-tracking-id header. Use it to test timeouts.
+    public func waitUntilCancelled(options: ArriCallOptions = ArriCallOptions()) async throws {
+        let _: EmptyArriModel = try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.waitUntilCancelled", httpPath: "/rpcs/tests/wait-until-cancelled"),
+            input: EmptyArriModel(),
+            options: options
+        )
+    }
 }
 
-@available(macOS 10.15, iOS 13, tvOS 13, macCatalyst 13, *)
-public class TestClientTestsNestedService {
-    let baseURL: String
-    let delegate: ArriRequestDelegate
-    let headers: () -> Dictionary<String, String>
-    let onError: (Error) -> Void
+public final class TestClientTestsNestedService {
+    let _ctx: ArriClientContext
 
-    public init(
-        baseURL: String,
-        delegate: ArriRequestDelegate,
-        headers: @escaping () -> Dictionary<String, String>,
-        onError: @escaping ((Error) -> Void) = { _ -> Void in }
-    ) {
-        self.baseURL = baseURL
-        self.delegate = delegate
-        self.headers = headers
-        self.onError = onError
-    
-    }
-    public func emptyParamsGetRequest() async throws -> DefaultPayload {
-        let result: DefaultPayload = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/nested/empty-params-get-request",
-            method: "GET",
-            headers: self.headers,
+
+    /// Throws if a dispatcher in `config.dispatchers` can't be set up
+    public convenience init(_ config: ArriClientConfig) throws {
+        self.init(context: try ArriClientContext(
+            config: config,
             clientVersion: "10",
-            params: EmptyArriModel(),
-            onError: onError
-        )
-        return result
+            transports: TestClient.transports
+        ))
     }
-    public func emptyParamsPostRequest() async throws -> DefaultPayload {
-        let result: DefaultPayload = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/nested/empty-params-post-request",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: EmptyArriModel(),
-            onError: onError
-        )
-        return result
+
+    /// Shares the configuration and connections of another client
+    public init(context: ArriClientContext) {
+        self._ctx = context
+
     }
-    public func emptyResponseGetRequest(_ params: DefaultPayload) async throws -> () {
-        let _: EmptyArriModel = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/nested/empty-response-get-request",
-            method: "GET",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+
+    public func emptyParamsRequest(options: ArriCallOptions = ArriCallOptions()) async throws -> DefaultPayload {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.nested.emptyParamsRequest", httpPath: "/rpcs/tests/nested/empty-params-request"),
+            input: EmptyArriModel(),
+            options: options
         )
-        
     }
-    public func emptyResponsePostRequest(_ params: DefaultPayload) async throws -> () {
-        let _: EmptyArriModel = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/nested/empty-response-post-request",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    public func emptyResponseRequest(_ input: DefaultPayload, options: ArriCallOptions = ArriCallOptions()) async throws {
+        let _: EmptyArriModel = try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.nested.emptyResponseRequest", httpPath: "/rpcs/tests/nested/empty-response-request"),
+            input: input,
+            options: options
         )
-        
     }
-        
 }
 
 
-@available(macOS 10.15, iOS 13, tvOS 13, macCatalyst 13, *)
-public class TestClientUsersService {
-    let baseURL: String
-    let delegate: ArriRequestDelegate
-    let headers: () -> Dictionary<String, String>
-    let onError: (Error) -> Void
-
-    public init(
-        baseURL: String,
-        delegate: ArriRequestDelegate,
-        headers: @escaping () -> Dictionary<String, String>,
-        onError: @escaping ((Error) -> Void) = { _ -> Void in }
-    ) {
-        self.baseURL = baseURL
-        self.delegate = delegate
-        self.headers = headers
-        self.onError = onError
-    
-    }
-    public func watchUser(_ params: UsersWatchUserParams, options: EventSourceOptions<UsersWatchUserResponse>) -> Task<(), Never> {
-        let task = Task {
-            var eventSource = EventSource<UsersWatchUserResponse>(
-                url: "\(self.baseURL)/rpcs/users/watch-user",
-                method: "POST",
-                headers: self.headers,
-                params: params,
-                delegate: self.delegate,
-                clientVersion: "10",
-                options: options
-            )
-            await eventSource.sendRequest()
-        }
-        return task
-    }
-        
-}
+public final class TestClientUsersService {
+    let _ctx: ArriClientContext
 
 
-public struct ManuallyAddedModel: ArriClientModel {
-    public var hello: String = ""
-    public init(
-        hello: String
-    ) {
-            self.hello = hello
+    /// Throws if a dispatcher in `config.dispatchers` can't be set up
+    public convenience init(_ config: ArriClientConfig) throws {
+        self.init(context: try ArriClientContext(
+            config: config,
+            clientVersion: "10",
+            transports: TestClient.transports
+        ))
     }
-    public init() {}
-    public init(json: JSON) {
-        self.hello = json["hello"].string ?? ""
-    }
-    public init(JSONData: Data) {
-        do {
-            let json = try JSON(data: JSONData)
-            self.init(json: json)
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public init(JSONString: String) {
-        do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
-            self.init(json: json) 
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public func toJSONString() -> String {
-        var __json = "{"
 
-        __json += "\"hello\":"
-        __json += serializeString(input: self.hello)
-        __json += "}"
-        return __json
-    }
-    public func toURLQueryParts() -> [URLQueryItem] {
-        var __queryParts: [URLQueryItem] = []
-        __queryParts.append(URLQueryItem(name: "hello", value: self.hello))
-        return __queryParts
-    }
-    public func clone() -> ManuallyAddedModel {
+    /// Shares the configuration and connections of another client
+    public init(context: ArriClientContext) {
+        self._ctx = context
 
-        return ManuallyAddedModel(
-            hello: self.hello
+    }
+
+    /// Sends the user ten times, then ends the stream
+    public func watchUser(_ input: UsersWatchUserInput, options: ArriOutStreamOptions = ArriOutStreamOptions()) -> ArriOutputStream<UsersWatchUserOutput> {
+        return self._ctx.outStream(
+            ArriProcedure(rpcName: "users.watchUser", httpPath: "/rpcs/users/watch-user"),
+            input: input,
+            options: options
         )
     }
-    
 }
-    
+
 
 public struct DefaultPayload: ArriClientModel {
     public var message: String = ""
@@ -578,6 +425,109 @@ public struct DefaultPayload: ArriClientModel {
 
         return DefaultPayload(
             message: self.message
+        )
+    }
+    
+}
+    
+
+public struct CallInfo: ArriClientModel {
+    public var transport: String = ""
+    public var connectionId: String = ""
+    public var clientVersion: String?
+    public var headers: Dictionary<String, String> = Dictionary()
+    public init(
+        transport: String,
+        connectionId: String,
+        clientVersion: String?,
+        headers: Dictionary<String, String>
+    ) {
+            self.transport = transport
+            self.connectionId = connectionId
+            self.clientVersion = clientVersion
+            self.headers = headers
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.transport = json["transport"].string ?? ""
+        self.connectionId = json["connectionId"].string ?? ""
+        if json["clientVersion"].string != nil {
+            self.clientVersion = json["clientVersion"].string
+        }
+        self.headers = Dictionary()
+            for (__key, __value) in json["headers"].dictionary ?? Dictionary() {
+                var __parsedValue: String
+                        __parsedValue = __value.string ?? ""
+                self.headers[__key] = __parsedValue            
+            }
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"transport\":"
+        __json += serializeString(input: self.transport)
+        __json += ",\"connectionId\":"
+        __json += serializeString(input: self.connectionId)
+        __json += ",\"clientVersion\":"
+        if self.clientVersion != nil {
+                    __json += serializeString(input: self.clientVersion!)
+                } else {
+                    __json += "null" 
+                }
+        __json += ",\"headers\":"
+        __json += "{"
+            for (__index, (__key, __value)) in self.headers.enumerated() {
+                if __index > 0 {
+                    __json += ","
+                }
+                __json += "\(serializeString(input: __key)):"
+                        __json += serializeString(input: __value)
+            }
+            __json += "}"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "transport", value: self.transport))
+        __queryParts.append(URLQueryItem(name: "connectionId", value: self.connectionId))
+        if self.clientVersion != nil {
+                    __queryParts.append(URLQueryItem(name: "clientVersion", value: self.clientVersion!))
+                } else {
+                    __queryParts.append(URLQueryItem(name: "clientVersion", value: "null")) 
+                }
+        print("[WARNING] nested objects cannot be serialized to query params. Skipping field at /CallInfo/headers.")
+        return __queryParts
+    }
+    public func clone() -> CallInfo {
+var __headersCloned: Dictionary<String, String> = Dictionary()
+                    for (__headersKey, __headersValue) in self.headers {
+                        
+                        __headersCloned[__headersKey] = __headersValue
+                    }
+        return CallInfo(
+            transport: self.transport,
+            connectionId: self.connectionId,
+            clientVersion: self.clientVersion,
+            headers: __headersCloned
         )
     }
     
@@ -632,252 +582,6 @@ public struct DeprecatedRpcParams: ArriClientModel {
 
         return DeprecatedRpcParams(
             deprecatedField: self.deprecatedField
-        )
-    }
-    
-}
-    
-
-public enum DiscriminatorWithEmptyObject: ArriClientModel {
-    case empty(DiscriminatorWithEmptyObjectEmpty)
-    case notEmpty(DiscriminatorWithEmptyObjectNotEmpty)
-    public init() {
-        self = .empty(DiscriminatorWithEmptyObjectEmpty())
-    }
-    public init(json: JSON) {
-        let __tag = json["type"].string ?? ""
-        switch (__tag) {
-            case "EMPTY":
-                self = .empty(DiscriminatorWithEmptyObjectEmpty(json: json))
-                break
-            case "NOT_EMPTY":
-                self = .notEmpty(DiscriminatorWithEmptyObjectNotEmpty(json: json))
-                break
-            default:
-                self = .empty(DiscriminatorWithEmptyObjectEmpty())
-                break
-        }
-    }
-    public init(JSONData: Data) {
-        do {
-            let json = try JSON(data: JSONData)
-            self.init(json: json)
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public init(JSONString: String) {
-        do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
-            self.init(json: json)
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public func toJSONString() -> String {
-        switch(self) {
-            case .empty(let __innerVal):
-                return __innerVal.toJSONString()
-            case .notEmpty(let __innerVal):
-                return __innerVal.toJSONString()
-        }
-    }
-    public func toURLQueryParts() -> [URLQueryItem] {
-        switch(self) {
-            case .empty(let __innerVal):
-                return __innerVal.toURLQueryParts()
-            case .notEmpty(let __innerVal):
-                return __innerVal.toURLQueryParts()
-        }
-    }
-    public func clone() -> DiscriminatorWithEmptyObject {
-        switch(self) {
-            case .empty(let __innerVal):
-                return .empty(__innerVal.clone())
-            case .notEmpty(let __innerVal):
-                return .notEmpty(__innerVal.clone())
-        }
-    }
-}
-
-public struct DiscriminatorWithEmptyObjectEmpty: ArriClientModel {
-    let type: String = "EMPTY"
-    public init(
-
-    ) {
-
-    }
-    
-    public init(json: JSON) {
-
-    }
-    public init(JSONData: Data) {
-        do {
-            let json = try JSON(data: JSONData)
-            self.init(json: json)
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public init(JSONString: String) {
-        do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
-            self.init(json: json) 
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public func toJSONString() -> String {
-        var __json = "{"
-
-        __json += "\"type\":\"EMPTY\""
-        __json += "}"
-        return __json
-    }
-    public func toURLQueryParts() -> [URLQueryItem] {
-        var __queryParts: [URLQueryItem] = []
-        __queryParts.append(URLQueryItem(name: "type", value: "EMPTY"))
-        return __queryParts
-    }
-    public func clone() -> DiscriminatorWithEmptyObjectEmpty {
-
-        return DiscriminatorWithEmptyObjectEmpty(
-
-        )
-    }
-    
-}
-    
-
-public struct DiscriminatorWithEmptyObjectNotEmpty: ArriClientModel {
-    let type: String = "NOT_EMPTY"
-    public var foo: String = ""
-    public var bar: Float64 = 0.0
-    public var baz: Bool = false
-    public init(
-        foo: String,
-        bar: Float64,
-        baz: Bool
-    ) {
-            self.foo = foo
-            self.bar = bar
-            self.baz = baz
-    }
-    public init() {}
-    public init(json: JSON) {
-        self.foo = json["foo"].string ?? ""
-        self.bar = json["bar"].double ?? 0.0
-        self.baz = json["baz"].bool ?? false
-    }
-    public init(JSONData: Data) {
-        do {
-            let json = try JSON(data: JSONData)
-            self.init(json: json)
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public init(JSONString: String) {
-        do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
-            self.init(json: json) 
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public func toJSONString() -> String {
-        var __json = "{"
-
-        __json += "\"type\":\"NOT_EMPTY\""
-        __json += ",\"foo\":"
-        __json += serializeString(input: self.foo)
-        __json += ",\"bar\":"
-        __json += "\(self.bar)"
-        __json += ",\"baz\":"
-        __json += "\(self.baz)"
-        __json += "}"
-        return __json
-    }
-    public func toURLQueryParts() -> [URLQueryItem] {
-        var __queryParts: [URLQueryItem] = []
-        __queryParts.append(URLQueryItem(name: "type", value: "NOT_EMPTY"))
-        __queryParts.append(URLQueryItem(name: "foo", value: self.foo))
-        __queryParts.append(URLQueryItem(name: "bar", value: "\(self.bar)"))
-        __queryParts.append(URLQueryItem(name: "baz", value: "\(self.baz)"))
-        return __queryParts
-    }
-    public func clone() -> DiscriminatorWithEmptyObjectNotEmpty {
-
-        return DiscriminatorWithEmptyObjectNotEmpty(
-            foo: self.foo,
-            bar: self.bar,
-            baz: self.baz
-        )
-    }
-    
-}
-    
-
-public struct SendErrorParams: ArriClientModel {
-    public var code: UInt16 = 0
-    public var message: String = ""
-    public init(
-        code: UInt16,
-        message: String
-    ) {
-            self.code = code
-            self.message = message
-    }
-    public init() {}
-    public init(json: JSON) {
-        self.code = json["code"].uInt16 ?? 0
-        self.message = json["message"].string ?? ""
-    }
-    public init(JSONData: Data) {
-        do {
-            let json = try JSON(data: JSONData)
-            self.init(json: json)
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public init(JSONString: String) {
-        do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
-            self.init(json: json) 
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public func toJSONString() -> String {
-        var __json = "{"
-
-        __json += "\"code\":"
-        __json += "\(self.code)"
-        __json += ",\"message\":"
-        __json += serializeString(input: self.message)
-        __json += "}"
-        return __json
-    }
-    public func toURLQueryParts() -> [URLQueryItem] {
-        var __queryParts: [URLQueryItem] = []
-        __queryParts.append(URLQueryItem(name: "code", value: "\(self.code)"))
-        __queryParts.append(URLQueryItem(name: "message", value: self.message))
-        return __queryParts
-    }
-    public func clone() -> SendErrorParams {
-
-        return SendErrorParams(
-            code: self.code,
-            message: self.message
         )
     }
     
@@ -2069,6 +1773,518 @@ public struct ObjectWithEveryTypeNestedArrayElementElement: ArriClientModel {
         return ObjectWithEveryTypeNestedArrayElementElement(
             id: self.id,
             timestamp: self.timestamp
+        )
+    }
+    
+}
+    
+
+public struct FailingStreamItem: ArriClientModel {
+    public var index: UInt32 = 0
+    public var fail: Bool = false
+    public init(
+        index: UInt32,
+        fail: Bool
+    ) {
+            self.index = index
+            self.fail = fail
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.index = json["index"].uInt32 ?? 0
+        self.fail = json["fail"].bool ?? false
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"index\":"
+        __json += "\(self.index)"
+        __json += ",\"fail\":"
+        __json += "\(self.fail)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "index", value: "\(self.index)"))
+        __queryParts.append(URLQueryItem(name: "fail", value: "\(self.fail)"))
+        return __queryParts
+    }
+    public func clone() -> FailingStreamItem {
+
+        return FailingStreamItem(
+            index: self.index,
+            fail: self.fail
+        )
+    }
+    
+}
+    
+
+public struct EchoUntilCancelledItem: ArriClientModel {
+    public var index: UInt32 = 0
+    public init(
+        index: UInt32
+    ) {
+            self.index = index
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.index = json["index"].uInt32 ?? 0
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"index\":"
+        __json += "\(self.index)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "index", value: "\(self.index)"))
+        return __queryParts
+    }
+    public func clone() -> EchoUntilCancelledItem {
+
+        return EchoUntilCancelledItem(
+            index: self.index
+        )
+    }
+    
+}
+    
+
+public struct GetCallStatusParams: ArriClientModel {
+    public var trackingId: String = ""
+    public init(
+        trackingId: String
+    ) {
+            self.trackingId = trackingId
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.trackingId = json["trackingId"].string ?? ""
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"trackingId\":"
+        __json += serializeString(input: self.trackingId)
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "trackingId", value: self.trackingId))
+        return __queryParts
+    }
+    public func clone() -> GetCallStatusParams {
+
+        return GetCallStatusParams(
+            trackingId: self.trackingId
+        )
+    }
+    
+}
+    
+
+public struct GetCallStatusResponse: ArriClientModel {
+    public var status: GetCallStatusResponseStatus = GetCallStatusResponseStatus.unknown
+    public init(
+        status: GetCallStatusResponseStatus
+    ) {
+            self.status = status
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.status = GetCallStatusResponseStatus(serialValue: json["status"].string ?? "")
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"status\":"
+        __json += "\"\(self.status.serialValue())\""
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "status", value: self.status.serialValue()))
+        return __queryParts
+    }
+    public func clone() -> GetCallStatusResponse {
+
+        return GetCallStatusResponse(
+            status: self.status
+        )
+    }
+    
+}
+    
+public enum GetCallStatusResponseStatus: ArriClientEnum {
+    case unknown
+    case running
+    case aborted
+    case completed
+    public init() {
+        self = .unknown
+    }
+    public init(serialValue: String) {
+        switch(serialValue) {
+            case "unknown":
+                self = .unknown
+                break;
+            case "running":
+                self = .running
+                break;
+            case "aborted":
+                self = .aborted
+                break;
+            case "completed":
+                self = .completed
+                break;
+            default:
+                self = .unknown
+        }
+    }
+    public func serialValue() -> String {
+        switch (self) {
+            case .unknown:
+                return "unknown"
+            case .running:
+                return "running"
+            case .aborted:
+                return "aborted"
+            case .completed:
+                return "completed"
+        }
+    }
+}
+public enum DiscriminatorWithEmptyObject: ArriClientModel {
+    case empty(DiscriminatorWithEmptyObjectEmpty)
+    case notEmpty(DiscriminatorWithEmptyObjectNotEmpty)
+    public init() {
+        self = .empty(DiscriminatorWithEmptyObjectEmpty())
+    }
+    public init(json: JSON) {
+        let __tag = json["type"].string ?? ""
+        switch (__tag) {
+            case "EMPTY":
+                self = .empty(DiscriminatorWithEmptyObjectEmpty(json: json))
+                break
+            case "NOT_EMPTY":
+                self = .notEmpty(DiscriminatorWithEmptyObjectNotEmpty(json: json))
+                break
+            default:
+                self = .empty(DiscriminatorWithEmptyObjectEmpty())
+                break
+        }
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        switch(self) {
+            case .empty(let __innerVal):
+                return __innerVal.toJSONString()
+            case .notEmpty(let __innerVal):
+                return __innerVal.toJSONString()
+        }
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        switch(self) {
+            case .empty(let __innerVal):
+                return __innerVal.toURLQueryParts()
+            case .notEmpty(let __innerVal):
+                return __innerVal.toURLQueryParts()
+        }
+    }
+    public func clone() -> DiscriminatorWithEmptyObject {
+        switch(self) {
+            case .empty(let __innerVal):
+                return .empty(__innerVal.clone())
+            case .notEmpty(let __innerVal):
+                return .notEmpty(__innerVal.clone())
+        }
+    }
+}
+
+public struct DiscriminatorWithEmptyObjectEmpty: ArriClientModel {
+    let type: String = "EMPTY"
+    public init(
+
+    ) {
+
+    }
+    
+    public init(json: JSON) {
+
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"type\":\"EMPTY\""
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "type", value: "EMPTY"))
+        return __queryParts
+    }
+    public func clone() -> DiscriminatorWithEmptyObjectEmpty {
+
+        return DiscriminatorWithEmptyObjectEmpty(
+
+        )
+    }
+    
+}
+    
+
+public struct DiscriminatorWithEmptyObjectNotEmpty: ArriClientModel {
+    let type: String = "NOT_EMPTY"
+    public var foo: String = ""
+    public var bar: Float64 = 0.0
+    public var baz: Bool = false
+    public init(
+        foo: String,
+        bar: Float64,
+        baz: Bool
+    ) {
+            self.foo = foo
+            self.bar = bar
+            self.baz = baz
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.foo = json["foo"].string ?? ""
+        self.bar = json["bar"].double ?? 0.0
+        self.baz = json["baz"].bool ?? false
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"type\":\"NOT_EMPTY\""
+        __json += ",\"foo\":"
+        __json += serializeString(input: self.foo)
+        __json += ",\"bar\":"
+        __json += "\(self.bar)"
+        __json += ",\"baz\":"
+        __json += "\(self.baz)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "type", value: "NOT_EMPTY"))
+        __queryParts.append(URLQueryItem(name: "foo", value: self.foo))
+        __queryParts.append(URLQueryItem(name: "bar", value: "\(self.bar)"))
+        __queryParts.append(URLQueryItem(name: "baz", value: "\(self.baz)"))
+        return __queryParts
+    }
+    public func clone() -> DiscriminatorWithEmptyObjectNotEmpty {
+
+        return DiscriminatorWithEmptyObjectNotEmpty(
+            foo: self.foo,
+            bar: self.bar,
+            baz: self.baz
+        )
+    }
+    
+}
+    
+
+public struct SendErrorParams: ArriClientModel {
+    public var code: String = ""
+    public var message: String = ""
+    public var data: JSON?
+    public init(
+        code: String,
+        message: String,
+        data: JSON?
+    ) {
+            self.code = code
+            self.message = message
+            self.data = data
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.code = json["code"].string ?? ""
+        self.message = json["message"].string ?? ""
+        if json["data"].exists() {
+            self.data = json["data"]
+        }
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"code\":"
+        __json += serializeString(input: self.code)
+        __json += ",\"message\":"
+        __json += serializeString(input: self.message)
+        if self.data != nil {
+                    __json += ",\"data\":"
+        __json += serializeAny(input: self.data!)
+        }
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "code", value: self.code))
+        __queryParts.append(URLQueryItem(name: "message", value: self.message))
+        print("[WARNING] any's cannot be serialized to query params. Skipping field at /SendErrorParams/data.")
+        return __queryParts
+    }
+    public func clone() -> SendErrorParams {
+
+        return SendErrorParams(
+            code: self.code,
+            message: self.message,
+            data: self.data
         )
     }
     
@@ -11032,222 +11248,6 @@ public struct AutoReconnectResponse: ArriClientModel {
 }
     
 
-public struct StreamConnectionErrorTestParams: ArriClientModel {
-    public var statusCode: Int32 = 0
-    public var statusMessage: String = ""
-    public init(
-        statusCode: Int32,
-        statusMessage: String
-    ) {
-            self.statusCode = statusCode
-            self.statusMessage = statusMessage
-    }
-    public init() {}
-    public init(json: JSON) {
-        self.statusCode = json["statusCode"].int32 ?? 0
-        self.statusMessage = json["statusMessage"].string ?? ""
-    }
-    public init(JSONData: Data) {
-        do {
-            let json = try JSON(data: JSONData)
-            self.init(json: json)
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public init(JSONString: String) {
-        do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
-            self.init(json: json) 
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public func toJSONString() -> String {
-        var __json = "{"
-
-        __json += "\"statusCode\":"
-        __json += "\(self.statusCode)"
-        __json += ",\"statusMessage\":"
-        __json += serializeString(input: self.statusMessage)
-        __json += "}"
-        return __json
-    }
-    public func toURLQueryParts() -> [URLQueryItem] {
-        var __queryParts: [URLQueryItem] = []
-        __queryParts.append(URLQueryItem(name: "statusCode", value: "\(self.statusCode)"))
-        __queryParts.append(URLQueryItem(name: "statusMessage", value: self.statusMessage))
-        return __queryParts
-    }
-    public func clone() -> StreamConnectionErrorTestParams {
-
-        return StreamConnectionErrorTestParams(
-            statusCode: self.statusCode,
-            statusMessage: self.statusMessage
-        )
-    }
-    
-}
-    
-
-public struct StreamConnectionErrorTestResponse: ArriClientModel {
-    public var message: String = ""
-    public init(
-        message: String
-    ) {
-            self.message = message
-    }
-    public init() {}
-    public init(json: JSON) {
-        self.message = json["message"].string ?? ""
-    }
-    public init(JSONData: Data) {
-        do {
-            let json = try JSON(data: JSONData)
-            self.init(json: json)
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public init(JSONString: String) {
-        do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
-            self.init(json: json) 
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public func toJSONString() -> String {
-        var __json = "{"
-
-        __json += "\"message\":"
-        __json += serializeString(input: self.message)
-        __json += "}"
-        return __json
-    }
-    public func toURLQueryParts() -> [URLQueryItem] {
-        var __queryParts: [URLQueryItem] = []
-        __queryParts.append(URLQueryItem(name: "message", value: self.message))
-        return __queryParts
-    }
-    public func clone() -> StreamConnectionErrorTestResponse {
-
-        return StreamConnectionErrorTestResponse(
-            message: self.message
-        )
-    }
-    
-}
-    
-
-public struct StreamHeartbeatDetectionTestParams: ArriClientModel {
-    public var heartbeatEnabled: Bool = false
-    public init(
-        heartbeatEnabled: Bool
-    ) {
-            self.heartbeatEnabled = heartbeatEnabled
-    }
-    public init() {}
-    public init(json: JSON) {
-        self.heartbeatEnabled = json["heartbeatEnabled"].bool ?? false
-    }
-    public init(JSONData: Data) {
-        do {
-            let json = try JSON(data: JSONData)
-            self.init(json: json)
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public init(JSONString: String) {
-        do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
-            self.init(json: json) 
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public func toJSONString() -> String {
-        var __json = "{"
-
-        __json += "\"heartbeatEnabled\":"
-        __json += "\(self.heartbeatEnabled)"
-        __json += "}"
-        return __json
-    }
-    public func toURLQueryParts() -> [URLQueryItem] {
-        var __queryParts: [URLQueryItem] = []
-        __queryParts.append(URLQueryItem(name: "heartbeatEnabled", value: "\(self.heartbeatEnabled)"))
-        return __queryParts
-    }
-    public func clone() -> StreamHeartbeatDetectionTestParams {
-
-        return StreamHeartbeatDetectionTestParams(
-            heartbeatEnabled: self.heartbeatEnabled
-        )
-    }
-    
-}
-    
-
-public struct StreamHeartbeatDetectionTestResponse: ArriClientModel {
-    public var message: String = ""
-    public init(
-        message: String
-    ) {
-            self.message = message
-    }
-    public init() {}
-    public init(json: JSON) {
-        self.message = json["message"].string ?? ""
-    }
-    public init(JSONData: Data) {
-        do {
-            let json = try JSON(data: JSONData)
-            self.init(json: json)
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public init(JSONString: String) {
-        do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
-            self.init(json: json) 
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public func toJSONString() -> String {
-        var __json = "{"
-
-        __json += "\"message\":"
-        __json += serializeString(input: self.message)
-        __json += "}"
-        return __json
-    }
-    public func toURLQueryParts() -> [URLQueryItem] {
-        var __queryParts: [URLQueryItem] = []
-        __queryParts.append(URLQueryItem(name: "message", value: self.message))
-        return __queryParts
-    }
-    public func clone() -> StreamHeartbeatDetectionTestResponse {
-
-        return StreamHeartbeatDetectionTestResponse(
-            message: self.message
-        )
-    }
-    
-}
-    
-
 public struct StreamLargeObjectsResponse: ArriClientModel {
     public var numbers: [Float64] = []
     public var objects: [StreamLargeObjectsResponseObjectsElement] = []
@@ -11795,7 +11795,119 @@ public struct ChatMessageUrl: ArriClientModel {
 }
     
 
-public struct TestsStreamRetryWithNewCredentialsResponse: ArriClientModel {
+public struct StreamResumableParams: ArriClientModel {
+    public var total: UInt16 = 0
+    public var perConnection: UInt16 = 0
+    public init(
+        total: UInt16,
+        perConnection: UInt16
+    ) {
+            self.total = total
+            self.perConnection = perConnection
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.total = json["total"].uInt16 ?? 0
+        self.perConnection = json["perConnection"].uInt16 ?? 0
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"total\":"
+        __json += "\(self.total)"
+        __json += ",\"perConnection\":"
+        __json += "\(self.perConnection)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "total", value: "\(self.total)"))
+        __queryParts.append(URLQueryItem(name: "perConnection", value: "\(self.perConnection)"))
+        return __queryParts
+    }
+    public func clone() -> StreamResumableParams {
+
+        return StreamResumableParams(
+            total: self.total,
+            perConnection: self.perConnection
+        )
+    }
+    
+}
+    
+
+public struct StreamResumableResponse: ArriClientModel {
+    public var index: UInt16 = 0
+    public init(
+        index: UInt16
+    ) {
+            self.index = index
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.index = json["index"].uInt16 ?? 0
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"index\":"
+        __json += "\(self.index)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "index", value: "\(self.index)"))
+        return __queryParts
+    }
+    public func clone() -> StreamResumableResponse {
+
+        return StreamResumableResponse(
+            index: self.index
+        )
+    }
+    
+}
+    
+
+public struct StreamRetryWithNewCredentialsResponse: ArriClientModel {
     public var message: String = ""
     public init(
         message: String
@@ -11837,9 +11949,9 @@ public struct TestsStreamRetryWithNewCredentialsResponse: ArriClientModel {
         __queryParts.append(URLQueryItem(name: "message", value: self.message))
         return __queryParts
     }
-    public func clone() -> TestsStreamRetryWithNewCredentialsResponse {
+    public func clone() -> StreamRetryWithNewCredentialsResponse {
 
-        return TestsStreamRetryWithNewCredentialsResponse(
+        return StreamRetryWithNewCredentialsResponse(
             message: self.message
         )
     }
@@ -11847,7 +11959,499 @@ public struct TestsStreamRetryWithNewCredentialsResponse: ArriClientModel {
 }
     
 
-public struct UsersWatchUserParams: ArriClientModel {
+public struct StreamThenFailParams: ArriClientModel {
+    public var itemCount: UInt8 = 0
+    public init(
+        itemCount: UInt8
+    ) {
+            self.itemCount = itemCount
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.itemCount = json["itemCount"].uInt8 ?? 0
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"itemCount\":"
+        __json += "\(self.itemCount)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "itemCount", value: "\(self.itemCount)"))
+        return __queryParts
+    }
+    public func clone() -> StreamThenFailParams {
+
+        return StreamThenFailParams(
+            itemCount: self.itemCount
+        )
+    }
+    
+}
+    
+
+public struct StreamThenFailResponse: ArriClientModel {
+    public var index: UInt8 = 0
+    public init(
+        index: UInt8
+    ) {
+            self.index = index
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.index = json["index"].uInt8 ?? 0
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"index\":"
+        __json += "\(self.index)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "index", value: "\(self.index)"))
+        return __queryParts
+    }
+    public func clone() -> StreamThenFailResponse {
+
+        return StreamThenFailResponse(
+            index: self.index
+        )
+    }
+    
+}
+    
+
+public struct StreamUntilCancelledResponse: ArriClientModel {
+    public var index: UInt32 = 0
+    public init(
+        index: UInt32
+    ) {
+            self.index = index
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.index = json["index"].uInt32 ?? 0
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"index\":"
+        __json += "\(self.index)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "index", value: "\(self.index)"))
+        return __queryParts
+    }
+    public func clone() -> StreamUntilCancelledResponse {
+
+        return StreamUntilCancelledResponse(
+            index: self.index
+        )
+    }
+    
+}
+    
+
+public struct StreamWithPauseParams: ArriClientModel {
+    public var pauseMs: UInt32 = 0
+    public init(
+        pauseMs: UInt32
+    ) {
+            self.pauseMs = pauseMs
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.pauseMs = json["pauseMs"].uInt32 ?? 0
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"pauseMs\":"
+        __json += "\(self.pauseMs)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "pauseMs", value: "\(self.pauseMs)"))
+        return __queryParts
+    }
+    public func clone() -> StreamWithPauseParams {
+
+        return StreamWithPauseParams(
+            pauseMs: self.pauseMs
+        )
+    }
+    
+}
+    
+
+public struct StreamWithPauseResponse: ArriClientModel {
+    public var index: UInt8 = 0
+    public init(
+        index: UInt8
+    ) {
+            self.index = index
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.index = json["index"].uInt8 ?? 0
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"index\":"
+        __json += "\(self.index)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "index", value: "\(self.index)"))
+        return __queryParts
+    }
+    public func clone() -> StreamWithPauseResponse {
+
+        return StreamWithPauseResponse(
+            index: self.index
+        )
+    }
+    
+}
+    
+
+public struct UploadChatMessagesResult: ArriClientModel {
+    public var count: UInt32 = 0
+    public var messages: [ChatMessage] = []
+    public init(
+        count: UInt32,
+        messages: [ChatMessage]
+    ) {
+            self.count = count
+            self.messages = messages
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.count = json["count"].uInt32 ?? 0
+        self.messages = []
+            for __messagesJsonElement in json["messages"].array ?? [] {
+                var __messagesJsonElementValue: ChatMessage
+                        __messagesJsonElementValue = ChatMessage(json: __messagesJsonElement)
+                self.messages.append(__messagesJsonElementValue)
+            }
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"count\":"
+        __json += "\(self.count)"
+        __json += ",\"messages\":"
+       __json += "["
+            for (__index, __element) in self.messages.enumerated() {
+                if __index > 0 {
+                    __json += ","
+                }
+                        __json += __element.toJSONString()
+            }
+            __json += "]"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "count", value: "\(self.count)"))
+        print("[WARNING] arrays cannot be serialized to query params. Skipping field at /UploadChatMessagesResult/messages.")
+        return __queryParts
+    }
+    public func clone() -> UploadChatMessagesResult {
+var __messagesCloned: [ChatMessage] = []
+                for __messagesElement in self.messages {
+                    
+                    __messagesCloned.append(__messagesElement.clone())
+                }
+        return UploadChatMessagesResult(
+            count: self.count,
+            messages: __messagesCloned
+        )
+    }
+    
+}
+    
+
+public struct UploadThenFailResponse: ArriClientModel {
+    public var count: UInt32 = 0
+    public init(
+        count: UInt32
+    ) {
+            self.count = count
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.count = json["count"].uInt32 ?? 0
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"count\":"
+        __json += "\(self.count)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "count", value: "\(self.count)"))
+        return __queryParts
+    }
+    public func clone() -> UploadThenFailResponse {
+
+        return UploadThenFailResponse(
+            count: self.count
+        )
+    }
+    
+}
+    
+
+public struct UploadUntilCancelledItem: ArriClientModel {
+    public var index: UInt32 = 0
+    public init(
+        index: UInt32
+    ) {
+            self.index = index
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.index = json["index"].uInt32 ?? 0
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"index\":"
+        __json += "\(self.index)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "index", value: "\(self.index)"))
+        return __queryParts
+    }
+    public func clone() -> UploadUntilCancelledItem {
+
+        return UploadUntilCancelledItem(
+            index: self.index
+        )
+    }
+    
+}
+    
+
+public struct UploadUntilCancelledResponse: ArriClientModel {
+    public var count: UInt32 = 0
+    public init(
+        count: UInt32
+    ) {
+            self.count = count
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.count = json["count"].uInt32 ?? 0
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"count\":"
+        __json += "\(self.count)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "count", value: "\(self.count)"))
+        return __queryParts
+    }
+    public func clone() -> UploadUntilCancelledResponse {
+
+        return UploadUntilCancelledResponse(
+            count: self.count
+        )
+    }
+    
+}
+    
+
+public struct UsersWatchUserInput: ArriClientModel {
     public var userId: String = ""
     public init(
         userId: String
@@ -11889,9 +12493,9 @@ public struct UsersWatchUserParams: ArriClientModel {
         __queryParts.append(URLQueryItem(name: "userId", value: self.userId))
         return __queryParts
     }
-    public func clone() -> UsersWatchUserParams {
+    public func clone() -> UsersWatchUserInput {
 
-        return UsersWatchUserParams(
+        return UsersWatchUserInput(
             userId: self.userId
         )
     }
@@ -11899,28 +12503,28 @@ public struct UsersWatchUserParams: ArriClientModel {
 }
     
 
-public struct UsersWatchUserResponse: ArriClientModel {
+public struct UsersWatchUserOutput: ArriClientModel {
     public var id: String = ""
-    public var role: UsersWatchUserResponseRole = UsersWatchUserResponseRole.standard
+    public var role: UsersWatchUserOutputRole = UsersWatchUserOutputRole.standard
     /// A profile picture
     public var photo: UserPhoto?
     public var createdAt: Date = Date(timeIntervalSince1970: 0)
     public var numFollowers: Int32 = 0
     public var settings: UserSettings = UserSettings()
-    public var recentNotifications: [UsersWatchUserResponseRecentNotificationsElement] = []
-    public var bookmarks: Dictionary<String, UsersWatchUserResponseBookmarksValue> = Dictionary()
+    public var recentNotifications: [UsersWatchUserOutputRecentNotificationsElement] = []
+    public var bookmarks: Dictionary<String, UsersWatchUserOutputBookmarksValue> = Dictionary()
     public var metadata: Dictionary<String, JSON> = Dictionary()
     public var randomList: [JSON] = []
     public var bio: String?
     public init(
         id: String,
-        role: UsersWatchUserResponseRole,
+        role: UsersWatchUserOutputRole,
         photo: UserPhoto?,
         createdAt: Date,
         numFollowers: Int32,
         settings: UserSettings,
-        recentNotifications: [UsersWatchUserResponseRecentNotificationsElement],
-        bookmarks: Dictionary<String, UsersWatchUserResponseBookmarksValue>,
+        recentNotifications: [UsersWatchUserOutputRecentNotificationsElement],
+        bookmarks: Dictionary<String, UsersWatchUserOutputBookmarksValue>,
         metadata: Dictionary<String, JSON>,
         randomList: [JSON],
         bio: String?
@@ -11940,7 +12544,7 @@ public struct UsersWatchUserResponse: ArriClientModel {
     public init() {}
     public init(json: JSON) {
         self.id = json["id"].string ?? ""
-        self.role = UsersWatchUserResponseRole(serialValue: json["role"].string ?? "")
+        self.role = UsersWatchUserOutputRole(serialValue: json["role"].string ?? "")
         if json["photo"].dictionary != nil {
                     self.photo = UserPhoto(json: json["photo"])
                 }
@@ -11949,14 +12553,14 @@ public struct UsersWatchUserResponse: ArriClientModel {
         self.settings = UserSettings(json: json["settings"])
         self.recentNotifications = []
             for __recentNotificationsJsonElement in json["recentNotifications"].array ?? [] {
-                var __recentNotificationsJsonElementValue: UsersWatchUserResponseRecentNotificationsElement
-                        __recentNotificationsJsonElementValue = UsersWatchUserResponseRecentNotificationsElement(json: __recentNotificationsJsonElement)
+                var __recentNotificationsJsonElementValue: UsersWatchUserOutputRecentNotificationsElement
+                        __recentNotificationsJsonElementValue = UsersWatchUserOutputRecentNotificationsElement(json: __recentNotificationsJsonElement)
                 self.recentNotifications.append(__recentNotificationsJsonElementValue)
             }
         self.bookmarks = Dictionary()
             for (__key, __value) in json["bookmarks"].dictionary ?? Dictionary() {
-                var __parsedValue: UsersWatchUserResponseBookmarksValue
-                        __parsedValue = UsersWatchUserResponseBookmarksValue(json: __value)
+                var __parsedValue: UsersWatchUserOutputBookmarksValue
+                        __parsedValue = UsersWatchUserOutputBookmarksValue(json: __value)
                 self.bookmarks[__key] = __parsedValue            
             }
         self.metadata = Dictionary()
@@ -12061,28 +12665,28 @@ public struct UsersWatchUserResponse: ArriClientModel {
         var __queryParts: [URLQueryItem] = []
         __queryParts.append(URLQueryItem(name: "id", value: self.id))
         __queryParts.append(URLQueryItem(name: "role", value: self.role.serialValue()))
-        print("[WARNING] nested objects cannot be serialized to query params. Skipping field at /UsersWatchUserResponse/photo.")
+        print("[WARNING] nested objects cannot be serialized to query params. Skipping field at /UsersWatchUserOutput/photo.")
         __queryParts.append(URLQueryItem(name: "createdAt", value: serializeDate(self.createdAt, withQuotes: false)))
         __queryParts.append(URLQueryItem(name: "numFollowers", value: "\(self.numFollowers)"))
-        print("[WARNING] nested objects cannot be serialized to query params. Skipping field at /UsersWatchUserResponse/settings.")
-        print("[WARNING] arrays cannot be serialized to query params. Skipping field at /UsersWatchUserResponse/recentNotifications.")
-        print("[WARNING] nested objects cannot be serialized to query params. Skipping field at /UsersWatchUserResponse/bookmarks.")
-        print("[WARNING] nested objects cannot be serialized to query params. Skipping field at /UsersWatchUserResponse/metadata.")
-        print("[WARNING] arrays cannot be serialized to query params. Skipping field at /UsersWatchUserResponse/randomList.")
+        print("[WARNING] nested objects cannot be serialized to query params. Skipping field at /UsersWatchUserOutput/settings.")
+        print("[WARNING] arrays cannot be serialized to query params. Skipping field at /UsersWatchUserOutput/recentNotifications.")
+        print("[WARNING] nested objects cannot be serialized to query params. Skipping field at /UsersWatchUserOutput/bookmarks.")
+        print("[WARNING] nested objects cannot be serialized to query params. Skipping field at /UsersWatchUserOutput/metadata.")
+        print("[WARNING] arrays cannot be serialized to query params. Skipping field at /UsersWatchUserOutput/randomList.")
         if self.bio != nil {
                     __queryParts.append(URLQueryItem(name: "bio", value: self.bio!))
                 }
         return __queryParts
     }
-    public func clone() -> UsersWatchUserResponse {
+    public func clone() -> UsersWatchUserOutput {
 
 
-var __recentNotificationsCloned: [UsersWatchUserResponseRecentNotificationsElement] = []
+var __recentNotificationsCloned: [UsersWatchUserOutputRecentNotificationsElement] = []
                 for __recentNotificationsElement in self.recentNotifications {
                     
                     __recentNotificationsCloned.append(__recentNotificationsElement.clone())
                 }
-var __bookmarksCloned: Dictionary<String, UsersWatchUserResponseBookmarksValue> = Dictionary()
+var __bookmarksCloned: Dictionary<String, UsersWatchUserOutputBookmarksValue> = Dictionary()
                     for (__bookmarksKey, __bookmarksValue) in self.bookmarks {
                         
                         __bookmarksCloned[__bookmarksKey] = __bookmarksValue.clone()
@@ -12097,7 +12701,7 @@ var __randomListCloned: [JSON] = []
                     
                     __randomListCloned.append(__randomListElement)
                 }
-        return UsersWatchUserResponse(
+        return UsersWatchUserOutput(
             id: self.id,
             role: self.role,
             photo: self.photo?.clone(),
@@ -12114,7 +12718,7 @@ var __randomListCloned: [JSON] = []
     
 }
     
-public enum UsersWatchUserResponseRole: ArriClientEnum {
+public enum UsersWatchUserOutputRole: ArriClientEnum {
     case standard
     case admin
     public init() {
@@ -12319,23 +12923,23 @@ public enum UserSettingsPreferredTheme: ArriClientEnum {
         }
     }
 }
-public enum UsersWatchUserResponseRecentNotificationsElement: ArriClientModel {
-    case postLike(UsersWatchUserResponseRecentNotificationsElementPostLike)
-    case postComment(UsersWatchUserResponseRecentNotificationsElementPostComment)
+public enum UsersWatchUserOutputRecentNotificationsElement: ArriClientModel {
+    case postLike(UsersWatchUserOutputRecentNotificationsElementPostLike)
+    case postComment(UsersWatchUserOutputRecentNotificationsElementPostComment)
     public init() {
-        self = .postLike(UsersWatchUserResponseRecentNotificationsElementPostLike())
+        self = .postLike(UsersWatchUserOutputRecentNotificationsElementPostLike())
     }
     public init(json: JSON) {
         let __tag = json["notificationType"].string ?? ""
         switch (__tag) {
             case "POST_LIKE":
-                self = .postLike(UsersWatchUserResponseRecentNotificationsElementPostLike(json: json))
+                self = .postLike(UsersWatchUserOutputRecentNotificationsElementPostLike(json: json))
                 break
             case "POST_COMMENT":
-                self = .postComment(UsersWatchUserResponseRecentNotificationsElementPostComment(json: json))
+                self = .postComment(UsersWatchUserOutputRecentNotificationsElementPostComment(json: json))
                 break
             default:
-                self = .postLike(UsersWatchUserResponseRecentNotificationsElementPostLike())
+                self = .postLike(UsersWatchUserOutputRecentNotificationsElementPostLike())
                 break
         }
     }
@@ -12373,7 +12977,7 @@ public enum UsersWatchUserResponseRecentNotificationsElement: ArriClientModel {
                 return __innerVal.toURLQueryParts()
         }
     }
-    public func clone() -> UsersWatchUserResponseRecentNotificationsElement {
+    public func clone() -> UsersWatchUserOutputRecentNotificationsElement {
         switch(self) {
             case .postLike(let __innerVal):
                 return .postLike(__innerVal.clone())
@@ -12383,7 +12987,7 @@ public enum UsersWatchUserResponseRecentNotificationsElement: ArriClientModel {
     }
 }
 
-public struct UsersWatchUserResponseRecentNotificationsElementPostLike: ArriClientModel {
+public struct UsersWatchUserOutputRecentNotificationsElementPostLike: ArriClientModel {
     let notificationType: String = "POST_LIKE"
     public var postId: String = ""
     public var userId: String = ""
@@ -12435,9 +13039,9 @@ public struct UsersWatchUserResponseRecentNotificationsElementPostLike: ArriClie
         __queryParts.append(URLQueryItem(name: "userId", value: self.userId))
         return __queryParts
     }
-    public func clone() -> UsersWatchUserResponseRecentNotificationsElementPostLike {
+    public func clone() -> UsersWatchUserOutputRecentNotificationsElementPostLike {
 
-        return UsersWatchUserResponseRecentNotificationsElementPostLike(
+        return UsersWatchUserOutputRecentNotificationsElementPostLike(
             postId: self.postId,
             userId: self.userId
         )
@@ -12446,7 +13050,7 @@ public struct UsersWatchUserResponseRecentNotificationsElementPostLike: ArriClie
 }
     
 
-public struct UsersWatchUserResponseRecentNotificationsElementPostComment: ArriClientModel {
+public struct UsersWatchUserOutputRecentNotificationsElementPostComment: ArriClientModel {
     let notificationType: String = "POST_COMMENT"
     public var postId: String = ""
     public var userId: String = ""
@@ -12505,9 +13109,9 @@ public struct UsersWatchUserResponseRecentNotificationsElementPostComment: ArriC
         __queryParts.append(URLQueryItem(name: "commentText", value: self.commentText))
         return __queryParts
     }
-    public func clone() -> UsersWatchUserResponseRecentNotificationsElementPostComment {
+    public func clone() -> UsersWatchUserOutputRecentNotificationsElementPostComment {
 
-        return UsersWatchUserResponseRecentNotificationsElementPostComment(
+        return UsersWatchUserOutputRecentNotificationsElementPostComment(
             postId: self.postId,
             userId: self.userId,
             commentText: self.commentText
@@ -12517,7 +13121,7 @@ public struct UsersWatchUserResponseRecentNotificationsElementPostComment: ArriC
 }
     
 
-public struct UsersWatchUserResponseBookmarksValue: ArriClientModel {
+public struct UsersWatchUserOutputBookmarksValue: ArriClientModel {
     public var postId: String = ""
     public var userId: String = ""
     public init(
@@ -12566,11 +13170,63 @@ public struct UsersWatchUserResponseBookmarksValue: ArriClientModel {
         __queryParts.append(URLQueryItem(name: "userId", value: self.userId))
         return __queryParts
     }
-    public func clone() -> UsersWatchUserResponseBookmarksValue {
+    public func clone() -> UsersWatchUserOutputBookmarksValue {
 
-        return UsersWatchUserResponseBookmarksValue(
+        return UsersWatchUserOutputBookmarksValue(
             postId: self.postId,
             userId: self.userId
+        )
+    }
+    
+}
+    
+
+public struct ManuallyAddedModel: ArriClientModel {
+    public var hello: String = ""
+    public init(
+        hello: String
+    ) {
+            self.hello = hello
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.hello = json["hello"].string ?? ""
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"hello\":"
+        __json += serializeString(input: self.hello)
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "hello", value: self.hello))
+        return __queryParts
+    }
+    public func clone() -> ManuallyAddedModel {
+
+        return ManuallyAddedModel(
+            hello: self.hello
         )
     }
     

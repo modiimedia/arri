@@ -1,109 +1,99 @@
 import Foundation
 import ArriClient
 
-@available(macOS 10.15, iOS 13, tvOS 13, macCatalyst 13, *)
-public class ExampleClient {
-    let baseURL: String
-    let delegate: ArriRequestDelegate
-    let headers: () -> Dictionary<String, String>
-    let onError: (Error) -> Void 
+public final class ExampleClient {
+    /// The app definition's settings for each transport, in the server's order of preference
+    public static let transports: [ArriTransportDefinition] = [
+        ArriTransportDefinition(name: "http", json: #"{"prefix":"/rpcs","supportedKinds":["unary","out_stream","in_stream","duplex_stream"]}"#),
+        ArriTransportDefinition(name: "ws", json: #"{"path":"/rpcs/arri/ws","supportedKinds":["unary","out_stream","in_stream","duplex_stream"]}"#),
+    ]
+
+    let _ctx: ArriClientContext
     public let books: ExampleClientBooksService
 
-    public init(
-        baseURL: String,
-        delegate: ArriRequestDelegate,
-        headers: @escaping () -> Dictionary<String, String>,
-        onError: @escaping ((Error) -> Void) = { _ -> Void in }
-    ) {
-        self.baseURL = baseURL
-        self.delegate = delegate
-        self.headers = headers
-        self.onError = onError
-        self.books = ExampleClientBooksService(
-            baseURL: baseURL,
-            delegate: delegate,
-            headers: headers,
-            onError: onError
-        )
+    /// Throws if a dispatcher in `config.dispatchers` can't be set up
+    public convenience init(_ config: ArriClientConfig) throws {
+        self.init(context: try ArriClientContext(
+            config: config,
+            clientVersion: "20",
+            transports: ExampleClient.transports
+        ))
     }
 
-    public func sendObject(_ params: NestedObject) async throws -> NestedObject {
-        let result: NestedObject = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/send-object",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "20",
-            params: params,
-            onError: onError
+    /// Shares the configuration and connections of another client
+    public init(context: ArriClientContext) {
+        self._ctx = context
+        self.books = ExampleClientBooksService(context: context)
+    }
+
+    /// Cancels every call in progress and closes connections. The client can still be used afterwards.
+    public func close() async {
+        await self._ctx.close()
+    }
+
+    public func sendObject(_ input: NestedObject, options: ArriCallOptions = ArriCallOptions()) async throws -> NestedObject {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "sendObject", httpPath: "/rpcs/send-object"),
+            input: input,
+            options: options
         )
-        return result
     }
 }
 
-@available(macOS 10.15, iOS 13, tvOS 13, macCatalyst 13, *)
-public class ExampleClientBooksService {
-    let baseURL: String
-    let delegate: ArriRequestDelegate
-    let headers: () -> Dictionary<String, String>
-    let onError: (Error) -> Void
+public final class ExampleClientBooksService {
+    let _ctx: ArriClientContext
 
-    public init(
-        baseURL: String,
-        delegate: ArriRequestDelegate,
-        headers: @escaping () -> Dictionary<String, String>,
-        onError: @escaping ((Error) -> Void) = { _ -> Void in }
-    ) {
-        self.baseURL = baseURL
-        self.delegate = delegate
-        self.headers = headers
-        self.onError = onError
-    }
-    /// Get a book
-    public func getBook(_ params: BookParams) async throws -> Book {
-        let result: Book = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/books/get-book",
-            method: "GET",
-            headers: self.headers,
+    /// Throws if a dispatcher in `config.dispatchers` can't be set up
+    public convenience init(_ config: ArriClientConfig) throws {
+        self.init(context: try ArriClientContext(
+            config: config,
             clientVersion: "20",
-            params: params,
-            onError: onError
+            transports: ExampleClient.transports
+        ))
+    }
+
+    /// Shares the configuration and connections of another client
+    public init(context: ArriClientContext) {
+        self._ctx = context
+    }
+
+    /// Get a book
+    public func getBook(_ input: BookParams, options: ArriCallOptions = ArriCallOptions()) async throws -> Book {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "books.getBook", httpPath: "/rpcs/books/get-book"),
+            input: input,
+            options: options
         )
-        return result
     }
     /// Create a book
     @available(*, deprecated)
-    public func createBook(_ params: Book) async throws -> Book {
-        let result: Book = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/books/create-book",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "20",
-            params: params,
-            onError: onError
+    public func createBook(_ input: Book, options: ArriCallOptions = ArriCallOptions()) async throws -> Book {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "books.createBook", httpPath: "/rpcs/books/create-book"),
+            input: input,
+            options: options
         )
-        return result
     }
     @available(*, deprecated)
-    public func watchBook(_ params: BookParams, options: EventSourceOptions<Book>) -> Task<(), Never> {
-        let task = Task {
-            var eventSource = EventSource<Book>(
-                url: "\(self.baseURL)/books/watch-book",
-                method: "GET",
-                headers: self.headers,
-                params: params,
-                delegate: self.delegate,
-                clientVersion: "20", 
-                options: options
-            )
-            await eventSource.sendRequest()
-        }
-        return task
+    public func watchBook(_ input: BookParams, options: ArriOutStreamOptions = ArriOutStreamOptions()) -> ArriOutputStream<Book> {
+        return self._ctx.outStream(
+            ArriProcedure(rpcName: "books.watchBook", httpPath: "/rpcs/books/watch-book"),
+            input: input,
+            options: options
+        )
     }
-    public func createConnection(_ params: BookParams) async throws -> Book {
-        throw ArriRequestError.notImplemented
+    /// Upload books one at a time
+    public func uploadBooks(options: ArriCallOptions = ArriCallOptions()) -> ArriInputStreamCall<Book, EmptyArriModel> {
+        return self._ctx.inStream(
+            ArriProcedure(rpcName: "books.uploadBooks", httpPath: "/rpcs/books/upload-books"),
+            options: options
+        )
+    }
+    public func createConnection(options: ArriDuplexStreamOptions = ArriDuplexStreamOptions()) -> ArriDuplexStreamCall<BookParams, Book> {
+        return self._ctx.duplexStream(
+            ArriProcedure(rpcName: "books.createConnection", httpPath: "/rpcs/books/create-connection"),
+            options: options
+        )
     }
 }
 

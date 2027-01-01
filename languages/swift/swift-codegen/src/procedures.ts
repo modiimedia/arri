@@ -1,10 +1,8 @@
 import {
-    HttpRpcDefinition,
     isRpcDefinition,
     isServiceDefinition,
     RpcDefinition,
     ServiceDefinition,
-    WsRpcDefinition,
 } from '@arrirpc/codegen-utils';
 
 import {
@@ -14,28 +12,25 @@ import {
     validTypeName,
 } from './_common';
 
+export interface ServiceOptions {
+    /**
+     * Prepended to a procedure's path in the generated client to get its full name. Set when the
+     * client is generated for a `rootService`.
+     */
+    rpcNamePrefix?: string;
+    /**
+     * The app definition's `transports` as a Swift expression. Only used by the root service.
+     */
+    transportsExpression: string;
+}
+
 export function swiftProcedureFromSchema(
     schema: RpcDefinition,
     context: GeneratorContext,
+    options: ServiceOptions,
 ): string {
-    switch (schema.transport) {
-        case 'http':
-            return swiftHttpProcedureFromSchema(schema, context);
-        case 'ws':
-            return swiftWsProcedureFromSchema(schema, context);
-        default:
-            console.warn(
-                `[swift-codegen] Unsupported transport type at ${context.instancePath}`,
-            );
-            return '';
-    }
-}
-
-export function swiftHttpProcedureFromSchema(
-    schema: HttpRpcDefinition,
-    context: GeneratorContext,
-): string {
-    const rpcName = getRpcName(context.instancePath);
+    const key = getRpcName(context.instancePath);
+    const rpcName = getFullRpcName(context.instancePath, options.rpcNamePrefix);
     const comments = codeComments(
         {
             metadata: {
@@ -45,41 +40,62 @@ export function swiftHttpProcedureFromSchema(
         },
         '    ',
     );
-    const params = schema.params
-        ? `${context.typePrefix}${validTypeName(schema.params)}`
+    const input = schema.input
+        ? `${context.typePrefix}${validTypeName(schema.input)}`
         : undefined;
-    const response = schema.response
-        ? `${context.typePrefix}${validTypeName(schema.response)}`
+    const output = schema.output
+        ? `${context.typePrefix}${validTypeName(schema.output)}`
         : undefined;
-    if (schema.isEventStream) {
-        return `${comments}    public func ${rpcName}(${params ? `_ params: ${params}, ` : ''}options: EventSourceOptions<${response ?? 'EmptyArriModel'}>) -> Task<(), Never> {
-        let task = Task {
-            var eventSource = EventSource<${response ?? 'EmptyArriModel'}>(
-                url: "\\(self.baseURL)${schema.path}",
-                method: "${schema.method.toUpperCase()}",
-                headers: self.headers,
-                params: ${params ? 'params' : 'nil'},
-                delegate: self.delegate,
-                clientVersion: "${context.clientVersion}",
-                options: options
-            )
-            await eventSource.sendRequest()
-        }
-        return task
-    }`;
-    }
-    return `${comments}    public func ${rpcName}(${params ? `_ params: ${params}` : ''}) async throws -> ${response ?? '()'} {
-        ${response ? `let result: ${response} = ` : 'let _: EmptyArriModel = '}try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\\(self.baseURL)${schema.path}",
-            method: "${schema.method.toUpperCase()}",
-            headers: self.headers,
-            clientVersion: "${context.clientVersion}",
-            ${params ? `params: params` : 'params: EmptyArriModel()'},
-            onError: onError
+    const inputType = input ?? 'EmptyArriModel';
+    const outputType = output ?? 'EmptyArriModel';
+    const procedure = `ArriProcedure(rpcName: ${JSON.stringify(rpcName)}${schema.httpPath ? `, httpPath: ${JSON.stringify(schema.httpPath)}` : ''})`;
+    switch (schema.kind) {
+        case 'unary':
+            if (!output) {
+                return `${comments}    public func ${key}(${input ? `_ input: ${input}, ` : ''}options: ArriCallOptions = ArriCallOptions()) async throws {
+        let _: EmptyArriModel = try await self._ctx.unary(
+            ${procedure},
+            input: ${input ? 'input' : 'EmptyArriModel()'},
+            options: options
         )
-        ${response ? `return result` : ''}
     }`;
+            }
+            return `${comments}    public func ${key}(${input ? `_ input: ${input}, ` : ''}options: ArriCallOptions = ArriCallOptions()) async throws -> ${output} {
+        return try await self._ctx.unary(
+            ${procedure},
+            input: ${input ? 'input' : 'EmptyArriModel()'},
+            options: options
+        )
+    }`;
+        case 'out_stream':
+            return `${comments}    public func ${key}(${input ? `_ input: ${input}, ` : ''}options: ArriOutStreamOptions = ArriOutStreamOptions()) -> ArriOutputStream<${outputType}> {
+        return self._ctx.outStream(
+            ${procedure},
+            input: ${input ? 'input' : 'EmptyArriModel()'},
+            options: options
+        )
+    }`;
+        case 'in_stream':
+            return `${comments}    public func ${key}(options: ArriCallOptions = ArriCallOptions()) -> ArriInputStreamCall<${inputType}, ${outputType}> {
+        return self._ctx.inStream(
+            ${procedure},
+            options: options
+        )
+    }`;
+        case 'duplex_stream':
+            return `${comments}    public func ${key}(options: ArriDuplexStreamOptions = ArriDuplexStreamOptions()) -> ArriDuplexStreamCall<${inputType}, ${outputType}> {
+        return self._ctx.duplexStream(
+            ${procedure},
+            options: options
+        )
+    }`;
+        default:
+            schema.kind satisfies never;
+            console.warn(
+                `[swift-codegen] Unsupported procedure kind "${(schema as RpcDefinition).kind}". Ignoring ${context.instancePath}.`,
+            );
+            return '';
+    }
 }
 
 export function getRpcName(instancePath: string) {
@@ -90,38 +106,20 @@ export function getRpcName(instancePath: string) {
     return validSwiftKey(part);
 }
 
-export function swiftWsProcedureFromSchema(
-    schema: WsRpcDefinition,
-    context: GeneratorContext,
-): string {
-    console.warn(
-        '[swift-codegen] Websocket procedures are not supported at this time.',
-    );
-    const name = getRpcName(context.instancePath);
-    const params = schema.params
-        ? `${context.typePrefix}${validTypeName(schema.params)}`
-        : undefined;
-    const response = schema.response
-        ? `${context.typePrefix}${validTypeName(schema.response)}`
-        : undefined;
-    const comments = codeComments(
-        {
-            metadata: {
-                description: schema.description,
-                isDeprecated: schema.isDeprecated,
-            },
-        },
-        `    `,
-    );
-    return `${comments}    public func ${name}(${params ? `_ params: ${params}` : ''}) async throws -> ${response ?? '()'} {
-        throw ArriRequestError.notImplemented
-    }`;
+/**
+ * The procedure's full name, as the server knows it
+ */
+export function getFullRpcName(instancePath: string, prefix?: string) {
+    const path = instancePath.replace(/^\./, '');
+    return prefix ? `${prefix}.${path}` : path;
 }
 
 export function swiftServiceFromSchema(
     schema: ServiceDefinition,
     context: GeneratorContext,
+    options: ServiceOptions,
 ): string {
+    const isRoot = context.instancePath.length === 0;
     const serviceName = getServiceName(
         context.instancePath,
         context.clientName,
@@ -131,76 +129,83 @@ export function swiftServiceFromSchema(
     const subContent: string[] = [];
     for (const key of Object.keys(schema)) {
         const subSchema = schema[key];
-        if (isServiceDefinition(subSchema)) {
-            const subService = swiftServiceFromSchema(subSchema, {
-                clientVersion: context.clientVersion,
-                clientName: context.clientName,
-                typePrefix: context.typePrefix,
-                instancePath: `${context.instancePath}.${key}`,
-                schemaPath: `${context.schemaPath}.${key}`,
-                generatedTypes: context.generatedTypes,
-                containsRequiredRef: context.containsRequiredRef,
-            });
-            if (subService) {
-                const subServiceKey = validSwiftKey(key);
-                const subServiceName = getServiceName(
-                    `${context.instancePath}.${key}`,
-                    context.clientName,
-                );
-                services.push({
-                    key: subServiceKey,
-                    typeName: subServiceName,
-                });
-                subContent.push(subService);
-            }
-            continue;
-        }
+        const subContext: GeneratorContext = {
+            clientVersion: context.clientVersion,
+            clientName: context.clientName,
+            typePrefix: context.typePrefix,
+            instancePath: `${context.instancePath}.${key}`,
+            schemaPath: `${context.schemaPath}.${key}`,
+            generatedTypes: context.generatedTypes,
+            containsRequiredRef: context.containsRequiredRef,
+        };
         if (isRpcDefinition(subSchema)) {
-            const rpc = swiftProcedureFromSchema(subSchema, {
-                clientVersion: context.clientVersion,
-                clientName: context.clientName,
-                typePrefix: context.typePrefix,
-                instancePath: `${context.instancePath}.${key}`,
-                schemaPath: `${context.schemaPath}.${key}`,
-                generatedTypes: context.generatedTypes,
-                containsRequiredRef: context.containsRequiredRef,
-            });
+            const rpc = swiftProcedureFromSchema(
+                subSchema,
+                subContext,
+                options,
+            );
             if (rpc) {
                 procedureParts.push(rpc);
             }
             continue;
         }
+        if (isServiceDefinition(subSchema)) {
+            const subService = swiftServiceFromSchema(
+                subSchema,
+                subContext,
+                options,
+            );
+            if (subService) {
+                services.push({
+                    key: validSwiftKey(key),
+                    typeName: getServiceName(
+                        subContext.instancePath,
+                        context.clientName,
+                    ),
+                });
+                subContent.push(subService);
+            }
+            continue;
+        }
     }
-    return `@available(macOS 10.15, iOS 13, tvOS 13, macCatalyst 13, *)
-public class ${serviceName} {
-    let baseURL: String
-    let delegate: ArriRequestDelegate
-    let headers: () -> Dictionary<String, String>
-    let onError: (Error) -> Void
+    const rootName = context.clientName;
+    const hasCloseProcedure = Object.keys(schema).includes('close');
+    return `public final class ${serviceName} {
+${
+    isRoot
+        ? `    /// The app definition's settings for each transport, in the server's order of preference
+    public static let transports: [ArriTransportDefinition] = ${options.transportsExpression}
+
+`
+        : ''
+}    let _ctx: ArriClientContext
 ${services.map((service) => `    public let ${service.key}: ${service.typeName}`).join('\n')}
-    public init(
-        baseURL: String,
-        delegate: ArriRequestDelegate,
-        headers: @escaping () -> Dictionary<String, String>,
-        onError: @escaping ((Error) -> Void) = { _ -> Void in }
-    ) {
-        self.baseURL = baseURL
-        self.delegate = delegate
-        self.headers = headers
-        self.onError = onError
-${services
-    .map(
-        (service) => `        self.${service.key} = ${service.typeName}(
-            baseURL: baseURL,
-            delegate: delegate,
-            headers: headers,
-            onError: onError
-        )`,
-    )
-    .join('\n')}    
+
+    /// Throws if a dispatcher in \`config.dispatchers\` can't be set up
+    public convenience init(_ config: ArriClientConfig) throws {
+        self.init(context: try ArriClientContext(
+            config: config,
+            clientVersion: ${JSON.stringify(context.clientVersion)},
+            transports: ${rootName}.transports
+        ))
     }
+
+    /// Shares the configuration and connections of another client
+    public init(context: ArriClientContext) {
+        self._ctx = context
+${services.map((service) => `        self.${service.key} = ${service.typeName}(context: context)`).join('\n')}
+    }
+${
+    isRoot && !hasCloseProcedure
+        ? `
+    /// Cancels every call in progress and closes connections. The client can still be used afterwards.
+    public func close() async {
+        await self._ctx.close()
+    }
+`
+        : ''
+}
 ${procedureParts.join('\n')}
-        
 }
 
 ${subContent.join('\n')}`;
