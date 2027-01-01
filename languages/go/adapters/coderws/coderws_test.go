@@ -27,7 +27,7 @@ func newServer(t *testing.T) (*httptest.Server, *arriserver.WebSocketAdapter) {
 	app.Transport(ws)
 	arriserver.Rpc(app, "greet", func(in greeting, _ *arriserver.RpcCall) (greeting, error) {
 		return greeting{Name: "hello " + in.Name}, nil
-	}, arriserver.RpcOptions{})
+	})
 	server := httptest.NewServer(Handler(ws))
 	t.Cleanup(func() {
 		app.Close()

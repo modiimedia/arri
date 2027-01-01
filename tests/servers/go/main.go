@@ -34,7 +34,7 @@ func main() {
 
 	httpAdapter := arriserver.NewHttpAdapter(arriserver.HttpAdapterOptions{
 		Prefix:            "/rpcs",
-		HeartbeatInterval: arri.Some(arri.NotNull(heartbeatInterval)),
+		HeartbeatInterval: arri.Enabled(heartbeatInterval),
 		// short, so the integration tests can check that clients replace an expired logical connection
 		ConnectionIdleTimeout: time.Second,
 		// checks that clients send their headers on every request of a split call
@@ -49,7 +49,7 @@ func main() {
 	app.Transport(httpAdapter)
 	wsAdapter := arriserver.NewWebSocketAdapter(arriserver.WebSocketAdapterOptions{
 		Path:              "/rpcs/arri/ws",
-		HeartbeatInterval: arri.Some(arri.NotNull(heartbeatInterval)),
+		HeartbeatInterval: arri.Enabled(heartbeatInterval),
 		AllowedOrigins:    []string{allowedOrigin},
 		OnConnectionOpen: func(event arriserver.WebSocketConnectionOpenEvent) error {
 			// lets clients test how they report rejected connections

@@ -11,7 +11,8 @@ import (
 	"github.com/modiimedia/arri/languages/go/go-core/utils"
 )
 
-// Options for a procedure. Every field is optional.
+// Options for a procedure. Every field is optional, and so is passing it: a registration takes at
+// most one.
 type RpcOptions struct {
 	// Becomes the doc comment of the generated method
 	Description  string
@@ -27,8 +28,8 @@ type RpcOptions struct {
 // Use arri.EmptyMessage as In for a procedure that takes no input, and as Out for one that returns
 // nothing. Return an *arri.Error to fail the call with that error. Any other error fails it with
 // INTERNAL, and is kept as the error's Cause.
-func Rpc[In, Out, T any](app *App[T], name string, handler func(input In, call *T) (Out, error), options RpcOptions) {
-	p := newProcedure[In, Out](app, name, arri.KindUnary, options)
+func Rpc[In, Out, T any](app *App[T], name string, handler func(input In, call *T) (Out, error), options ...RpcOptions) {
+	p := newProcedure[In, Out](app, name, arri.KindUnary, rpcOptions(name, options))
 	p.run = func(e *execution[T]) error {
 		input, err := decodeBody[In](p, e.body)
 		if err != nil {
@@ -46,8 +47,8 @@ func Rpc[In, Out, T any](app *App[T], name string, handler func(input In, call *
 
 // An output stream procedure: one input, a stream of outputs. Send each item with stream.Send,
 // and return nil to end the stream. Returning an error fails the call with it.
-func OutStreamRpc[In, Out, T any](app *App[T], name string, handler func(input In, stream *OutStream[Out], call *T) error, options RpcOptions) {
-	p := newProcedure[In, Out](app, name, arri.KindOutStream, options)
+func OutStreamRpc[In, Out, T any](app *App[T], name string, handler func(input In, stream *OutStream[Out], call *T) error, options ...RpcOptions) {
+	p := newProcedure[In, Out](app, name, arri.KindOutStream, rpcOptions(name, options))
 	p.run = func(e *execution[T]) error {
 		input, err := decodeBody[In](p, e.body)
 		if err != nil {
@@ -63,8 +64,8 @@ func OutStreamRpc[In, Out, T any](app *App[T], name string, handler func(input I
 // The input yields each item the client sends. It ends when the client ends its input, and yields
 // an error (then stops) if the call is terminated while the handler is reading it, e.g. because the
 // client cancelled. The procedure may respond before reading all of its input.
-func InStreamRpc[In, Out, T any](app *App[T], name string, handler func(input iter.Seq2[In, error], call *T) (Out, error), options RpcOptions) {
-	p := newProcedure[In, Out](app, name, arri.KindInStream, options)
+func InStreamRpc[In, Out, T any](app *App[T], name string, handler func(input iter.Seq2[In, error], call *T) (Out, error), options ...RpcOptions) {
+	p := newProcedure[In, Out](app, name, arri.KindInStream, rpcOptions(name, options))
 	p.run = func(e *execution[T]) error {
 		output, err := handler(inputSeq[In](e), e.call)
 		if err != nil {
@@ -78,8 +79,8 @@ func InStreamRpc[In, Out, T any](app *App[T], name string, handler func(input it
 
 // A bidirectional stream procedure: a stream of inputs and a stream of outputs. See
 // [InStreamRpc] for the input and [OutStreamRpc] for the output.
-func DuplexStreamRpc[In, Out, T any](app *App[T], name string, handler func(input iter.Seq2[In, error], stream *OutStream[Out], call *T) error, options RpcOptions) {
-	p := newProcedure[In, Out](app, name, arri.KindDuplexStream, options)
+func DuplexStreamRpc[In, Out, T any](app *App[T], name string, handler func(input iter.Seq2[In, error], stream *OutStream[Out], call *T) error, options ...RpcOptions) {
+	p := newProcedure[In, Out](app, name, arri.KindDuplexStream, rpcOptions(name, options))
 	p.run = func(e *execution[T]) error {
 		return handler(inputSeq[In](e), &OutStream[Out]{e: e, encode: p.encodeItem}, e.call)
 	}
@@ -156,6 +157,17 @@ type procedure[T any] struct {
 	decodeItem func(body []byte) (any, *arri.Error)
 	// encodes a value of the procedure's output type
 	encodeItem func(value any) ([]byte, error)
+}
+
+// The options a registration was given. More than one is a mistake in the app, caught at startup.
+func rpcOptions(name string, options []RpcOptions) RpcOptions {
+	switch len(options) {
+	case 0:
+		return RpcOptions{}
+	case 1:
+		return options[0]
+	}
+	panic(fmt.Sprintf("arri: %s was registered with %d RpcOptions. Pass at most one.", name, len(options)))
 }
 
 func newProcedure[In, Out, T any](app *App[T], name string, kind arri.RpcKind, options RpcOptions) *procedure[T] {

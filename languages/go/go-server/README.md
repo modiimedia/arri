@@ -22,6 +22,8 @@ Requires Go 1.24 or later.
 - [Transports](#transports)
     - [HTTP](#http)
     - [WebSockets](#websockets)
+    - [Attaching and Mounting](#attaching-and-mounting)
+    - [Authentication](#authentication)
 - [The App Definition](#the-app-definition)
 - [Shutting Down](#shutting-down)
 - [Defining Messages](#defining-messages)
@@ -103,8 +105,8 @@ func main() {
 	app.Transport(wsAdapter)
 
 	// procedures are registered with their full name. Dots group them into services in the generated clients
-	arriserver.Rpc(app, "greeter.sayHello", SayHello, arriserver.RpcOptions{})
-	arriserver.Rpc(app, "greeter.sayGoodbye", SayGoodbye, arriserver.RpcOptions{})
+	arriserver.Rpc(app, "greeter.sayHello", SayHello)
+	arriserver.Rpc(app, "greeter.sayGoodbye", SayGoodbye)
 
 	// lets the arri CLI read the app definition: `server def --output __definition.json`
 	if handled, err := arriserver.HandleCli(app, os.Args[1:]); handled || err != nil {
@@ -170,7 +172,7 @@ arriserver.Rpc(app, "users.getUser", GetUser, arriserver.RpcOptions{
 })
 ```
 
-The description and deprecation show up in the generated clients.
+The description and deprecation show up in the generated clients. The options are optional: leave them out for a procedure that needs none. Passing more than one panics.
 
 ### Output Streams
 
@@ -192,7 +194,7 @@ func WatchPrices(params WatchPricesParams, stream *arriserver.OutStream[Price], 
 	}
 }
 
-arriserver.OutStreamRpc(app, "prices.watch", WatchPrices, arriserver.RpcOptions{})
+arriserver.OutStreamRpc(app, "prices.watch", WatchPrices)
 ```
 
 `Send` blocks while the transport is backed up, and fails once the call is over, so a handler that returns `Send`'s error stops when it should.
@@ -229,7 +231,7 @@ func UploadMessages(input iter.Seq2[Message, error], call *Call) (UploadResult, 
 	return UploadResult{Count: count}, nil
 }
 
-arriserver.InStreamRpc(app, "messages.upload", UploadMessages, arriserver.RpcOptions{})
+arriserver.InStreamRpc(app, "messages.upload", UploadMessages)
 ```
 
 The loop ends when the client ends its input. An item that doesn't match the input type comes out as an `INVALID_INPUT` error. Returning it fails the call with it. A handler can also stop reading early and respond.
@@ -251,7 +253,7 @@ func Echo(input iter.Seq2[Message, error], stream *arriserver.OutStream[Message]
 	return nil
 }
 
-arriserver.DuplexStreamRpc(app, "chat.echo", Echo, arriserver.RpcOptions{})
+arriserver.DuplexStreamRpc(app, "chat.echo", Echo)
 ```
 
 ### Cancellation
@@ -327,14 +329,14 @@ http.Handle("/rpcs/", httpAdapter)
 
 Every call is a `POST` to the procedure's path, e.g. `users.getUser` is served at `/rpcs/users/get-user`. Output streams respond with server sent events. Input and duplex streams are sent over several requests that share a logical connection.
 
-Options that can be turned off are `arri.Option[arri.Nullable[T]]`. Leave them out to keep the default, or pass `arri.Some(arri.Null[T]())` to turn them off:
+Options that can be turned off, such as limits and intervals, are `arri.Option[arri.Nullable[T]]`. Leave them out to keep the default, set them with `arri.Enabled`, or turn them off with `arri.Disabled`:
 
 ```go
 arriserver.HttpAdapterOptions{
-	HeartbeatInterval: arri.Some(arri.NotNull(10 * time.Second)),
+	HeartbeatInterval: arri.Enabled(10 * time.Second),
 }
 arriserver.HttpAdapterOptions{
-	HeartbeatInterval: arri.Some(arri.Null[time.Duration]()), // no heartbeats
+	HeartbeatInterval: arri.Disabled[time.Duration](), // no heartbeats
 }
 ```
 
@@ -357,6 +359,8 @@ app.Transport(wsAdapter)
 http.Handle(wsAdapter.Path(), coderws.Handler(wsAdapter))
 ```
 
+The HTTP adapter's `Prefix` doesn't apply here: the WebSocket path is set on its own, so include the prefix in it if you want one (`/rpcs/arri/ws` above). The app definition lists it, so clients find it either way.
+
 A shim for another library calls `wsAdapter.CheckUpgrade(w, r)` before it accepts the upgrade, then `wsAdapter.ServeSocket(socket, r)` with a value that implements `arriserver.WebSocket`:
 
 ```go
@@ -368,6 +372,54 @@ type WebSocket interface {
 ```
 
 Custom transports implement `arriserver.TransportAdapter`. See `transport.go` for what the engine expects of them.
+
+### Attaching and Mounting
+
+An adapter is an `http.Handler` and never listens on its own. Each one takes two steps, and both are needed:
+
+- `app.Transport(adapter)` attaches it to the app, so it knows the procedures and the app definition lists it.
+- `mux.Handle(path, adapter)` mounts it on your server, so requests reach it.
+
+An adapter that's mounted but not attached answers every call with UNAVAILABLE ("not attached to an app"). One that's attached but not mounted never sees a request, so your mux answers with its own 404.
+
+### Authentication
+
+Check credentials in middleware, so every transport shares one check. Middleware sees `call.Headers` and `call.Connection.Data`:
+
+```go
+arriserver.Use(app, func(call *Call, next func() *arri.Error) error {
+	token, _ := call.Headers.Get("authorization")
+	if token == "" {
+		// browsers send credentials for a WebSocket only with its upgrade request
+		token, _ = call.Connection.Data["token"].(string)
+	}
+	user, ok := getUserFromToken(token)
+	if !ok {
+		return arri.NewError(arri.CodeUnauthenticated, "sign in first")
+	}
+	call.User = arri.Some(user)
+	next()
+	return nil
+})
+```
+
+The transport hooks are for what middleware can't see:
+
+- **WebSocket `OnConnectionOpen`:** browsers can't set headers on a WebSocket, and only send cookies with the upgrade request. Copy what middleware needs into `event.Connection.Data()` here. Returning an `*arri.Error` rejects the whole socket, and the client can report why.
+- **WebSocket `OnUpgradeRequest`:** rejects the upgrade before the socket opens. Browsers don't let a page see why an upgrade failed, so clients there only get a CONNECTION_ERROR. Prefer `OnConnectionOpen` for anything a user should be told.
+- **HTTP `OnConnectionOpen`:** the same as on WebSockets, for the request that opens a connection.
+- **HTTP `GetConnectionIdentity`:** binds an input or duplex stream's logical connection to whoever opened it, so a leaked connection id can't be used by someone else. Return the user or session id.
+
+```go
+wsAdapter := arriserver.NewWebSocketAdapter(arriserver.WebSocketAdapterOptions{
+	OnConnectionOpen: func(event arriserver.WebSocketConnectionOpenEvent) error {
+		if cookie, err := event.Request.Cookie("session"); err == nil {
+			event.Connection.Data()["token"] = cookie.Value
+		}
+		return nil
+	},
+})
+```
 
 ## The App Definition
 

@@ -175,7 +175,7 @@ func invoke(rpcName string, reqId string, body string) *arri.InvocationMessage {
 
 func TestUnaryCall(t *testing.T) {
 	a := newTestApp(AppOptions[testCall]{})
-	Rpc(a.app, "greet", greet, RpcOptions{})
+	Rpc(a.app, "greet", greet)
 	conn, sink := a.connect()
 	conn.Receive(invoke("greet", "1", `{"name":"arri"}`))
 	ok, isOk := sink.result(t, "1").(*arri.OkMessage)
@@ -189,7 +189,7 @@ func TestUnaryCall(t *testing.T) {
 
 func TestInvalidInput(t *testing.T) {
 	a := newTestApp(AppOptions[testCall]{})
-	Rpc(a.app, "greet", greet, RpcOptions{})
+	Rpc(a.app, "greet", greet)
 	conn, sink := a.connect()
 	conn.Receive(invoke("greet", "1", `{"name":1}`))
 	expectError(t, sink.result(t, "1"), arri.CodeInvalidInput)
@@ -208,7 +208,7 @@ func TestDuplicateRequestId(t *testing.T) {
 	Rpc(a.app, "wait", func(_ arri.EmptyMessage, _ *testCall) (arri.EmptyMessage, error) {
 		<-release
 		return arri.EmptyMessage{}, nil
-	}, RpcOptions{})
+	})
 	conn, sink := a.connect()
 	conn.Receive(invoke("wait", "1", ``))
 	conn.Receive(invoke("wait", "1", ``))
@@ -216,11 +216,27 @@ func TestDuplicateRequestId(t *testing.T) {
 	close(release)
 }
 
+func TestRegistrationOptions(t *testing.T) {
+	a := newTestApp(AppOptions[testCall]{})
+	echo := func(in greeting, _ *testCall) (greeting, error) { return in, nil }
+	Rpc(a.app, "tests.noOptions", echo)
+	Rpc(a.app, "tests.withOptions", echo, RpcOptions{Description: "says hello"})
+	if p := a.app.getProcedure("tests.withOptions"); p == nil || p.description != "says hello" {
+		t.Fatalf("expected the options to be used")
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("expected registering with two RpcOptions to panic")
+		}
+	}()
+	Rpc(a.app, "tests.twoOptions", echo, RpcOptions{}, RpcOptions{})
+}
+
 func TestUnsupportedKind(t *testing.T) {
 	a := newTestAppWithKinds(AppOptions[testCall]{}, []arri.RpcKind{arri.KindUnary})
 	OutStreamRpc(a.app, "count", func(_ arri.EmptyMessage, stream *OutStream[greeting], _ *testCall) error {
 		return nil
-	}, RpcOptions{})
+	})
 	conn, sink := a.connect()
 	conn.Receive(invoke("count", "1", ``))
 	expectError(t, sink.result(t, "1"), arri.CodeUnimplemented)
@@ -235,7 +251,7 @@ func TestOutStream(t *testing.T) {
 			}
 		}
 		return nil
-	}, RpcOptions{})
+	})
 	conn, sink := a.connect()
 	conn.Receive(invoke("count", "1", ``))
 	if _, ok := sink.result(t, "1").(*arri.StreamEndMessage); !ok {
@@ -254,7 +270,7 @@ func TestOutStreamErrorAfterItems(t *testing.T) {
 	OutStreamRpc(a.app, "fail", func(_ arri.EmptyMessage, stream *OutStream[greeting], _ *testCall) error {
 		stream.Send(greeting{Name: "a"})
 		return arri.NewError(arri.CodeUnavailable, "restarting")
-	}, RpcOptions{})
+	})
 	conn, sink := a.connect()
 	conn.Receive(invoke("fail", "1", ``))
 	err := expectError(t, sink.result(t, "1"), arri.CodeUnavailable)
@@ -273,7 +289,7 @@ func TestCancelStopsHandler(t *testing.T) {
 		<-call.Context().Done()
 		stopped <- context.Cause(call.Context())
 		return arri.EmptyMessage{}, nil
-	}, RpcOptions{})
+	})
 	conn, sink := a.connect()
 	conn.Receive(invoke("wait", "1", ``))
 	conn.Receive(&arri.CancelMessage{ReqId: "1", Reason: "bye"})
@@ -299,7 +315,7 @@ func TestInStream(t *testing.T) {
 			names = append(names, item.Name)
 		}
 		return greetingResponse{Message: strings.Join(names, ",")}, nil
-	}, RpcOptions{})
+	})
 	conn, sink := a.connect()
 	conn.Receive(invoke("collect", "1", ``))
 	conn.Receive(&arri.StreamStartMessage{ReqId: "1"})
@@ -321,7 +337,7 @@ func TestInStreamInvalidItem(t *testing.T) {
 			}
 		}
 		return greetingResponse{}, nil
-	}, RpcOptions{})
+	})
 	conn, sink := a.connect()
 	conn.Receive(invoke("collect", "1", ``))
 	conn.Receive(&arri.StreamStartMessage{ReqId: "1"})
@@ -341,7 +357,7 @@ func TestDuplexStream(t *testing.T) {
 			}
 		}
 		return nil
-	}, RpcOptions{})
+	})
 	conn, sink := a.connect()
 	conn.Receive(invoke("echo", "1", ``))
 	conn.Receive(&arri.StreamStartMessage{ReqId: "1"})
@@ -363,7 +379,7 @@ func TestMiddleware(t *testing.T) {
 		Rpc(a.app, "greet", func(in greeting, call *testCall) (greetingResponse, error) {
 			called = true
 			return greet(in, call)
-		}, RpcOptions{})
+		})
 		conn, sink := a.connect()
 		conn.Receive(invoke("greet", "1", `{"name":"a"}`))
 		expectError(t, sink.result(t, "1"), arri.CodeUnauthenticated)
@@ -380,7 +396,7 @@ func TestMiddleware(t *testing.T) {
 		})
 		Rpc(a.app, "fail", func(_ arri.EmptyMessage, _ *testCall) (arri.EmptyMessage, error) {
 			return arri.EmptyMessage{}, arri.NewError(arri.CodeConflict, "original")
-		}, RpcOptions{})
+		})
 		conn, sink := a.connect()
 		conn.Receive(invoke("fail", "1", ``))
 		expectError(t, sink.result(t, "1"), arri.CodeUnavailable)
@@ -402,7 +418,7 @@ func TestMiddleware(t *testing.T) {
 			next()
 			return nil
 		})
-		Rpc(a.app, "greet", greet, RpcOptions{})
+		Rpc(a.app, "greet", greet)
 		conn, sink := a.connect()
 		conn.Receive(invoke("greet", "1", `{"name":"a"}`))
 		if _, ok := sink.result(t, "1").(*arri.OkMessage); !ok {
@@ -415,7 +431,7 @@ func TestMiddleware(t *testing.T) {
 	t.Run("forgetting next() is an internal error", func(t *testing.T) {
 		a := newTestApp(AppOptions[testCall]{})
 		Use(a.app, func(call *testCall, next func() *arri.Error) error { return nil })
-		Rpc(a.app, "greet", greet, RpcOptions{})
+		Rpc(a.app, "greet", greet)
 		conn, sink := a.connect()
 		conn.Receive(invoke("greet", "1", `{"name":"a"}`))
 		expectError(t, sink.result(t, "1"), arri.CodeInternal)
@@ -427,7 +443,7 @@ func TestUnexpectedErrorsAreHidden(t *testing.T) {
 	a := newTestApp(AppOptions[testCall]{OnError: func(err error, _ ErrorContext) { reported = err }})
 	Rpc(a.app, "fail", func(_ arri.EmptyMessage, _ *testCall) (arri.EmptyMessage, error) {
 		return arri.EmptyMessage{}, errors.New("database password is hunter2")
-	}, RpcOptions{})
+	})
 	conn, sink := a.connect()
 	conn.Receive(invoke("fail", "1", ``))
 	err := expectError(t, sink.result(t, "1"), arri.CodeInternal)
@@ -444,19 +460,19 @@ func TestPanicsBecomeInternalErrors(t *testing.T) {
 	a := newTestApp(AppOptions[testCall]{})
 	Rpc(a.app, "panic", func(_ arri.EmptyMessage, _ *testCall) (arri.EmptyMessage, error) {
 		panic("oops")
-	}, RpcOptions{})
+	})
 	conn, sink := a.connect()
 	conn.Receive(invoke("panic", "1", ``))
 	expectError(t, sink.result(t, "1"), arri.CodeInternal)
 }
 
 func TestMaxConcurrentCalls(t *testing.T) {
-	a := newTestApp(AppOptions[testCall]{MaxConcurrentCalls: arri.Some(arri.NotNull(1))})
+	a := newTestApp(AppOptions[testCall]{MaxConcurrentCalls: arri.Enabled(1)})
 	release := make(chan struct{})
 	Rpc(a.app, "wait", func(_ arri.EmptyMessage, _ *testCall) (arri.EmptyMessage, error) {
 		<-release
 		return arri.EmptyMessage{}, nil
-	}, RpcOptions{})
+	})
 	conn, sink := a.connect()
 	conn.Receive(invoke("wait", "1", ``))
 	conn.Receive(invoke("wait", "2", ``))
@@ -473,7 +489,7 @@ func TestShutdownWaitsForCalls(t *testing.T) {
 	Rpc(a.app, "wait", func(_ arri.EmptyMessage, _ *testCall) (arri.EmptyMessage, error) {
 		<-release
 		return arri.EmptyMessage{}, nil
-	}, RpcOptions{})
+	})
 	conn, sink := a.connect()
 	conn.Receive(invoke("wait", "1", ``))
 	done := make(chan error)
@@ -498,14 +514,14 @@ func TestShutdownWaitsForCalls(t *testing.T) {
 func TestRegistrationRejectsBadNames(t *testing.T) {
 	for _, name := range []string{"", "arri.describe", "has space", "greet"} {
 		a := newTestApp(AppOptions[testCall]{})
-		Rpc(a.app, "greet", greet, RpcOptions{})
+		Rpc(a.app, "greet", greet)
 		func() {
 			defer func() {
 				if recover() == nil {
 					t.Errorf("registering %q should panic", name)
 				}
 			}()
-			Rpc(a.app, name, greet, RpcOptions{})
+			Rpc(a.app, name, greet)
 		}()
 	}
 }
@@ -517,7 +533,7 @@ func TestRunInvocationReturnsOnceTheCallIsOver(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 		handlerDone.Store(true)
 		return greet(input, call)
-	}, RpcOptions{})
+	})
 	conn, sink := a.connect()
 	conn.RunInvocation(invoke("greet", "1", `{"name":"arri"}`))
 	if !handlerDone.Load() {
@@ -549,7 +565,7 @@ func TestRunInvocationStillReceivesInput(t *testing.T) {
 			names = append(names, item.Name)
 		}
 		return greetingResponse{Message: strings.Join(names, ",")}, nil
-	}, RpcOptions{})
+	})
 	conn, sink := a.connect()
 	go func() {
 		<-started

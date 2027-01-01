@@ -82,13 +82,13 @@ type WebSocketAdapterOptions struct {
 	// How often each socket gets a HEARTBEAT message. The interval is announced in the
 	// CONNECTION_START message sent when the socket opens, and clients treat a socket that has been
 	// silent for two intervals as dead. Defaults to 20 seconds.
-	// arri.Some(arri.Null[time.Duration]()) turns heartbeats off.
+	// arri.Disabled[time.Duration]() turns heartbeats off.
 	HeartbeatInterval arri.Option[arri.Nullable[time.Duration]]
 	// How many bytes may wait to be sent on a socket. Once a socket has more than this waiting, its
 	// calls stop getting their handlers' next items until half of it has been sent, so a slow client
 	// slows the handlers down instead of making the server hold their output in memory. A single
 	// message larger than this is still sent. The calls on a socket share it. Defaults to 1 MiB.
-	// arri.Some(arri.Null[int]()) turns the limit off.
+	// arri.Disabled[int]() turns the limit off.
 	MaxBufferedOutputBytes arri.Option[arri.Nullable[int]]
 }
 

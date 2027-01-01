@@ -34,11 +34,11 @@ type AppOptions[T any] struct {
 	// How many input stream items a call may have waiting for its handler to read them. A client
 	// that sends more fails the call with RATE_LIMITED, so a slow handler can't be made to buffer
 	// unbounded input. Applies to input and bidirectional streams. Defaults to 1000.
-	// arri.Some(arri.Null[int]()) turns the limit off.
+	// arri.Disabled[int]() turns the limit off.
 	MaxQueuedInputItems arri.Option[arri.Nullable[int]]
 	// How many calls a connection may have in progress at once. A call over the limit fails with
 	// RATE_LIMITED before any middleware runs, so one client can't make the server run unbounded
-	// handlers. Defaults to 100. arri.Some(arri.Null[int]()) turns the limit off.
+	// handlers. Defaults to 100. arri.Disabled[int]() turns the limit off.
 	//
 	// This counts calls per connection: the calls on one WebSocket, or the input and bidirectional
 	// streams on one HTTP logical connection. Every other HTTP call is its own connection, so this
@@ -147,7 +147,7 @@ func positiveLimitOption(name string, option arri.Option[arri.Nullable[int]], de
 		return nil
 	}
 	if value.Value <= 0 {
-		panic(fmt.Sprintf("arri: %s must be a positive number, or arri.Some(arri.Null[int]()) for no limit. Got %d.", name, value.Value))
+		panic(fmt.Sprintf("arri: %s must be a positive number, or arri.Disabled[int]() for no limit. Got %d.", name, value.Value))
 	}
 	return &value.Value
 }

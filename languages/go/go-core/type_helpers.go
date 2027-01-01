@@ -83,6 +83,22 @@ func NotNull[T any](value T) Nullable[T] {
 	return Nullable[T]{Value: value, IsSet: true}
 }
 
+// Enabled sets an option that can be turned off, such as a limit or an interval, to value. Leave
+// the option out to keep its default.
+//
+//	HeartbeatInterval: arri.Enabled(10 * time.Second),
+func Enabled[T any](value T) Option[Nullable[T]] {
+	return Some(NotNull(value))
+}
+
+// Disabled turns off an option that can be turned off, such as a limit or an interval. Leave the
+// option out to keep its default.
+//
+//	MaxConcurrentCalls: arri.Disabled[int](),
+func Disabled[T any]() Option[Nullable[T]] {
+	return Some(Null[T]())
+}
+
 func (s Nullable[_]) IsNull() bool {
 	return !s.IsSet
 }

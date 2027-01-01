@@ -18,7 +18,7 @@ func main() {
 		AllowOrigin: func(string) bool { return true },
 	})
 	app.Transport(httpAdapter)
-	arriserver.Rpc(app, "sayHello", SayHello, arriserver.RpcOptions{})
+	arriserver.Rpc(app, "sayHello", SayHello)
 	if handled, err := arriserver.HandleCli(app, os.Args[1:]); handled || err != nil {
 		if err != nil {
 			log.Fatal(err)

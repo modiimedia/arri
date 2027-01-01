@@ -17,8 +17,8 @@ import (
 func registerProcedures(app *arriserver.App[Call]) {
 	// the TS server marks the type itself deprecated, not only its field
 	app.RegisterDefinition(DeprecatedRpcParams{}, arriserver.DefinitionOptions{IsDeprecated: true})
-	arriserver.Rpc(app, "tests.nested.emptyParamsRequest", EmptyParamsRequest, arriserver.RpcOptions{})
-	arriserver.Rpc(app, "tests.nested.emptyResponseRequest", EmptyResponseRequest, arriserver.RpcOptions{})
+	arriserver.Rpc(app, "tests.nested.emptyParamsRequest", EmptyParamsRequest)
+	arriserver.Rpc(app, "tests.nested.emptyResponseRequest", EmptyResponseRequest)
 	arriserver.Rpc(app, "tests.callInfo", CallInfoRpc, arriserver.RpcOptions{
 		Description: "Responds with what the server knows about the call: its custom headers, client version, transport and connection.",
 	})
@@ -38,20 +38,20 @@ func registerProcedures(app *arriserver.App[Call]) {
 	arriserver.Rpc(app, "tests.getCallStatus", GetCallStatus, arriserver.RpcOptions{
 		Description: "Reports what happened to a tracked call's handler on the server. Tests use it to check that cancelling a call stops its handler.",
 	})
-	arriserver.Rpc(app, "tests.sendDiscriminatorWithEmptyObject", Echo[DiscriminatorWithEmptyObject], arriserver.RpcOptions{})
+	arriserver.Rpc(app, "tests.sendDiscriminatorWithEmptyObject", Echo[DiscriminatorWithEmptyObject])
 	arriserver.Rpc(app, "tests.sendError", SendError, arriserver.RpcOptions{
 		Description: "Responds with an error made from the input. Use it to test how clients surface errors.",
 	})
-	arriserver.Rpc(app, "tests.sendObject", Echo[ObjectWithEveryType], arriserver.RpcOptions{})
-	arriserver.Rpc(app, "tests.sendObjectWithKebabCaseKeys", Echo[ObjectWithKebabCaseKeys], arriserver.RpcOptions{})
-	arriserver.Rpc(app, "tests.sendObjectWithNullableFields", Echo[ObjectWithEveryNullableType], arriserver.RpcOptions{})
-	arriserver.Rpc(app, "tests.sendObjectWithPascalCaseKeys", Echo[ObjectWithPascalCaseKeys], arriserver.RpcOptions{})
-	arriserver.Rpc(app, "tests.sendObjectWithSnakeCaseKeys", Echo[ObjectWithSnakeCaseKeys], arriserver.RpcOptions{})
-	arriserver.Rpc(app, "tests.sendPartialObject", Echo[ObjectWithEveryOptionalType], arriserver.RpcOptions{})
-	arriserver.Rpc(app, "tests.sendRecursiveObject", Echo[RecursiveObject], arriserver.RpcOptions{})
-	arriserver.Rpc(app, "tests.sendRecursiveUnionAdjacent", Echo[RecursiveUnionAdjacent], arriserver.RpcOptions{})
-	arriserver.Rpc(app, "tests.sendRecursiveUnionExternal", Echo[RecursiveUnionExternal], arriserver.RpcOptions{})
-	arriserver.Rpc(app, "tests.sendRecursiveUnionInternal", Echo[RecursiveUnionInternal], arriserver.RpcOptions{})
+	arriserver.Rpc(app, "tests.sendObject", Echo[ObjectWithEveryType])
+	arriserver.Rpc(app, "tests.sendObjectWithKebabCaseKeys", Echo[ObjectWithKebabCaseKeys])
+	arriserver.Rpc(app, "tests.sendObjectWithNullableFields", Echo[ObjectWithEveryNullableType])
+	arriserver.Rpc(app, "tests.sendObjectWithPascalCaseKeys", Echo[ObjectWithPascalCaseKeys])
+	arriserver.Rpc(app, "tests.sendObjectWithSnakeCaseKeys", Echo[ObjectWithSnakeCaseKeys])
+	arriserver.Rpc(app, "tests.sendPartialObject", Echo[ObjectWithEveryOptionalType])
+	arriserver.Rpc(app, "tests.sendRecursiveObject", Echo[RecursiveObject])
+	arriserver.Rpc(app, "tests.sendRecursiveUnionAdjacent", Echo[RecursiveUnionAdjacent])
+	arriserver.Rpc(app, "tests.sendRecursiveUnionExternal", Echo[RecursiveUnionExternal])
+	arriserver.Rpc(app, "tests.sendRecursiveUnionInternal", Echo[RecursiveUnionInternal])
 	arriserver.Rpc(app, "tests.sendUnionInternalGetRequest", Echo[UnionInternalGetRequest], arriserver.RpcOptions{
 		Description: "Echoes an internally tagged union with an empty variant",
 	})

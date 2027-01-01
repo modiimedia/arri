@@ -59,7 +59,7 @@ type HttpAdapterOptions struct {
 	// How often an open output stream gets a HEARTBEAT event. The interval is sent in the stream's
 	// heartbeat-interval response header, and clients treat a stream that has been silent for two
 	// intervals as dead. Keeps proxies from closing idle streams. Defaults to 20 seconds.
-	// arri.Some(arri.Null[time.Duration]()) turns heartbeats off.
+	// arri.Disabled[time.Duration]() turns heartbeats off.
 	HeartbeatInterval arri.Option[arri.Nullable[time.Duration]]
 	// Runs whenever a connection opens, with the request that opened it: once per request for
 	// ordinary calls, and once per logical connection for split calls (on the connect request).
@@ -221,7 +221,7 @@ func durationOption(name string, option arri.Option[arri.Nullable[time.Duration]
 		return 0
 	}
 	if value.Value <= 0 {
-		panic(fmt.Sprintf("arri: %s must be positive, or arri.Some(arri.Null[time.Duration]()) to turn it off. Got %v.", name, value.Value))
+		panic(fmt.Sprintf("arri: %s must be positive, or arri.Disabled[time.Duration]() to turn it off. Got %v.", name, value.Value))
 	}
 	return value.Value
 }
