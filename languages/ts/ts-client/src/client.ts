@@ -81,7 +81,7 @@ export interface ArriClientConfig {
      * overrides this. Output and bidirectional streams have no timeout: they stay open for as long as
      * the server keeps them open, and heartbeats detect lost connections. Defaults to no timeout.
      */
-    timeoutMs?: number;
+    timeoutMs?: number | null;
 }
 
 /**
@@ -108,10 +108,10 @@ export interface CommonCallOptions {
 export interface CallOptions extends CommonCallOptions {
     /**
      * Fail the call with `TIMEOUT` if it hasn't finished after this many milliseconds, cancelling it.
-     * Overrides the client's `timeoutMs`. `0` turns the client's timeout off for this call. For an
+     * Overrides the client's `timeoutMs`. `null` turns the client's timeout off for this call. For an
      * input stream the time runs until its result arrives.
      */
-    timeoutMs?: number;
+    timeoutMs?: number | null;
 }
 
 export interface StreamHooks<TOut> {
@@ -542,8 +542,13 @@ export class ArriClientContext {
         if (error.code !== 'CANCELLED') this.config.onError?.(error);
     }
 
-    private timeoutFor(options: CallOptions | undefined): number | undefined {
-        return options?.timeoutMs ?? this.config.timeoutMs;
+    private timeoutFor(
+        options: CallOptions | undefined,
+    ): number | null | undefined {
+        // null turns the timeout off, so it can't fall back like undefined does
+        return options?.timeoutMs !== undefined
+            ? options.timeoutMs
+            : this.config.timeoutMs;
     }
 
     /**
@@ -752,15 +757,15 @@ class StreamReader<TOut> implements OutputStream<TOut> {
  */
 /**
  * Rejects with `TIMEOUT` and cancels `call` if `promise` hasn't settled after `timeoutMs`. No
- * timeout unless `timeoutMs` is above 0.
+ * timeout when it's null or undefined.
  */
 function withTimeout<T>(
     promise: Promise<T>,
-    timeoutMs: number | undefined,
+    timeoutMs: number | null | undefined,
     call: DispatchedCall,
     onTimeout?: (error: ArriClientError) => void,
 ): Promise<T> {
-    if (timeoutMs === undefined || !(timeoutMs > 0)) return promise;
+    if (timeoutMs === undefined || timeoutMs === null) return promise;
     return new Promise<T>((resolve, reject) => {
         const timer = setTimeout(() => {
             const error = new ArriClientError('TIMEOUT', {

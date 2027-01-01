@@ -74,7 +74,7 @@ The root client holds every service and procedure. Services share the root clien
 | autoReconnect | `bool`                                      | Whether output streams reconnect after the connection is lost. Defaults to `true`                                                      |
 | timeout       | `Duration?`                                 | How long unary calls and input streams wait for their result. Defaults to none                                                         |
 
-Every procedure also takes `headers`, `abortTrigger` (a `Future` that cancels the call when it completes) and `transport`. Unary calls and input streams take a `timeout` (`Duration.zero` turns the client's timeout off for that call).
+Every procedure also takes `headers`, `abortTrigger` (a `Future` that cancels the call when it completes) and `transport`. Unary calls and input streams take a `timeout`, which overrides the client's. Leave it out to use the client's; `null` turns it off for that call.
 
 ### Calling procedures
 

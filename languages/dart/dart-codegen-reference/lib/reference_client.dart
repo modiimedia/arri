@@ -49,7 +49,7 @@ class ExampleClient {
   Future<NestedObject> sendObject(
     NestedObject input, {
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -79,7 +79,7 @@ class ExampleClientBooksService {
   Future<Book> getBook(
     BookParams input, {
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -103,7 +103,7 @@ class ExampleClientBooksService {
   Future<Book> createBook(
     Book input, {
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -152,7 +152,7 @@ class ExampleClientBooksService {
   /// Upload books one at a time
   ArriInputStreamCall<Book, void> uploadBooks({
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {

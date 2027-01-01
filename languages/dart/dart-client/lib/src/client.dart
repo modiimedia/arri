@@ -73,6 +73,13 @@ class ArriClientContext {
   final Duration? _timeout;
   final _dispatchers = <String, RpcDispatcher>{};
 
+  /// The default of a call's `timeout`: use the client's timeout. Leave `timeout` out rather
+  /// than passing this. `null` turns the client's timeout off for one call.
+  ///
+  /// Dart can't tell an argument left out from one passed as `null`, so the default is this
+  /// stand-in instead. It's never used as a timeout.
+  static const useClientTimeout = Duration(microseconds: -1);
+
   /// Sent as `client-version`
   final String? clientVersion;
 
@@ -254,14 +261,13 @@ class ArriClientContext {
   ///
   /// - [headers] are merged over the client's headers.
   /// - Completing [abortTrigger] cancels the call, which then fails with `CANCELLED`.
-  /// - [timeout] overrides the client's. [Duration.zero] turns the client's timeout off for this
-  ///   call.
+  /// - [timeout] overrides the client's. `null` turns the client's timeout off for this call.
   /// - [transport] overrides the client's transport for this call.
   Future<TOut> unary<TIn, TOut>(
     ProcedureCodec<TIn, TOut> codec,
     TIn input, {
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) async {
@@ -320,11 +326,12 @@ class ArriClientContext {
 
   /// A call with a stream of inputs and one output. See [ArriInputStreamCall].
   ///
-  /// [timeout] runs until the result arrives.
+  /// [timeout] runs until the result arrives. It overrides the client's, and `null` turns the
+  /// client's off for this call.
   ArriInputStreamCall<TIn, TOut> inStream<TIn, TOut>(
     ProcedureCodec<TIn, TOut> codec, {
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -396,11 +403,8 @@ class ArriClientContext {
     );
   }
 
-  Duration? _timeoutFor(Duration? callTimeout) {
-    final timeout = callTimeout ?? _timeout;
-    if (timeout == null || timeout <= Duration.zero) return null;
-    return timeout;
-  }
+  Duration? _timeoutFor(Duration? callTimeout) =>
+      identical(callTimeout, useClientTimeout) ? _timeout : callTimeout;
 
   /// Resolves the headers (which may be async), then dispatches the call. Never throws: a call
   /// that can't start fails with its reason.

@@ -441,7 +441,7 @@ void main() {
         throwsA(isA<ArriError>().having((e) => e.code, 'code', 'TIMEOUT')),
       );
       expect(dispatcher.calls.single.isCancelled, isTrue);
-      final untimed = ctx.unary(stringCodec, 'a', timeout: Duration.zero);
+      final untimed = ctx.unary(stringCodec, 'a', timeout: null);
       await Future.delayed(Duration(milliseconds: 50));
       expect(dispatcher.calls.last.isCancelled, isFalse);
       dispatcher.calls.last.ok('"ok"');

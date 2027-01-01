@@ -384,10 +384,10 @@ describe.each(['http', 'ws'] as const)('%s timeouts', (transport) => {
         expect(await ctx.unary(json<Num, Num>('echo'), { n: 1 })).toEqual({
             n: 1,
         });
-        // 0 turns the client's timeout off for this call
+        // null turns the client's timeout off for this call
         const controller = new AbortController();
         const untimed = ctx.unary(json('waitForever'), undefined, {
-            timeoutMs: 0,
+            timeoutMs: null,
             signal: controller.signal,
         });
         await sleep(120);

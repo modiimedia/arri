@@ -312,13 +312,13 @@ void transportTests(String transport) {
         (await timedClient.tests.nested.emptyParamsRequest()).message,
         equals("ok"),
       );
-      // Duration.zero turns the client's timeout off for one call
+      // null turns the client's timeout off for one call
       final t = tracked();
       final abort = Completer<void>();
       final untimed = settle(
         timedClient.tests.waitUntilCancelled(
           headers: t.headers,
-          timeout: Duration.zero,
+          timeout: null,
           abortTrigger: abort.future,
         ),
       );

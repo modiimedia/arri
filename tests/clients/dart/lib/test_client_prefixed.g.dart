@@ -49,7 +49,7 @@ class TestClientPrefixed {
   /// Responds with what the server knows about the call: its custom headers, client version, transport and connection.
   Future<FooCallInfo> callInfo({
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -72,7 +72,7 @@ class TestClientPrefixed {
   Future<void> deprecatedRpc(
     FooDeprecatedRpcParams input, {
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -160,7 +160,7 @@ class TestClientPrefixed {
   Future<FooGetCallStatusResponse> getCallStatus(
     FooGetCallStatusParams input, {
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -182,7 +182,7 @@ class TestClientPrefixed {
   Future<FooDiscriminatorWithEmptyObject> sendDiscriminatorWithEmptyObject(
     FooDiscriminatorWithEmptyObject input, {
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -208,7 +208,7 @@ class TestClientPrefixed {
   Future<void> sendError(
     FooSendErrorParams input, {
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -229,7 +229,7 @@ class TestClientPrefixed {
   Future<FooObjectWithEveryType> sendObject(
     FooObjectWithEveryType input, {
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -251,7 +251,7 @@ class TestClientPrefixed {
   Future<FooObjectWithKebabCaseKeys> sendObjectWithKebabCaseKeys(
     FooObjectWithKebabCaseKeys input, {
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -276,7 +276,7 @@ class TestClientPrefixed {
   Future<FooObjectWithEveryNullableType> sendObjectWithNullableFields(
     FooObjectWithEveryNullableType input, {
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -301,7 +301,7 @@ class TestClientPrefixed {
   Future<FooObjectWithPascalCaseKeys> sendObjectWithPascalCaseKeys(
     FooObjectWithPascalCaseKeys input, {
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -326,7 +326,7 @@ class TestClientPrefixed {
   Future<FooObjectWithSnakeCaseKeys> sendObjectWithSnakeCaseKeys(
     FooObjectWithSnakeCaseKeys input, {
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -351,7 +351,7 @@ class TestClientPrefixed {
   Future<FooObjectWithEveryOptionalType> sendPartialObject(
     FooObjectWithEveryOptionalType input, {
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -376,7 +376,7 @@ class TestClientPrefixed {
   Future<FooRecursiveObject> sendRecursiveObject(
     FooRecursiveObject input, {
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -398,7 +398,7 @@ class TestClientPrefixed {
   Future<FooRecursiveUnionAdjacent> sendRecursiveUnionAdjacent(
     FooRecursiveUnionAdjacent input, {
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -420,7 +420,7 @@ class TestClientPrefixed {
   Future<FooRecursiveUnionExternal> sendRecursiveUnionExternal(
     FooRecursiveUnionExternal input, {
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -442,7 +442,7 @@ class TestClientPrefixed {
   Future<FooRecursiveUnionInternal> sendRecursiveUnionInternal(
     FooRecursiveUnionInternal input, {
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -465,7 +465,7 @@ class TestClientPrefixed {
   Future<FooUnionInternalGetRequest> sendUnionInternalGetRequest(
     FooUnionInternalGetRequest input, {
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -491,7 +491,7 @@ class TestClientPrefixed {
   Future<FooUnionVariantShapes> sendUnionVariantShapes(
     FooUnionVariantShapes input, {
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -514,7 +514,7 @@ class TestClientPrefixed {
   Future<FooUnionVariantTypes> sendUnionVariantTypes(
     FooUnionVariantTypes input, {
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -774,7 +774,7 @@ class TestClientPrefixed {
   ArriInputStreamCall<FooChatMessage, FooUploadChatMessagesResult>
   uploadChatMessages({
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -796,7 +796,7 @@ class TestClientPrefixed {
   ArriInputStreamCall<FooFailingStreamItem, FooUploadThenFailResponse>
   uploadThenFail({
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -821,7 +821,7 @@ class TestClientPrefixed {
   >
   uploadUntilCancelled({
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -845,7 +845,7 @@ class TestClientPrefixed {
   /// Never responds: waits until the call is cancelled. Tracked by its x-tracking-id header. Use it to test timeouts.
   Future<void> waitUntilCancelled({
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -872,7 +872,7 @@ class TestClientPrefixedNestedService {
 
   Future<FooDefaultPayload> emptyParamsRequest({
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {
@@ -893,7 +893,7 @@ class TestClientPrefixedNestedService {
   Future<void> emptyResponseRequest(
     FooDefaultPayload input, {
     Map<String, String>? headers,
-    Duration? timeout,
+    Duration? timeout = ArriClientContext.useClientTimeout,
     Future<void>? abortTrigger,
     String? transport,
   }) {

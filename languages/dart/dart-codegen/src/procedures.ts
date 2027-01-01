@@ -46,7 +46,7 @@ export function dartRpcFromSchema(
         case 'unary':
             return `${docs}Future<${outputType ?? 'void'}> ${functionName}(${inputParam}{
         Map<String, String>? headers,
-        Duration? timeout,
+        Duration? timeout = ArriClientContext.useClientTimeout,
         Future<void>? abortTrigger,
         String? transport,
     }) {
@@ -82,7 +82,7 @@ export function dartRpcFromSchema(
         case 'in_stream':
             return `${docs}ArriInputStreamCall<${inputType ?? 'void'}, ${outputType ?? 'void'}> ${functionName}({
         Map<String, String>? headers,
-        Duration? timeout,
+        Duration? timeout = ArriClientContext.useClientTimeout,
         Future<void>? abortTrigger,
         String? transport,
     }) {

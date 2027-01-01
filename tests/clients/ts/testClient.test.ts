@@ -860,12 +860,12 @@ describe.each(['http', 'ws'] as const)('[%s]', (transport) => {
             expect(
                 (await timedClient.tests.nested.emptyParamsRequest()).message,
             ).toBe('ok');
-            // 0 turns the client's timeout off for one call
+            // null turns the client's timeout off for one call
             const { trackingId, headers: trackingHeaders } = tracked();
             const controller = new AbortController();
             const untimed = timedClient.tests.waitUntilCancelled({
                 headers: trackingHeaders,
-                timeoutMs: 0,
+                timeoutMs: null,
                 signal: controller.signal,
             });
             await sleep(250);
