@@ -255,9 +255,46 @@ func encodeTimestamp(e *encodeState, v reflect.Value) error {
 		value = v.Interface().(time.Time)
 	}
 	e.buf = append(e.buf, '"')
-	e.buf = value.UTC().AppendFormat(e.buf, "2006-01-02T15:04:05.000Z")
+	e.buf = appendTimestamp(e.buf, value)
 	e.buf = append(e.buf, '"')
 	return nil
+}
+
+const timestampLayout = "2006-01-02T15:04:05.000Z"
+
+// Writes t in UTC as timestampLayout. The same as t.UTC().AppendFormat(b, timestampLayout), without
+// reading the layout on every call.
+func appendTimestamp(b []byte, t time.Time) []byte {
+	t = t.UTC()
+	year, month, day := t.Date()
+	if year < 0 || year > 9999 {
+		// AppendFormat's output for years that don't fit in four digits
+		return t.AppendFormat(b, timestampLayout)
+	}
+	hour, minute, second := t.Clock()
+	millisecond := t.Nanosecond() / 1e6
+	var out [24]byte
+	put2 := func(i int, n int) {
+		out[i] = byte('0' + n/10)
+		out[i+1] = byte('0' + n%10)
+	}
+	put2(0, year/100)
+	put2(2, year%100)
+	out[4] = '-'
+	put2(5, int(month))
+	out[7] = '-'
+	put2(8, day)
+	out[10] = 'T'
+	put2(11, hour)
+	out[13] = ':'
+	put2(14, minute)
+	out[16] = ':'
+	put2(17, second)
+	out[19] = '.'
+	out[20] = byte('0' + millisecond/100)
+	put2(21, millisecond%100)
+	out[23] = 'Z'
+	return append(b, out[:]...)
 }
 
 func encodeModel(e *encodeState, v reflect.Value) error {
