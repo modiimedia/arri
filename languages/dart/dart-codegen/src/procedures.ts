@@ -1,11 +1,9 @@
 import {
-    HttpRpcDefinition,
     isRpcDefinition,
     isServiceDefinition,
     RpcDefinition,
     Schema,
     ServiceDefinition,
-    WsRpcDefinition,
 } from '@arrirpc/codegen-utils';
 
 import {
@@ -19,90 +17,105 @@ export function dartRpcFromSchema(
     schema: RpcDefinition,
     context: CodegenContext,
 ): string {
-    switch (schema.transport) {
-        case 'http':
-            return dartHttpRpcFromSchema(schema, context);
-        case 'ws':
-            return dartWsRpcFromSchema(schema, context);
-        default:
-            console.warn(
-                `[WARNING] unsupported transport "${schema.transport}". Skipping ${context.instancePath}.`,
-            );
-            return '';
-    }
-}
-
-export function dartHttpRpcFromSchema(
-    schema: HttpRpcDefinition,
-    context: CodegenContext,
-): string {
-    const functionName = getFunctionName(context.instancePath);
+    const functionName = validDartIdentifier(
+        getFunctionName(context.instancePath),
+    );
     const metadata: Schema['metadata'] = {
         description: schema.description,
         isDeprecated: schema.isDeprecated,
     };
-    let responseType = 'void';
-    let paramsType = '';
-    if (schema.response) {
-        responseType = `${context.modelPrefix}${validDartClassName(schema.response, context.modelPrefix)}`;
-    }
-    if (schema.params) {
-        paramsType = `${context.modelPrefix}${validDartClassName(schema.params, context.modelPrefix)}`;
-    }
-    if (schema.isEventStream) {
-        return `${getCodeComments(metadata)}EventSource<${responseType}> ${functionName}(
-            ${paramsType ? `${paramsType} params, ` : ''} {
-            void Function(${responseType} data, EventSource<${responseType}> connection)? onMessage,
-            void Function(http.StreamedResponse response, EventSource<${responseType}> connection)? onOpen,
-            void Function(EventSource<${responseType}> connection)? onClose,
-            void Function(ArriError error, EventSource<${responseType}> connection)? onError,
-            Duration? retryDelay,
-            int? maxRetryCount,
-            String? lastEventId,
-            int? heartbeatTimeoutMultiplier,
-        }) {
-            return parsedArriSseRequest(
-                "$_baseUrl${schema.path}",
-                method: HttpMethod.${schema.method.toLowerCase()},
-                httpClient: _httpClient,
-                headers: _headers,
-                clientVersion: _clientVersion,
-                retryDelay: retryDelay,
-                maxRetryCount: maxRetryCount,
-                lastEventId: lastEventId,
-                heartbeatTimeoutMultiplier: heartbeatTimeoutMultiplier ?? this._heartbeatTimeoutMultiplier,
-                timeout: _timeout,
-                ${paramsType ? 'params: params.toJson(),' : ''}
-                parser: (body) ${schema.response ? `=> ${responseType}.fromJsonString(body)` : `{}`},
-                onMessage: onMessage,
-                onOpen: onOpen,
-                onClose: onClose,
-                onError: onError != null && _onError != null
-                    ? (err, es) {
-                        _onError.call(onError);
-                        return onError(err, es);
-                    }
-                    : onError != null
-                        ? onError
-                        : _onError != null
-                            ? (err, _) => _onError.call(err)
-                            : null,
-            );
-        }`;
-    }
-    return `${getCodeComments(metadata)}Future<${responseType}> ${functionName}(${paramsType ? `${paramsType} params` : ''}) async {
-        return parsedArriRequest(
-            "$_baseUrl${schema.path}",
-            method: HttpMethod.${schema.method.toLowerCase()},
-            httpClient: _httpClient,
-            headers: _headers,
-            clientVersion: _clientVersion,
-            ${paramsType ? 'params: params.toJson(),' : ''}
-            parser: (body) ${schema.response ? `=> ${responseType}.fromJsonString(body)` : '{}'},
-            onError: _onError,
-            timeout: _timeout,
+    const inputType = schema.input
+        ? `${context.modelPrefix}${validDartClassName(schema.input, context.modelPrefix)}`
+        : undefined;
+    const outputType = schema.output
+        ? `${context.modelPrefix}${validDartClassName(schema.output, context.modelPrefix)}`
+        : undefined;
+    const codecFields = [
+        `rpcName: ${dartString(getRpcName(context))},`,
+        schema.httpPath ? `httpPath: ${dartString(schema.httpPath)},` : '',
+        inputType ? `inputToJsonString: (input) => input.toJsonString(),` : '',
+        outputType ? `outputFromJsonString: ${outputType}.fromJsonString,` : '',
+    ].filter(Boolean);
+    const codec = `ProcedureCodec<${inputType ?? 'void'}, ${outputType ?? 'void'}>.json(
+        ${codecFields.join('\n        ')}
+    )`;
+    const docs = getCodeComments(metadata);
+    const inputParam = inputType ? `${inputType} input, ` : '';
+    const inputArg = inputType ? 'input' : 'null';
+    switch (schema.kind) {
+        case 'unary':
+            return `${docs}Future<${outputType ?? 'void'}> ${functionName}(${inputParam}{
+        Map<String, String>? headers,
+        Duration? timeout,
+        Future<void>? abortTrigger,
+        String? transport,
+    }) {
+        return _ctx.unary(
+            ${codec},
+            ${inputArg},
+            headers: headers,
+            timeout: timeout,
+            abortTrigger: abortTrigger,
+            transport: transport,
         );
     }`;
+        case 'out_stream':
+            return `${docs}ArriOutputStream<${outputType ?? 'void'}> ${functionName}(${inputParam}{
+        Map<String, String>? headers,
+        Future<void>? abortTrigger,
+        String? transport,
+        String? lastMsgId,
+        bool? autoReconnect,
+        void Function()? onOpen,
+    }) {
+        return _ctx.outStream(
+            ${codec},
+            ${inputArg},
+            headers: headers,
+            abortTrigger: abortTrigger,
+            transport: transport,
+            lastMsgId: lastMsgId,
+            autoReconnect: autoReconnect,
+            onOpen: onOpen,
+        );
+    }`;
+        case 'in_stream':
+            return `${docs}ArriInputStreamCall<${inputType ?? 'void'}, ${outputType ?? 'void'}> ${functionName}({
+        Map<String, String>? headers,
+        Duration? timeout,
+        Future<void>? abortTrigger,
+        String? transport,
+    }) {
+        return _ctx.inStream(
+            ${codec},
+            headers: headers,
+            timeout: timeout,
+            abortTrigger: abortTrigger,
+            transport: transport,
+        );
+    }`;
+        case 'duplex_stream':
+            return `${docs}ArriDuplexStreamCall<${inputType ?? 'void'}, ${outputType ?? 'void'}> ${functionName}({
+        Map<String, String>? headers,
+        Future<void>? abortTrigger,
+        String? transport,
+        void Function()? onOpen,
+    }) {
+        return _ctx.duplexStream(
+            ${codec},
+            headers: headers,
+            abortTrigger: abortTrigger,
+            transport: transport,
+            onOpen: onOpen,
+        );
+    }`;
+        default:
+            schema.kind satisfies never;
+            console.warn(
+                `[WARNING] unsupported procedure kind "${(schema as RpcDefinition).kind}". Skipping ${context.instancePath}.`,
+            );
+            return '';
+    }
 }
 
 function getFunctionName(instancePath: string) {
@@ -110,34 +123,39 @@ function getFunctionName(instancePath: string) {
     return parts.pop() ?? '';
 }
 
-export function dartWsRpcFromSchema(
-    _: WsRpcDefinition,
-    __: CodegenContext,
-): string {
-    return '';
-    // const metadata: Schema['metadata'] = {
-    //     description: schema.description,
-    //     isDeprecated: schema.isDeprecated,
-    // };
-    // const functionName = getFunctionName(context.instancePath);
-    // let responseType: string | undefined;
-    // let paramsType: string | undefined;
-    // if (schema.response) {
-    //     responseType = `${context.modelPrefix}${validDartClassName(schema.response, context.modelPrefix)}`;
-    // }
-    // if (schema.params) {
-    //     paramsType = `${context.modelPrefix}${validDartClassName(schema.params, context.modelPrefix)}`;
-    // }
-    // return `${getCodeComments(metadata)}Future<ArriWebsocketController<${responseType ?? 'void'}, ${paramsType ?? 'void'}>> ${functionName}() {
-    //     return arriWebsocketRequest(
-    //         "$_baseUrl${schema.path}",
-    //         headers: _headers,
-    //         clientVersion: _clientVersion,
-    //         parser: (msg) ${responseType ? `=> ${responseType}.fromJsonString(msg)` : '{}'},
-    //         serializer: (msg) ${paramsType ? '=> msg.toJsonString()' : '=> ""'},
-    //         onError: _onError,
-    //     );
-    // }`;
+/**
+ * The procedure's full name, as the server knows it
+ */
+export function getRpcName(context: CodegenContext): string {
+    return context.rpcNamePrefix
+        ? `${context.rpcNamePrefix}.${context.instancePath}`
+        : context.instancePath;
+}
+
+/**
+ * A Dart string literal
+ */
+export function dartString(input: string): string {
+    return JSON.stringify(input).replace(/\$/g, '\\$');
+}
+
+/**
+ * A Dart literal for a JSON value. Maps and lists are untyped so that the expected type decides.
+ */
+export function dartLiteralFromJson(input: unknown, indent = ''): string {
+    if (input === null || input === undefined) return 'null';
+    if (typeof input === 'string') return dartString(input);
+    if (typeof input === 'number' || typeof input === 'boolean') {
+        return JSON.stringify(input);
+    }
+    const inner = `${indent}  `;
+    if (Array.isArray(input)) {
+        if (input.length === 0) return '[]';
+        return `[\n${input.map((item) => `${inner}${dartLiteralFromJson(item, inner)},`).join('\n')}\n${indent}]`;
+    }
+    const entries = Object.entries(input as Record<string, unknown>);
+    if (entries.length === 0) return '{}';
+    return `{\n${entries.map(([key, value]) => `${inner}${dartString(key)}: ${dartLiteralFromJson(value, inner)},`).join('\n')}\n${indent}}`;
 }
 
 export function dartServiceFromSchema(
@@ -155,12 +173,9 @@ export function dartServiceFromSchema(
         const subSchema = schema[key];
         if (isServiceDefinition(subSchema)) {
             const subSchemaResult = dartServiceFromSchema(subSchema, {
-                clientName: context.clientName,
-                modelPrefix: context.modelPrefix,
-                generatedTypes: context.generatedTypes,
+                ...context,
                 instancePath: `${context.instancePath}.${key}`,
                 schemaPath: `${context.schemaPath}.${key}`,
-                clientVersion: context.clientVersion,
             });
             if (subSchemaResult) {
                 subServiceParts.push(subSchemaResult);
@@ -176,12 +191,9 @@ export function dartServiceFromSchema(
         }
         if (isRpcDefinition(subSchema)) {
             const subSchemaResult = dartRpcFromSchema(subSchema, {
-                clientName: context.clientName,
-                modelPrefix: context.modelPrefix,
-                generatedTypes: context.generatedTypes,
+                ...context,
                 instancePath: `${context.instancePath}.${key}`,
                 schemaPath: `${context.schemaPath}.${key}`,
-                clientVersion: context.clientVersion,
             });
             if (subSchemaResult) {
                 rpcParts.push(subSchemaResult);
@@ -192,44 +204,26 @@ export function dartServiceFromSchema(
             `Unknown schema in procedures at "${context.instancePath}".`,
         );
     }
-    return `class ${serviceName}{
-  final http.Client? _httpClient;
-  final String _baseUrl;
-  final String _clientVersion = "${context.clientVersion}";
-  final FutureOr<Map<String, String>> Function()? _headers;
-  final Function(Object)? _onError;
-  final int? _heartbeatTimeoutMultiplier;
-  final Duration? _timeout;
-  ${serviceName}({
-    http.Client? httpClient,
-    required String baseUrl,
-    FutureOr<Map<String, String>> Function()? headers,
-    Function(Object)? onError,
-    int? heartbeatTimeoutMultiplier,
-    Duration? timeout,
-  }) : _httpClient = httpClient,
-       _baseUrl = baseUrl,
-       _headers = headers,
-       _onError = onError,
-       _heartbeatTimeoutMultiplier = heartbeatTimeoutMultiplier,
-       _timeout = timeout;
+    return `class ${serviceName} {
+  final ArriClientContext _ctx;
+  ${serviceName}(this._ctx);
 
   ${rpcParts.join('\n\n')}
 
-  ${subServices
-      .map(
-          (service) => `  ${service.name} get ${service.key} => ${service.name}(
-          baseUrl: _baseUrl,
-          headers: _headers,
-          httpClient: _httpClient,
-          onError: _onError,
-          heartbeatTimeoutMultiplier: _heartbeatTimeoutMultiplier,
-          timeout: _timeout,
-        );`,
-      )
-      .join('\n\n')}
+  ${subServiceGetters(subServices)}
 }
 ${subServiceParts.join('\n\n')}`;
+}
+
+export function subServiceGetters(
+    subServices: { key: string; name: string }[],
+): string {
+    return subServices
+        .map(
+            (service) =>
+                `late final ${service.name} ${service.key} = ${service.name}(_ctx);`,
+        )
+        .join('\n\n');
 }
 
 export function getServiceName(instancePath: string, clientName: string) {

@@ -42,7 +42,25 @@ export default defineConfig({
                 validatorObj: false,
             },
         }),
-        // The Dart, Kotlin, Rust and Swift generators still read the v1 app definition format. They're
+        generators.dartClient({
+            clientName: 'TestClient',
+            outputFile: path.resolve(
+                __dirname,
+                '../../clients/dart/lib/test_client.g.dart',
+            ),
+            formatLanguageVersion: '3.7',
+        }),
+        generators.dartClient({
+            clientName: 'TestClientPrefixed',
+            outputFile: path.resolve(
+                __dirname,
+                '../../clients/dart/lib/test_client_prefixed.g.dart',
+            ),
+            formatLanguageVersion: '3.7',
+            typePrefix: 'Foo',
+            rootService: 'tests',
+        }),
+        // The Kotlin, Rust and Swift generators still read the v1 app definition format. They're
         // re-enabled as each one is ported to v2.
     ],
 });

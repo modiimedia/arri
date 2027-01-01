@@ -50,35 +50,57 @@ main() async {
         baseUrl: "https://example.com",
         headers: () async {
             return {
-                "Authorization": "<some-token>",
+                "authorization": "<some-token>",
             };
         },
     );
     await client.myProcedure();
+    // cancels every call in progress and closes open connections
+    await client.close();
 }
 ```
 
-The root client will be a class containing all of the services and procedures in a single class. If you only need a particular service, you can initialize just that service.
+The root client holds every service and procedure. Services share the root client's connections, so reach them through it (`client.users.getUser(...)`). To share connections between clients, create an `ArriClientContext` and pass it to `MyClient.fromContext(context)`.
+
+#### Client Options
+
+| name          | Type                                        | description                                                                                                                            |
+| ------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| baseUrl       | `String?`                                   | The server's address. The built-in dispatchers work out their own urls from it and the app definition                                  |
+| transport     | `String?`                                   | The transport every call uses, such as `"http"` or `"ws"`. Defaults to the first transport in the app definition that carries the call |
+| headers       | `FutureOr<Map<String, String>> Function()?` | Headers sent with every call. It runs again before each call and each reconnect                                                        |
+| dispatchers   | `List<RpcDispatcher>`                       | Dispatchers to use instead of the built-in ones, such as `HttpDispatcher(httpClient: myClient)` or a custom transport                  |
+| onError       | `void Function(ArriError)?`                 | Called with every error a call fails with, except cancellations the caller asked for                                                   |
+| autoReconnect | `bool`                                      | Whether output streams reconnect after the connection is lost. Defaults to `true`                                                      |
+| timeout       | `Duration?`                                 | How long unary calls and input streams wait for their result. Defaults to none                                                         |
+
+Every procedure also takes `headers`, `abortTrigger` (a `Future` that cancels the call when it completes) and `transport`. Unary calls and input streams take a `timeout` (`Duration.zero` turns the client's timeout off for that call).
+
+### Calling procedures
 
 ```dart
-final service = MyClientUsersService(
-    baseUrl: "https://example.com",
-    headers: () async {
-        return {
-            "Authorization": "<some-token>",
-        };
-    },
-);
+// unary
+final user = await client.users.getUser(GetUserParams(id: "1"));
+
+// output stream: a Dart Stream. Breaking out of the loop cancels the call
+await for (final message in client.chat.watchMessages(WatchParams(channelId: "1"))) {
+    print(message);
+}
+
+// input stream
+final upload = client.chat.uploadMessages();
+await upload.send(message1);
+await upload.send(message2);
+final result = await upload.end();
+
+// duplex stream: a Dart Stream you can also send to
+final chat = client.chat.connect();
+chat.listen(print);
+await chat.send(message1);
+await chat.end();
 ```
 
-#### Client / Service Options
-
-| name       | Type                                        | description                                                   |
-| ---------- | ------------------------------------------- | ------------------------------------------------------------- |
-| httpClient | `http.Client`                               | Use this to pass in a custom `http.Client` instance           |
-| baseUrl    | `String`                                    | The base url for the backend server                           |
-| headers    | `FutureOr<Map<String, String>> Function()?` | A function that returns a Map of headers                      |
-| onError    | `Function(Object)?`                         | A hook that fires whenever any error is thrown by the client. |
+Errors are thrown (or emitted by the stream) as `ArriError`, which has a string `code` (see `ArriErrorCode`), a `message`, and optional `data`. Output streams reconnect on `CONNECTION_ERROR` and `UNAVAILABLE`, resuming after the last message they received. Nothing else is retried.
 
 ### Using Arri Models
 

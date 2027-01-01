@@ -3,924 +3,938 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:arri_client/arri_client.dart';
-import 'package:http/http.dart' as http;
 
 class TestClient {
-  final http.Client? _httpClient;
-  final String _baseUrl;
-  final String _clientVersion = "10";
-  final FutureOr<Map<String, String>> Function()? _headers;
-  final Function(Object)? _onError;
-  final int? _heartbeatTimeoutMultiplier;
-  final Duration? _timeout;
+  /// The app definition's settings for each transport. Pass an entry to a custom dispatcher.
+  static const TransportDefinitions transports = {
+    "http": {
+      "prefix": "/rpcs",
+      "supportedKinds": ["unary", "out_stream", "in_stream", "duplex_stream"],
+    },
+    "ws": {
+      "path": "/rpcs/arri/ws",
+      "supportedKinds": ["unary", "out_stream", "in_stream", "duplex_stream"],
+    },
+  };
+
+  final ArriClientContext _ctx;
+
+  /// See [ArriClientContext] for what each option does
   TestClient({
-    http.Client? httpClient,
-    required String baseUrl,
-    FutureOr<Map<String, String>> Function()? headers,
-    Function(Object)? onError,
-    int? heartbeatTimeoutMultiplier,
+    String? baseUrl,
+    String? transport,
+    ArriHeadersFn? headers,
+    List<RpcDispatcher> dispatchers = const [],
+    void Function(ArriError error)? onError,
+    bool autoReconnect = true,
     Duration? timeout,
-  }) : _httpClient = httpClient,
-       _baseUrl = baseUrl,
-       _headers = headers,
-       _onError = onError,
-       _heartbeatTimeoutMultiplier = heartbeatTimeoutMultiplier,
-       _timeout = timeout;
+  }) : _ctx = ArriClientContext(
+         baseUrl: baseUrl,
+         transport: transport,
+         headers: headers,
+         dispatchers: dispatchers,
+         onError: onError,
+         autoReconnect: autoReconnect,
+         timeout: timeout,
+         clientVersion: "10",
+         transports: transports,
+       );
 
-  TestClientTestsService get tests => TestClientTestsService(
-    baseUrl: _baseUrl,
-    headers: _headers,
-    httpClient: _httpClient,
-    onError: _onError,
-    heartbeatTimeoutMultiplier: _heartbeatTimeoutMultiplier,
-    timeout: _timeout,
-  );
+  /// A client that shares [context] (and its connections) with other clients
+  TestClient.fromContext(ArriClientContext context) : _ctx = context;
 
-  TestClientUsersService get users => TestClientUsersService(
-    baseUrl: _baseUrl,
-    headers: _headers,
-    httpClient: _httpClient,
-    onError: _onError,
-    heartbeatTimeoutMultiplier: _heartbeatTimeoutMultiplier,
-    timeout: _timeout,
-  );
+  /// Cancel every call in progress and close connections. The client can still be used afterwards.
+  Future<void> close() => _ctx.close();
+
+  late final TestClientTestsService tests = TestClientTestsService(_ctx);
+
+  late final TestClientUsersService users = TestClientUsersService(_ctx);
 }
 
 class TestClientTestsService {
-  final http.Client? _httpClient;
-  final String _baseUrl;
-  final String _clientVersion = "10";
-  final FutureOr<Map<String, String>> Function()? _headers;
-  final Function(Object)? _onError;
-  final int? _heartbeatTimeoutMultiplier;
-  final Duration? _timeout;
-  TestClientTestsService({
-    http.Client? httpClient,
-    required String baseUrl,
-    FutureOr<Map<String, String>> Function()? headers,
-    Function(Object)? onError,
-    int? heartbeatTimeoutMultiplier,
+  final ArriClientContext _ctx;
+  TestClientTestsService(this._ctx);
+
+  /// Responds with what the server knows about the call: its custom headers, client version, transport and connection.
+  Future<CallInfo> callInfo({
+    Map<String, String>? headers,
     Duration? timeout,
-  }) : _httpClient = httpClient,
-       _baseUrl = baseUrl,
-       _headers = headers,
-       _onError = onError,
-       _heartbeatTimeoutMultiplier = heartbeatTimeoutMultiplier,
-       _timeout = timeout;
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.unary(
+      ProcedureCodec<void, CallInfo>.json(
+        rpcName: "tests.callInfo",
+        httpPath: "/rpcs/tests/call-info",
+        outputFromJsonString: CallInfo.fromJsonString,
+      ),
+      null,
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
+    );
+  }
 
   /// If the target language supports it. Generated code should mark this procedure as deprecated.
   @deprecated
-  Future<void> deprecatedRpc(DeprecatedRpcParams params) async {
-    return parsedArriRequest(
-      "$_baseUrl/rpcs/tests/deprecated-rpc",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      params: params.toJson(),
-      parser: (body) {},
-      onError: _onError,
-      timeout: _timeout,
+  Future<void> deprecatedRpc(
+    DeprecatedRpcParams input, {
+    Map<String, String>? headers,
+    Duration? timeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.unary(
+      ProcedureCodec<DeprecatedRpcParams, void>.json(
+        rpcName: "tests.deprecatedRpc",
+        httpPath: "/rpcs/tests/deprecated-rpc",
+        inputToJsonString: (input) => input.toJsonString(),
+      ),
+      input,
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
+    );
+  }
+
+  /// Sends back every object it receives, as it receives it
+  ArriDuplexStreamCall<ObjectWithEveryType, ObjectWithEveryType>
+  echoObjectStream({
+    Map<String, String>? headers,
+    Future<void>? abortTrigger,
+    String? transport,
+    void Function()? onOpen,
+  }) {
+    return _ctx.duplexStream(
+      ProcedureCodec<ObjectWithEveryType, ObjectWithEveryType>.json(
+        rpcName: "tests.echoObjectStream",
+        httpPath: "/rpcs/tests/echo-object-stream",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: ObjectWithEveryType.fromJsonString,
+      ),
+      headers: headers,
+      abortTrigger: abortTrigger,
+      transport: transport,
+      onOpen: onOpen,
+    );
+  }
+
+  /// Sends back every item it receives, failing with FAILED_PRECONDITION on the first item marked fail, while the client may still be sending.
+  ArriDuplexStreamCall<FailingStreamItem, FailingStreamItem> echoThenFail({
+    Map<String, String>? headers,
+    Future<void>? abortTrigger,
+    String? transport,
+    void Function()? onOpen,
+  }) {
+    return _ctx.duplexStream(
+      ProcedureCodec<FailingStreamItem, FailingStreamItem>.json(
+        rpcName: "tests.echoThenFail",
+        httpPath: "/rpcs/tests/echo-then-fail",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: FailingStreamItem.fromJsonString,
+      ),
+      headers: headers,
+      abortTrigger: abortTrigger,
+      transport: transport,
+      onOpen: onOpen,
+    );
+  }
+
+  /// Sends back every item it receives until the input ends. Tracked by its x-tracking-id header.
+  ArriDuplexStreamCall<EchoUntilCancelledItem, EchoUntilCancelledItem>
+  echoUntilCancelled({
+    Map<String, String>? headers,
+    Future<void>? abortTrigger,
+    String? transport,
+    void Function()? onOpen,
+  }) {
+    return _ctx.duplexStream(
+      ProcedureCodec<EchoUntilCancelledItem, EchoUntilCancelledItem>.json(
+        rpcName: "tests.echoUntilCancelled",
+        httpPath: "/rpcs/tests/echo-until-cancelled",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: EchoUntilCancelledItem.fromJsonString,
+      ),
+      headers: headers,
+      abortTrigger: abortTrigger,
+      transport: transport,
+      onOpen: onOpen,
+    );
+  }
+
+  /// Reports what happened to a tracked call's handler on the server. Tests use it to check that cancelling a call stops its handler.
+  Future<GetCallStatusResponse> getCallStatus(
+    GetCallStatusParams input, {
+    Map<String, String>? headers,
+    Duration? timeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.unary(
+      ProcedureCodec<GetCallStatusParams, GetCallStatusResponse>.json(
+        rpcName: "tests.getCallStatus",
+        httpPath: "/rpcs/tests/get-call-status",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: GetCallStatusResponse.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
     );
   }
 
   Future<DiscriminatorWithEmptyObject> sendDiscriminatorWithEmptyObject(
-    DiscriminatorWithEmptyObject params,
-  ) async {
-    return parsedArriRequest(
-      "$_baseUrl/rpcs/tests/send-discriminator-with-empty-object",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      params: params.toJson(),
-      parser: (body) => DiscriminatorWithEmptyObject.fromJsonString(body),
-      onError: _onError,
-      timeout: _timeout,
+    DiscriminatorWithEmptyObject input, {
+    Map<String, String>? headers,
+    Duration? timeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.unary(
+      ProcedureCodec<
+        DiscriminatorWithEmptyObject,
+        DiscriminatorWithEmptyObject
+      >.json(
+        rpcName: "tests.sendDiscriminatorWithEmptyObject",
+        httpPath: "/rpcs/tests/send-discriminator-with-empty-object",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: DiscriminatorWithEmptyObject.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
     );
   }
 
-  Future<void> sendError(SendErrorParams params) async {
-    return parsedArriRequest(
-      "$_baseUrl/rpcs/tests/send-error",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      params: params.toJson(),
-      parser: (body) {},
-      onError: _onError,
-      timeout: _timeout,
+  /// Responds with an error made from the input. Use it to test how clients surface errors.
+  Future<void> sendError(
+    SendErrorParams input, {
+    Map<String, String>? headers,
+    Duration? timeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.unary(
+      ProcedureCodec<SendErrorParams, void>.json(
+        rpcName: "tests.sendError",
+        httpPath: "/rpcs/tests/send-error",
+        inputToJsonString: (input) => input.toJsonString(),
+      ),
+      input,
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
     );
   }
 
-  Future<ObjectWithEveryType> sendObject(ObjectWithEveryType params) async {
-    return parsedArriRequest(
-      "$_baseUrl/rpcs/tests/send-object",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      params: params.toJson(),
-      parser: (body) => ObjectWithEveryType.fromJsonString(body),
-      onError: _onError,
-      timeout: _timeout,
+  Future<ObjectWithEveryType> sendObject(
+    ObjectWithEveryType input, {
+    Map<String, String>? headers,
+    Duration? timeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.unary(
+      ProcedureCodec<ObjectWithEveryType, ObjectWithEveryType>.json(
+        rpcName: "tests.sendObject",
+        httpPath: "/rpcs/tests/send-object",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: ObjectWithEveryType.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
     );
   }
 
   Future<ObjectWithKebabCaseKeys> sendObjectWithKebabCaseKeys(
-    ObjectWithKebabCaseKeys params,
-  ) async {
-    return parsedArriRequest(
-      "$_baseUrl/rpcs/tests/send-object-with-kebab-case-keys",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      params: params.toJson(),
-      parser: (body) => ObjectWithKebabCaseKeys.fromJsonString(body),
-      onError: _onError,
-      timeout: _timeout,
+    ObjectWithKebabCaseKeys input, {
+    Map<String, String>? headers,
+    Duration? timeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.unary(
+      ProcedureCodec<ObjectWithKebabCaseKeys, ObjectWithKebabCaseKeys>.json(
+        rpcName: "tests.sendObjectWithKebabCaseKeys",
+        httpPath: "/rpcs/tests/send-object-with-kebab-case-keys",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: ObjectWithKebabCaseKeys.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
     );
   }
 
   Future<ObjectWithEveryNullableType> sendObjectWithNullableFields(
-    ObjectWithEveryNullableType params,
-  ) async {
-    return parsedArriRequest(
-      "$_baseUrl/rpcs/tests/send-object-with-nullable-fields",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      params: params.toJson(),
-      parser: (body) => ObjectWithEveryNullableType.fromJsonString(body),
-      onError: _onError,
-      timeout: _timeout,
+    ObjectWithEveryNullableType input, {
+    Map<String, String>? headers,
+    Duration? timeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.unary(
+      ProcedureCodec<
+        ObjectWithEveryNullableType,
+        ObjectWithEveryNullableType
+      >.json(
+        rpcName: "tests.sendObjectWithNullableFields",
+        httpPath: "/rpcs/tests/send-object-with-nullable-fields",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: ObjectWithEveryNullableType.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
     );
   }
 
   Future<ObjectWithPascalCaseKeys> sendObjectWithPascalCaseKeys(
-    ObjectWithPascalCaseKeys params,
-  ) async {
-    return parsedArriRequest(
-      "$_baseUrl/rpcs/tests/send-object-with-pascal-case-keys",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      params: params.toJson(),
-      parser: (body) => ObjectWithPascalCaseKeys.fromJsonString(body),
-      onError: _onError,
-      timeout: _timeout,
+    ObjectWithPascalCaseKeys input, {
+    Map<String, String>? headers,
+    Duration? timeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.unary(
+      ProcedureCodec<ObjectWithPascalCaseKeys, ObjectWithPascalCaseKeys>.json(
+        rpcName: "tests.sendObjectWithPascalCaseKeys",
+        httpPath: "/rpcs/tests/send-object-with-pascal-case-keys",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: ObjectWithPascalCaseKeys.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
     );
   }
 
   Future<ObjectWithSnakeCaseKeys> sendObjectWithSnakeCaseKeys(
-    ObjectWithSnakeCaseKeys params,
-  ) async {
-    return parsedArriRequest(
-      "$_baseUrl/rpcs/tests/send-object-with-snake-case-keys",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      params: params.toJson(),
-      parser: (body) => ObjectWithSnakeCaseKeys.fromJsonString(body),
-      onError: _onError,
-      timeout: _timeout,
+    ObjectWithSnakeCaseKeys input, {
+    Map<String, String>? headers,
+    Duration? timeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.unary(
+      ProcedureCodec<ObjectWithSnakeCaseKeys, ObjectWithSnakeCaseKeys>.json(
+        rpcName: "tests.sendObjectWithSnakeCaseKeys",
+        httpPath: "/rpcs/tests/send-object-with-snake-case-keys",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: ObjectWithSnakeCaseKeys.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
     );
   }
 
   Future<ObjectWithEveryOptionalType> sendPartialObject(
-    ObjectWithEveryOptionalType params,
-  ) async {
-    return parsedArriRequest(
-      "$_baseUrl/rpcs/tests/send-partial-object",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      params: params.toJson(),
-      parser: (body) => ObjectWithEveryOptionalType.fromJsonString(body),
-      onError: _onError,
-      timeout: _timeout,
+    ObjectWithEveryOptionalType input, {
+    Map<String, String>? headers,
+    Duration? timeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.unary(
+      ProcedureCodec<
+        ObjectWithEveryOptionalType,
+        ObjectWithEveryOptionalType
+      >.json(
+        rpcName: "tests.sendPartialObject",
+        httpPath: "/rpcs/tests/send-partial-object",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: ObjectWithEveryOptionalType.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
     );
   }
 
-  Future<RecursiveObject> sendRecursiveObject(RecursiveObject params) async {
-    return parsedArriRequest(
-      "$_baseUrl/rpcs/tests/send-recursive-object",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      params: params.toJson(),
-      parser: (body) => RecursiveObject.fromJsonString(body),
-      onError: _onError,
-      timeout: _timeout,
+  Future<RecursiveObject> sendRecursiveObject(
+    RecursiveObject input, {
+    Map<String, String>? headers,
+    Duration? timeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.unary(
+      ProcedureCodec<RecursiveObject, RecursiveObject>.json(
+        rpcName: "tests.sendRecursiveObject",
+        httpPath: "/rpcs/tests/send-recursive-object",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: RecursiveObject.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
     );
   }
 
   Future<RecursiveUnionAdjacent> sendRecursiveUnionAdjacent(
-    RecursiveUnionAdjacent params,
-  ) async {
-    return parsedArriRequest(
-      "$_baseUrl/rpcs/tests/send-recursive-union-adjacent",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      params: params.toJson(),
-      parser: (body) => RecursiveUnionAdjacent.fromJsonString(body),
-      onError: _onError,
-      timeout: _timeout,
+    RecursiveUnionAdjacent input, {
+    Map<String, String>? headers,
+    Duration? timeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.unary(
+      ProcedureCodec<RecursiveUnionAdjacent, RecursiveUnionAdjacent>.json(
+        rpcName: "tests.sendRecursiveUnionAdjacent",
+        httpPath: "/rpcs/tests/send-recursive-union-adjacent",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: RecursiveUnionAdjacent.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
     );
   }
 
   Future<RecursiveUnionExternal> sendRecursiveUnionExternal(
-    RecursiveUnionExternal params,
-  ) async {
-    return parsedArriRequest(
-      "$_baseUrl/rpcs/tests/send-recursive-union-external",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      params: params.toJson(),
-      parser: (body) => RecursiveUnionExternal.fromJsonString(body),
-      onError: _onError,
-      timeout: _timeout,
+    RecursiveUnionExternal input, {
+    Map<String, String>? headers,
+    Duration? timeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.unary(
+      ProcedureCodec<RecursiveUnionExternal, RecursiveUnionExternal>.json(
+        rpcName: "tests.sendRecursiveUnionExternal",
+        httpPath: "/rpcs/tests/send-recursive-union-external",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: RecursiveUnionExternal.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
     );
   }
 
   Future<RecursiveUnionInternal> sendRecursiveUnionInternal(
-    RecursiveUnionInternal params,
-  ) async {
-    return parsedArriRequest(
-      "$_baseUrl/rpcs/tests/send-recursive-union-internal",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      params: params.toJson(),
-      parser: (body) => RecursiveUnionInternal.fromJsonString(body),
-      onError: _onError,
-      timeout: _timeout,
+    RecursiveUnionInternal input, {
+    Map<String, String>? headers,
+    Duration? timeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.unary(
+      ProcedureCodec<RecursiveUnionInternal, RecursiveUnionInternal>.json(
+        rpcName: "tests.sendRecursiveUnionInternal",
+        httpPath: "/rpcs/tests/send-recursive-union-internal",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: RecursiveUnionInternal.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
     );
   }
 
-  /// GET requests send params through url query params. Only internally tagged unions can be represented this way.
+  /// Echoes an internally tagged union with an empty variant
   Future<UnionInternalGetRequest> sendUnionInternalGetRequest(
-    UnionInternalGetRequest params,
-  ) async {
-    return parsedArriRequest(
-      "$_baseUrl/rpcs/tests/send-union-internal-get-request",
-      method: HttpMethod.get,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      params: params.toJson(),
-      parser: (body) => UnionInternalGetRequest.fromJsonString(body),
-      onError: _onError,
-      timeout: _timeout,
+    UnionInternalGetRequest input, {
+    Map<String, String>? headers,
+    Duration? timeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.unary(
+      ProcedureCodec<UnionInternalGetRequest, UnionInternalGetRequest>.json(
+        rpcName: "tests.sendUnionInternalGetRequest",
+        httpPath: "/rpcs/tests/send-union-internal-get-request",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: UnionInternalGetRequest.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
     );
   }
 
   /// Union variants with no fields, only optional fields, a mix of required, optional, and nullable fields, and nested fields.
   Future<UnionVariantShapes> sendUnionVariantShapes(
-    UnionVariantShapes params,
-  ) async {
-    return parsedArriRequest(
-      "$_baseUrl/rpcs/tests/send-union-variant-shapes",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      params: params.toJson(),
-      parser: (body) => UnionVariantShapes.fromJsonString(body),
-      onError: _onError,
-      timeout: _timeout,
+    UnionVariantShapes input, {
+    Map<String, String>? headers,
+    Duration? timeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.unary(
+      ProcedureCodec<UnionVariantShapes, UnionVariantShapes>.json(
+        rpcName: "tests.sendUnionVariantShapes",
+        httpPath: "/rpcs/tests/send-union-variant-shapes",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: UnionVariantShapes.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
     );
   }
 
   /// Union variants of every value type, nested unions, and names that are reserved words in many languages.
   Future<UnionVariantTypes> sendUnionVariantTypes(
-    UnionVariantTypes params,
-  ) async {
-    return parsedArriRequest(
-      "$_baseUrl/rpcs/tests/send-union-variant-types",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      params: params.toJson(),
-      parser: (body) => UnionVariantTypes.fromJsonString(body),
-      onError: _onError,
-      timeout: _timeout,
+    UnionVariantTypes input, {
+    Map<String, String>? headers,
+    Duration? timeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.unary(
+      ProcedureCodec<UnionVariantTypes, UnionVariantTypes>.json(
+        rpcName: "tests.sendUnionVariantTypes",
+        httpPath: "/rpcs/tests/send-union-variant-types",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: UnionVariantTypes.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
     );
   }
 
-  EventSource<AutoReconnectResponse> streamAutoReconnect(
-    AutoReconnectParams params, {
-    void Function(
-      AutoReconnectResponse data,
-      EventSource<AutoReconnectResponse> connection,
-    )?
-    onMessage,
-    void Function(
-      http.StreamedResponse response,
-      EventSource<AutoReconnectResponse> connection,
-    )?
-    onOpen,
-    void Function(EventSource<AutoReconnectResponse> connection)? onClose,
-    void Function(
-      ArriError error,
-      EventSource<AutoReconnectResponse> connection,
-    )?
-    onError,
-    Duration? retryDelay,
-    int? maxRetryCount,
-    String? lastEventId,
-    int? heartbeatTimeoutMultiplier,
+  /// Sends messageCount messages, then fails with UNAVAILABLE, as a server that is restarting would. Clients should reconnect, which starts the count over.
+  ArriOutputStream<AutoReconnectResponse> streamAutoReconnect(
+    AutoReconnectParams input, {
+    Map<String, String>? headers,
+    Future<void>? abortTrigger,
+    String? transport,
+    String? lastMsgId,
+    bool? autoReconnect,
+    void Function()? onOpen,
   }) {
-    return parsedArriSseRequest(
-      "$_baseUrl/rpcs/tests/stream-auto-reconnect",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      retryDelay: retryDelay,
-      maxRetryCount: maxRetryCount,
-      lastEventId: lastEventId,
-      heartbeatTimeoutMultiplier:
-          heartbeatTimeoutMultiplier ?? this._heartbeatTimeoutMultiplier,
-      timeout: _timeout,
-      params: params.toJson(),
-      parser: (body) => AutoReconnectResponse.fromJsonString(body),
-      onMessage: onMessage,
+    return _ctx.outStream(
+      ProcedureCodec<AutoReconnectParams, AutoReconnectResponse>.json(
+        rpcName: "tests.streamAutoReconnect",
+        httpPath: "/rpcs/tests/stream-auto-reconnect",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: AutoReconnectResponse.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      abortTrigger: abortTrigger,
+      transport: transport,
+      lastMsgId: lastMsgId,
+      autoReconnect: autoReconnect,
       onOpen: onOpen,
-      onClose: onClose,
-      onError:
-          onError != null && _onError != null
-              ? (err, es) {
-                _onError.call(onError);
-                return onError(err, es);
-              }
-              : onError != null
-              ? onError
-              : _onError != null
-              ? (err, _) => _onError.call(err)
-              : null,
-    );
-  }
-
-  /// This route will always return an error. The client should automatically retry with exponential backoff.
-  EventSource<StreamConnectionErrorTestResponse> streamConnectionErrorTest(
-    StreamConnectionErrorTestParams params, {
-    void Function(
-      StreamConnectionErrorTestResponse data,
-      EventSource<StreamConnectionErrorTestResponse> connection,
-    )?
-    onMessage,
-    void Function(
-      http.StreamedResponse response,
-      EventSource<StreamConnectionErrorTestResponse> connection,
-    )?
-    onOpen,
-    void Function(EventSource<StreamConnectionErrorTestResponse> connection)?
-    onClose,
-    void Function(
-      ArriError error,
-      EventSource<StreamConnectionErrorTestResponse> connection,
-    )?
-    onError,
-    Duration? retryDelay,
-    int? maxRetryCount,
-    String? lastEventId,
-    int? heartbeatTimeoutMultiplier,
-  }) {
-    return parsedArriSseRequest(
-      "$_baseUrl/rpcs/tests/stream-connection-error-test",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      retryDelay: retryDelay,
-      maxRetryCount: maxRetryCount,
-      lastEventId: lastEventId,
-      heartbeatTimeoutMultiplier:
-          heartbeatTimeoutMultiplier ?? this._heartbeatTimeoutMultiplier,
-      timeout: _timeout,
-      params: params.toJson(),
-      parser: (body) => StreamConnectionErrorTestResponse.fromJsonString(body),
-      onMessage: onMessage,
-      onOpen: onOpen,
-      onClose: onClose,
-      onError:
-          onError != null && _onError != null
-              ? (err, es) {
-                _onError.call(onError);
-                return onError(err, es);
-              }
-              : onError != null
-              ? onError
-              : _onError != null
-              ? (err, _) => _onError.call(err)
-              : null,
-    );
-  }
-
-  /// Sends 5 messages quickly then starts sending messages slowly (1s) after that.
-  /// When heartbeat is enabled the client should keep the connection alive regardless of the slowdown of messages.
-  /// When heartbeat is disabled the client should open a new connection sometime after receiving the 5th message.
-  EventSource<StreamHeartbeatDetectionTestResponse>
-  streamHeartbeatDetectionTest(
-    StreamHeartbeatDetectionTestParams params, {
-    void Function(
-      StreamHeartbeatDetectionTestResponse data,
-      EventSource<StreamHeartbeatDetectionTestResponse> connection,
-    )?
-    onMessage,
-    void Function(
-      http.StreamedResponse response,
-      EventSource<StreamHeartbeatDetectionTestResponse> connection,
-    )?
-    onOpen,
-    void Function(EventSource<StreamHeartbeatDetectionTestResponse> connection)?
-    onClose,
-    void Function(
-      ArriError error,
-      EventSource<StreamHeartbeatDetectionTestResponse> connection,
-    )?
-    onError,
-    Duration? retryDelay,
-    int? maxRetryCount,
-    String? lastEventId,
-    int? heartbeatTimeoutMultiplier,
-  }) {
-    return parsedArriSseRequest(
-      "$_baseUrl/rpcs/tests/stream-heartbeat-detection-test",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      retryDelay: retryDelay,
-      maxRetryCount: maxRetryCount,
-      lastEventId: lastEventId,
-      heartbeatTimeoutMultiplier:
-          heartbeatTimeoutMultiplier ?? this._heartbeatTimeoutMultiplier,
-      timeout: _timeout,
-      params: params.toJson(),
-      parser:
-          (body) => StreamHeartbeatDetectionTestResponse.fromJsonString(body),
-      onMessage: onMessage,
-      onOpen: onOpen,
-      onClose: onClose,
-      onError:
-          onError != null && _onError != null
-              ? (err, es) {
-                _onError.call(onError);
-                return onError(err, es);
-              }
-              : onError != null
-              ? onError
-              : _onError != null
-              ? (err, _) => _onError.call(err)
-              : null,
     );
   }
 
   /// Test to ensure that the client can handle receiving streams of large objects. When objects are large messages will sometimes get sent in chunks. Meaning you have to handle receiving a partial message
-  EventSource<StreamLargeObjectsResponse> streamLargeObjects({
-    void Function(
-      StreamLargeObjectsResponse data,
-      EventSource<StreamLargeObjectsResponse> connection,
-    )?
-    onMessage,
-    void Function(
-      http.StreamedResponse response,
-      EventSource<StreamLargeObjectsResponse> connection,
-    )?
-    onOpen,
-    void Function(EventSource<StreamLargeObjectsResponse> connection)? onClose,
-    void Function(
-      ArriError error,
-      EventSource<StreamLargeObjectsResponse> connection,
-    )?
-    onError,
-    Duration? retryDelay,
-    int? maxRetryCount,
-    String? lastEventId,
-    int? heartbeatTimeoutMultiplier,
+  ArriOutputStream<StreamLargeObjectsResponse> streamLargeObjects({
+    Map<String, String>? headers,
+    Future<void>? abortTrigger,
+    String? transport,
+    String? lastMsgId,
+    bool? autoReconnect,
+    void Function()? onOpen,
   }) {
-    return parsedArriSseRequest(
-      "$_baseUrl/rpcs/tests/stream-large-objects",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      retryDelay: retryDelay,
-      maxRetryCount: maxRetryCount,
-      lastEventId: lastEventId,
-      heartbeatTimeoutMultiplier:
-          heartbeatTimeoutMultiplier ?? this._heartbeatTimeoutMultiplier,
-      timeout: _timeout,
-
-      parser: (body) => StreamLargeObjectsResponse.fromJsonString(body),
-      onMessage: onMessage,
+    return _ctx.outStream(
+      ProcedureCodec<void, StreamLargeObjectsResponse>.json(
+        rpcName: "tests.streamLargeObjects",
+        httpPath: "/rpcs/tests/stream-large-objects",
+        outputFromJsonString: StreamLargeObjectsResponse.fromJsonString,
+      ),
+      null,
+      headers: headers,
+      abortTrigger: abortTrigger,
+      transport: transport,
+      lastMsgId: lastMsgId,
+      autoReconnect: autoReconnect,
       onOpen: onOpen,
-      onClose: onClose,
-      onError:
-          onError != null && _onError != null
-              ? (err, es) {
-                _onError.call(onError);
-                return onError(err, es);
-              }
-              : onError != null
-              ? onError
-              : _onError != null
-              ? (err, _) => _onError.call(err)
-              : null,
     );
   }
 
-  EventSource<ChatMessage> streamMessages(
-    ChatMessageParams params, {
-    void Function(ChatMessage data, EventSource<ChatMessage> connection)?
-    onMessage,
-    void Function(
-      http.StreamedResponse response,
-      EventSource<ChatMessage> connection,
-    )?
-    onOpen,
-    void Function(EventSource<ChatMessage> connection)? onClose,
-    void Function(ArriError error, EventSource<ChatMessage> connection)?
-    onError,
-    Duration? retryDelay,
-    int? maxRetryCount,
-    String? lastEventId,
-    int? heartbeatTimeoutMultiplier,
+  /// Streams random chat messages until the client cancels
+  ArriOutputStream<ChatMessage> streamMessages(
+    ChatMessageParams input, {
+    Map<String, String>? headers,
+    Future<void>? abortTrigger,
+    String? transport,
+    String? lastMsgId,
+    bool? autoReconnect,
+    void Function()? onOpen,
   }) {
-    return parsedArriSseRequest(
-      "$_baseUrl/rpcs/tests/stream-messages",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      retryDelay: retryDelay,
-      maxRetryCount: maxRetryCount,
-      lastEventId: lastEventId,
-      heartbeatTimeoutMultiplier:
-          heartbeatTimeoutMultiplier ?? this._heartbeatTimeoutMultiplier,
-      timeout: _timeout,
-      params: params.toJson(),
-      parser: (body) => ChatMessage.fromJsonString(body),
-      onMessage: onMessage,
+    return _ctx.outStream(
+      ProcedureCodec<ChatMessageParams, ChatMessage>.json(
+        rpcName: "tests.streamMessages",
+        httpPath: "/rpcs/tests/stream-messages",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: ChatMessage.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      abortTrigger: abortTrigger,
+      transport: transport,
+      lastMsgId: lastMsgId,
+      autoReconnect: autoReconnect,
       onOpen: onOpen,
-      onClose: onClose,
-      onError:
-          onError != null && _onError != null
-              ? (err, es) {
-                _onError.call(onError);
-                return onError(err, es);
-              }
-              : onError != null
-              ? onError
-              : _onError != null
-              ? (err, _) => _onError.call(err)
-              : null,
     );
   }
 
-  EventSource<TestsStreamRetryWithNewCredentialsResponse>
+  /// Sends items 0 to total - 1, each with its index as its msgId, failing with UNAVAILABLE after every perConnection items. A client that reconnects with the last msgId it received gets every item exactly once.
+  ArriOutputStream<StreamResumableResponse> streamResumable(
+    StreamResumableParams input, {
+    Map<String, String>? headers,
+    Future<void>? abortTrigger,
+    String? transport,
+    String? lastMsgId,
+    bool? autoReconnect,
+    void Function()? onOpen,
+  }) {
+    return _ctx.outStream(
+      ProcedureCodec<StreamResumableParams, StreamResumableResponse>.json(
+        rpcName: "tests.streamResumable",
+        httpPath: "/rpcs/tests/stream-resumable",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: StreamResumableResponse.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      abortTrigger: abortTrigger,
+      transport: transport,
+      lastMsgId: lastMsgId,
+      autoReconnect: autoReconnect,
+      onOpen: onOpen,
+    );
+  }
+
+  /// Each x-test-header value works once. Sends 10 messages, then fails with UNAVAILABLE. A client that reconnects has to send a new value, so it must resolve its headers again.
+  ArriOutputStream<StreamRetryWithNewCredentialsResponse>
   streamRetryWithNewCredentials({
-    void Function(
-      TestsStreamRetryWithNewCredentialsResponse data,
-      EventSource<TestsStreamRetryWithNewCredentialsResponse> connection,
-    )?
-    onMessage,
-    void Function(
-      http.StreamedResponse response,
-      EventSource<TestsStreamRetryWithNewCredentialsResponse> connection,
-    )?
-    onOpen,
-    void Function(
-      EventSource<TestsStreamRetryWithNewCredentialsResponse> connection,
-    )?
-    onClose,
-    void Function(
-      ArriError error,
-      EventSource<TestsStreamRetryWithNewCredentialsResponse> connection,
-    )?
-    onError,
-    Duration? retryDelay,
-    int? maxRetryCount,
-    String? lastEventId,
-    int? heartbeatTimeoutMultiplier,
+    Map<String, String>? headers,
+    Future<void>? abortTrigger,
+    String? transport,
+    String? lastMsgId,
+    bool? autoReconnect,
+    void Function()? onOpen,
   }) {
-    return parsedArriSseRequest(
-      "$_baseUrl/rpcs/tests/stream-retry-with-new-credentials",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      retryDelay: retryDelay,
-      maxRetryCount: maxRetryCount,
-      lastEventId: lastEventId,
-      heartbeatTimeoutMultiplier:
-          heartbeatTimeoutMultiplier ?? this._heartbeatTimeoutMultiplier,
-      timeout: _timeout,
-
-      parser:
-          (body) =>
-              TestsStreamRetryWithNewCredentialsResponse.fromJsonString(body),
-      onMessage: onMessage,
+    return _ctx.outStream(
+      ProcedureCodec<void, StreamRetryWithNewCredentialsResponse>.json(
+        rpcName: "tests.streamRetryWithNewCredentials",
+        httpPath: "/rpcs/tests/stream-retry-with-new-credentials",
+        outputFromJsonString:
+            StreamRetryWithNewCredentialsResponse.fromJsonString,
+      ),
+      null,
+      headers: headers,
+      abortTrigger: abortTrigger,
+      transport: transport,
+      lastMsgId: lastMsgId,
+      autoReconnect: autoReconnect,
       onOpen: onOpen,
-      onClose: onClose,
-      onError:
-          onError != null && _onError != null
-              ? (err, es) {
-                _onError.call(onError);
-                return onError(err, es);
-              }
-              : onError != null
-              ? onError
-              : _onError != null
-              ? (err, _) => _onError.call(err)
-              : null,
     );
   }
 
-  /// When the client receives the 'done' event, it should close the connection and NOT reconnect
-  EventSource<ChatMessage> streamTenEventsThenEnd({
-    void Function(ChatMessage data, EventSource<ChatMessage> connection)?
-    onMessage,
-    void Function(
-      http.StreamedResponse response,
-      EventSource<ChatMessage> connection,
-    )?
-    onOpen,
-    void Function(EventSource<ChatMessage> connection)? onClose,
-    void Function(ArriError error, EventSource<ChatMessage> connection)?
-    onError,
-    Duration? retryDelay,
-    int? maxRetryCount,
-    String? lastEventId,
-    int? heartbeatTimeoutMultiplier,
+  /// Sends ten messages, then ends the stream
+  ArriOutputStream<ChatMessage> streamTenEventsThenEnd({
+    Map<String, String>? headers,
+    Future<void>? abortTrigger,
+    String? transport,
+    String? lastMsgId,
+    bool? autoReconnect,
+    void Function()? onOpen,
   }) {
-    return parsedArriSseRequest(
-      "$_baseUrl/rpcs/tests/stream-ten-events-then-end",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      retryDelay: retryDelay,
-      maxRetryCount: maxRetryCount,
-      lastEventId: lastEventId,
-      heartbeatTimeoutMultiplier:
-          heartbeatTimeoutMultiplier ?? this._heartbeatTimeoutMultiplier,
-      timeout: _timeout,
-
-      parser: (body) => ChatMessage.fromJsonString(body),
-      onMessage: onMessage,
+    return _ctx.outStream(
+      ProcedureCodec<void, ChatMessage>.json(
+        rpcName: "tests.streamTenEventsThenEnd",
+        httpPath: "/rpcs/tests/stream-ten-events-then-end",
+        outputFromJsonString: ChatMessage.fromJsonString,
+      ),
+      null,
+      headers: headers,
+      abortTrigger: abortTrigger,
+      transport: transport,
+      lastMsgId: lastMsgId,
+      autoReconnect: autoReconnect,
       onOpen: onOpen,
-      onClose: onClose,
-      onError:
-          onError != null && _onError != null
-              ? (err, es) {
-                _onError.call(onError);
-                return onError(err, es);
-              }
-              : onError != null
-              ? onError
-              : _onError != null
-              ? (err, _) => _onError.call(err)
-              : null,
     );
   }
 
-  TestClientTestsNestedService get nested => TestClientTestsNestedService(
-    baseUrl: _baseUrl,
-    headers: _headers,
-    httpClient: _httpClient,
-    onError: _onError,
-    heartbeatTimeoutMultiplier: _heartbeatTimeoutMultiplier,
-    timeout: _timeout,
+  /// Sends itemCount items, then fails with FAILED_PRECONDITION. Clients should not reconnect.
+  ArriOutputStream<StreamThenFailResponse> streamThenFail(
+    StreamThenFailParams input, {
+    Map<String, String>? headers,
+    Future<void>? abortTrigger,
+    String? transport,
+    String? lastMsgId,
+    bool? autoReconnect,
+    void Function()? onOpen,
+  }) {
+    return _ctx.outStream(
+      ProcedureCodec<StreamThenFailParams, StreamThenFailResponse>.json(
+        rpcName: "tests.streamThenFail",
+        httpPath: "/rpcs/tests/stream-then-fail",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: StreamThenFailResponse.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      abortTrigger: abortTrigger,
+      transport: transport,
+      lastMsgId: lastMsgId,
+      autoReconnect: autoReconnect,
+      onOpen: onOpen,
+    );
+  }
+
+  /// Sends an item every 10ms until the call is cancelled. Tracked by its x-tracking-id header.
+  ArriOutputStream<StreamUntilCancelledResponse> streamUntilCancelled({
+    Map<String, String>? headers,
+    Future<void>? abortTrigger,
+    String? transport,
+    String? lastMsgId,
+    bool? autoReconnect,
+    void Function()? onOpen,
+  }) {
+    return _ctx.outStream(
+      ProcedureCodec<void, StreamUntilCancelledResponse>.json(
+        rpcName: "tests.streamUntilCancelled",
+        httpPath: "/rpcs/tests/stream-until-cancelled",
+        outputFromJsonString: StreamUntilCancelledResponse.fromJsonString,
+      ),
+      null,
+      headers: headers,
+      abortTrigger: abortTrigger,
+      transport: transport,
+      lastMsgId: lastMsgId,
+      autoReconnect: autoReconnect,
+      onOpen: onOpen,
+    );
+  }
+
+  /// Sends one message, waits pauseMs, then sends another and ends. With a pause several heartbeat intervals long, it checks that heartbeats keep an idle stream open.
+  ArriOutputStream<StreamWithPauseResponse> streamWithPause(
+    StreamWithPauseParams input, {
+    Map<String, String>? headers,
+    Future<void>? abortTrigger,
+    String? transport,
+    String? lastMsgId,
+    bool? autoReconnect,
+    void Function()? onOpen,
+  }) {
+    return _ctx.outStream(
+      ProcedureCodec<StreamWithPauseParams, StreamWithPauseResponse>.json(
+        rpcName: "tests.streamWithPause",
+        httpPath: "/rpcs/tests/stream-with-pause",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: StreamWithPauseResponse.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      abortTrigger: abortTrigger,
+      transport: transport,
+      lastMsgId: lastMsgId,
+      autoReconnect: autoReconnect,
+      onOpen: onOpen,
+    );
+  }
+
+  /// Collects a stream of chat messages and responds with all of them once the input ends
+  ArriInputStreamCall<ChatMessage, UploadChatMessagesResult>
+  uploadChatMessages({
+    Map<String, String>? headers,
+    Duration? timeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.inStream(
+      ProcedureCodec<ChatMessage, UploadChatMessagesResult>.json(
+        rpcName: "tests.uploadChatMessages",
+        httpPath: "/rpcs/tests/upload-chat-messages",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: UploadChatMessagesResult.fromJsonString,
+      ),
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
+    );
+  }
+
+  /// Counts the items it receives, failing with FAILED_PRECONDITION on the first item marked fail, while the client may still be sending.
+  ArriInputStreamCall<FailingStreamItem, UploadThenFailResponse>
+  uploadThenFail({
+    Map<String, String>? headers,
+    Duration? timeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.inStream(
+      ProcedureCodec<FailingStreamItem, UploadThenFailResponse>.json(
+        rpcName: "tests.uploadThenFail",
+        httpPath: "/rpcs/tests/upload-then-fail",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: UploadThenFailResponse.fromJsonString,
+      ),
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
+    );
+  }
+
+  /// Counts the items it receives until the input ends. Tracked by its x-tracking-id header.
+  ArriInputStreamCall<UploadUntilCancelledItem, UploadUntilCancelledResponse>
+  uploadUntilCancelled({
+    Map<String, String>? headers,
+    Duration? timeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.inStream(
+      ProcedureCodec<
+        UploadUntilCancelledItem,
+        UploadUntilCancelledResponse
+      >.json(
+        rpcName: "tests.uploadUntilCancelled",
+        httpPath: "/rpcs/tests/upload-until-cancelled",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: UploadUntilCancelledResponse.fromJsonString,
+      ),
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
+    );
+  }
+
+  /// Never responds: waits until the call is cancelled. Tracked by its x-tracking-id header. Use it to test timeouts.
+  Future<void> waitUntilCancelled({
+    Map<String, String>? headers,
+    Duration? timeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.unary(
+      ProcedureCodec<void, void>.json(
+        rpcName: "tests.waitUntilCancelled",
+        httpPath: "/rpcs/tests/wait-until-cancelled",
+      ),
+      null,
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
+    );
+  }
+
+  late final TestClientTestsNestedService nested = TestClientTestsNestedService(
+    _ctx,
   );
 }
 
 class TestClientTestsNestedService {
-  final http.Client? _httpClient;
-  final String _baseUrl;
-  final String _clientVersion = "10";
-  final FutureOr<Map<String, String>> Function()? _headers;
-  final Function(Object)? _onError;
-  final int? _heartbeatTimeoutMultiplier;
-  final Duration? _timeout;
-  TestClientTestsNestedService({
-    http.Client? httpClient,
-    required String baseUrl,
-    FutureOr<Map<String, String>> Function()? headers,
-    Function(Object)? onError,
-    int? heartbeatTimeoutMultiplier,
+  final ArriClientContext _ctx;
+  TestClientTestsNestedService(this._ctx);
+
+  Future<DefaultPayload> emptyParamsRequest({
+    Map<String, String>? headers,
     Duration? timeout,
-  }) : _httpClient = httpClient,
-       _baseUrl = baseUrl,
-       _headers = headers,
-       _onError = onError,
-       _heartbeatTimeoutMultiplier = heartbeatTimeoutMultiplier,
-       _timeout = timeout;
-
-  Future<DefaultPayload> emptyParamsGetRequest() async {
-    return parsedArriRequest(
-      "$_baseUrl/rpcs/tests/nested/empty-params-get-request",
-      method: HttpMethod.get,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-
-      parser: (body) => DefaultPayload.fromJsonString(body),
-      onError: _onError,
-      timeout: _timeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.unary(
+      ProcedureCodec<void, DefaultPayload>.json(
+        rpcName: "tests.nested.emptyParamsRequest",
+        httpPath: "/rpcs/tests/nested/empty-params-request",
+        outputFromJsonString: DefaultPayload.fromJsonString,
+      ),
+      null,
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
     );
   }
 
-  Future<DefaultPayload> emptyParamsPostRequest() async {
-    return parsedArriRequest(
-      "$_baseUrl/rpcs/tests/nested/empty-params-post-request",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-
-      parser: (body) => DefaultPayload.fromJsonString(body),
-      onError: _onError,
-      timeout: _timeout,
-    );
-  }
-
-  Future<void> emptyResponseGetRequest(DefaultPayload params) async {
-    return parsedArriRequest(
-      "$_baseUrl/rpcs/tests/nested/empty-response-get-request",
-      method: HttpMethod.get,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      params: params.toJson(),
-      parser: (body) {},
-      onError: _onError,
-      timeout: _timeout,
-    );
-  }
-
-  Future<void> emptyResponsePostRequest(DefaultPayload params) async {
-    return parsedArriRequest(
-      "$_baseUrl/rpcs/tests/nested/empty-response-post-request",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      params: params.toJson(),
-      parser: (body) {},
-      onError: _onError,
-      timeout: _timeout,
+  Future<void> emptyResponseRequest(
+    DefaultPayload input, {
+    Map<String, String>? headers,
+    Duration? timeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.unary(
+      ProcedureCodec<DefaultPayload, void>.json(
+        rpcName: "tests.nested.emptyResponseRequest",
+        httpPath: "/rpcs/tests/nested/empty-response-request",
+        inputToJsonString: (input) => input.toJsonString(),
+      ),
+      input,
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
     );
   }
 }
 
 class TestClientUsersService {
-  final http.Client? _httpClient;
-  final String _baseUrl;
-  final String _clientVersion = "10";
-  final FutureOr<Map<String, String>> Function()? _headers;
-  final Function(Object)? _onError;
-  final int? _heartbeatTimeoutMultiplier;
-  final Duration? _timeout;
-  TestClientUsersService({
-    http.Client? httpClient,
-    required String baseUrl,
-    FutureOr<Map<String, String>> Function()? headers,
-    Function(Object)? onError,
-    int? heartbeatTimeoutMultiplier,
-    Duration? timeout,
-  }) : _httpClient = httpClient,
-       _baseUrl = baseUrl,
-       _headers = headers,
-       _onError = onError,
-       _heartbeatTimeoutMultiplier = heartbeatTimeoutMultiplier,
-       _timeout = timeout;
+  final ArriClientContext _ctx;
+  TestClientUsersService(this._ctx);
 
-  EventSource<UsersWatchUserResponse> watchUser(
-    UsersWatchUserParams params, {
-    void Function(
-      UsersWatchUserResponse data,
-      EventSource<UsersWatchUserResponse> connection,
-    )?
-    onMessage,
-    void Function(
-      http.StreamedResponse response,
-      EventSource<UsersWatchUserResponse> connection,
-    )?
-    onOpen,
-    void Function(EventSource<UsersWatchUserResponse> connection)? onClose,
-    void Function(
-      ArriError error,
-      EventSource<UsersWatchUserResponse> connection,
-    )?
-    onError,
-    Duration? retryDelay,
-    int? maxRetryCount,
-    String? lastEventId,
-    int? heartbeatTimeoutMultiplier,
+  /// Sends the user ten times, then ends the stream
+  ArriOutputStream<UsersWatchUserOutput> watchUser(
+    UsersWatchUserInput input, {
+    Map<String, String>? headers,
+    Future<void>? abortTrigger,
+    String? transport,
+    String? lastMsgId,
+    bool? autoReconnect,
+    void Function()? onOpen,
   }) {
-    return parsedArriSseRequest(
-      "$_baseUrl/rpcs/users/watch-user",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      retryDelay: retryDelay,
-      maxRetryCount: maxRetryCount,
-      lastEventId: lastEventId,
-      heartbeatTimeoutMultiplier:
-          heartbeatTimeoutMultiplier ?? this._heartbeatTimeoutMultiplier,
-      timeout: _timeout,
-      params: params.toJson(),
-      parser: (body) => UsersWatchUserResponse.fromJsonString(body),
-      onMessage: onMessage,
+    return _ctx.outStream(
+      ProcedureCodec<UsersWatchUserInput, UsersWatchUserOutput>.json(
+        rpcName: "users.watchUser",
+        httpPath: "/rpcs/users/watch-user",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: UsersWatchUserOutput.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      abortTrigger: abortTrigger,
+      transport: transport,
+      lastMsgId: lastMsgId,
+      autoReconnect: autoReconnect,
       onOpen: onOpen,
-      onClose: onClose,
-      onError:
-          onError != null && _onError != null
-              ? (err, es) {
-                _onError.call(onError);
-                return onError(err, es);
-              }
-              : onError != null
-              ? onError
-              : _onError != null
-              ? (err, _) => _onError.call(err)
-              : null,
     );
-  }
-}
-
-class ManuallyAddedModel implements ArriModel {
-  final String hello;
-  const ManuallyAddedModel({required this.hello});
-
-  factory ManuallyAddedModel.empty() {
-    return ManuallyAddedModel(hello: "");
-  }
-
-  factory ManuallyAddedModel.fromJson(Map<String, dynamic> _input_) {
-    final hello = typeFromDynamic<String>(_input_["hello"], "");
-    return ManuallyAddedModel(hello: hello);
-  }
-
-  factory ManuallyAddedModel.fromJsonString(String input) {
-    return ManuallyAddedModel.fromJson(json.decode(input));
-  }
-
-  @override
-  Map<String, dynamic> toJson() {
-    final _output_ = <String, dynamic>{"hello": hello};
-
-    return _output_;
-  }
-
-  @override
-  String toJsonString() {
-    return json.encode(toJson());
-  }
-
-  @override
-  String toUrlQueryParams() {
-    final _queryParts_ = <String>[];
-    _queryParts_.add("hello=${Uri.encodeQueryComponent(hello)}");
-    return _queryParts_.join("&");
-  }
-
-  @override
-  ManuallyAddedModel copyWith({String? hello}) {
-    return ManuallyAddedModel(hello: hello ?? this.hello);
-  }
-
-  @override
-  List<Object?> get props => [hello];
-
-  @override
-  bool operator ==(Object other) {
-    return other is ManuallyAddedModel && listsAreEqual(props, other.props);
-  }
-
-  @override
-  int get hashCode => listToHashCode(props);
-
-  @override
-  String toString() {
-    return "ManuallyAddedModel ${toJsonString()}";
   }
 }
 
@@ -979,6 +993,116 @@ class DefaultPayload implements ArriModel {
   @override
   String toString() {
     return "DefaultPayload ${toJsonString()}";
+  }
+}
+
+class CallInfo implements ArriModel {
+  final String transport;
+  final String connectionId;
+  final String? clientVersion;
+  final Map<String, String> headers;
+  const CallInfo({
+    required this.transport,
+    required this.connectionId,
+    required this.clientVersion,
+    required this.headers,
+  });
+
+  factory CallInfo.empty() {
+    return CallInfo(
+      transport: "",
+      connectionId: "",
+      clientVersion: null,
+      headers: {},
+    );
+  }
+
+  factory CallInfo.fromJson(Map<String, dynamic> _input_) {
+    final transport = typeFromDynamic<String>(_input_["transport"], "");
+    final connectionId = typeFromDynamic<String>(_input_["connectionId"], "");
+    final clientVersion = nullableTypeFromDynamic<String>(
+      _input_["clientVersion"],
+    );
+    final headers =
+        _input_["headers"] is Map<String, dynamic>
+            ? (_input_["headers"] as Map<String, dynamic>).map(
+              (_key_, _val_) =>
+                  MapEntry(_key_, typeFromDynamic<String>(_val_, "")),
+            )
+            : <String, String>{};
+    return CallInfo(
+      transport: transport,
+      connectionId: connectionId,
+      clientVersion: clientVersion,
+      headers: headers,
+    );
+  }
+
+  factory CallInfo.fromJsonString(String input) {
+    return CallInfo.fromJson(json.decode(input));
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    final _output_ = <String, dynamic>{
+      "transport": transport,
+      "connectionId": connectionId,
+      "clientVersion": clientVersion,
+      "headers": headers.map((_key_, _val_) => MapEntry(_key_, _val_)),
+    };
+
+    return _output_;
+  }
+
+  @override
+  String toJsonString() {
+    return json.encode(toJson());
+  }
+
+  @override
+  String toUrlQueryParams() {
+    final _queryParts_ = <String>[];
+    _queryParts_.add("transport=${Uri.encodeQueryComponent(transport)}");
+    _queryParts_.add("connectionId=${Uri.encodeQueryComponent(connectionId)}");
+    _queryParts_.add(
+      "clientVersion=${Uri.encodeQueryComponent(clientVersion ?? "null")}",
+    );
+    print(
+      "[WARNING] nested objects cannot be serialized to query params. Skipping field at /CallInfo/headers.",
+    );
+    return _queryParts_.join("&");
+  }
+
+  @override
+  CallInfo copyWith({
+    String? transport,
+    String? connectionId,
+    String? Function()? clientVersion,
+    Map<String, String>? headers,
+  }) {
+    return CallInfo(
+      transport: transport ?? this.transport,
+      connectionId: connectionId ?? this.connectionId,
+      clientVersion:
+          clientVersion != null ? clientVersion() : this.clientVersion,
+      headers: headers ?? this.headers,
+    );
+  }
+
+  @override
+  List<Object?> get props => [transport, connectionId, clientVersion, headers];
+
+  @override
+  bool operator ==(Object other) {
+    return other is CallInfo && listsAreEqual(props, other.props);
+  }
+
+  @override
+  int get hashCode => listToHashCode(props);
+
+  @override
+  String toString() {
+    return "CallInfo ${toJsonString()}";
   }
 }
 
@@ -1046,247 +1170,6 @@ class DeprecatedRpcParams implements ArriModel {
   @override
   String toString() {
     return "DeprecatedRpcParams ${toJsonString()}";
-  }
-}
-
-sealed class DiscriminatorWithEmptyObject implements ArriModel {
-  String get type;
-  const DiscriminatorWithEmptyObject();
-
-  factory DiscriminatorWithEmptyObject.empty() {
-    return DiscriminatorWithEmptyObjectEmpty.empty();
-  }
-
-  factory DiscriminatorWithEmptyObject.fromJson(Map<String, dynamic> _input_) {
-    final type = typeFromDynamic<String>(_input_["type"], "");
-    switch (type) {
-      case "EMPTY":
-        return DiscriminatorWithEmptyObjectEmpty.fromJson(_input_);
-      case "NOT_EMPTY":
-        return DiscriminatorWithEmptyObjectNotEmpty.fromJson(_input_);
-      default:
-        return DiscriminatorWithEmptyObject.empty();
-    }
-  }
-
-  factory DiscriminatorWithEmptyObject.fromJsonString(String input) {
-    return DiscriminatorWithEmptyObject.fromJson(json.decode(input));
-  }
-}
-
-class DiscriminatorWithEmptyObjectEmpty
-    implements DiscriminatorWithEmptyObject {
-  const DiscriminatorWithEmptyObjectEmpty();
-
-  @override
-  String get type => "EMPTY";
-
-  factory DiscriminatorWithEmptyObjectEmpty.empty() {
-    return DiscriminatorWithEmptyObjectEmpty();
-  }
-
-  factory DiscriminatorWithEmptyObjectEmpty.fromJson(
-    Map<String, dynamic> _input_,
-  ) {
-    return DiscriminatorWithEmptyObjectEmpty();
-  }
-
-  factory DiscriminatorWithEmptyObjectEmpty.fromJsonString(String input) {
-    return DiscriminatorWithEmptyObjectEmpty.fromJson(json.decode(input));
-  }
-
-  @override
-  Map<String, dynamic> toJson() {
-    final _output_ = <String, dynamic>{"type": type};
-
-    return _output_;
-  }
-
-  @override
-  String toJsonString() {
-    return json.encode(toJson());
-  }
-
-  @override
-  String toUrlQueryParams() {
-    final _queryParts_ = <String>[];
-    _queryParts_.add("type=EMPTY");
-    return _queryParts_.join("&");
-  }
-
-  @override
-  DiscriminatorWithEmptyObjectEmpty copyWith() {
-    return DiscriminatorWithEmptyObjectEmpty();
-  }
-
-  @override
-  List<Object?> get props => [];
-
-  @override
-  bool operator ==(Object other) {
-    return other is DiscriminatorWithEmptyObjectEmpty &&
-        listsAreEqual(props, other.props);
-  }
-
-  @override
-  int get hashCode => listToHashCode(props);
-
-  @override
-  String toString() {
-    return "DiscriminatorWithEmptyObjectEmpty ${toJsonString()}";
-  }
-}
-
-class DiscriminatorWithEmptyObjectNotEmpty
-    implements DiscriminatorWithEmptyObject {
-  final String foo;
-  final double bar;
-  final bool baz;
-  const DiscriminatorWithEmptyObjectNotEmpty({
-    required this.foo,
-    required this.bar,
-    required this.baz,
-  });
-
-  @override
-  String get type => "NOT_EMPTY";
-
-  factory DiscriminatorWithEmptyObjectNotEmpty.empty() {
-    return DiscriminatorWithEmptyObjectNotEmpty(foo: "", bar: 0.0, baz: false);
-  }
-
-  factory DiscriminatorWithEmptyObjectNotEmpty.fromJson(
-    Map<String, dynamic> _input_,
-  ) {
-    final foo = typeFromDynamic<String>(_input_["foo"], "");
-    final bar = doubleFromDynamic(_input_["bar"], 0.0);
-    final baz = typeFromDynamic<bool>(_input_["baz"], false);
-    return DiscriminatorWithEmptyObjectNotEmpty(foo: foo, bar: bar, baz: baz);
-  }
-
-  factory DiscriminatorWithEmptyObjectNotEmpty.fromJsonString(String input) {
-    return DiscriminatorWithEmptyObjectNotEmpty.fromJson(json.decode(input));
-  }
-
-  @override
-  Map<String, dynamic> toJson() {
-    final _output_ = <String, dynamic>{
-      "type": type,
-      "foo": foo,
-      "bar": bar,
-      "baz": baz,
-    };
-
-    return _output_;
-  }
-
-  @override
-  String toJsonString() {
-    return json.encode(toJson());
-  }
-
-  @override
-  String toUrlQueryParams() {
-    final _queryParts_ = <String>[];
-    _queryParts_.add("type=NOT_EMPTY");
-    _queryParts_.add("foo=${Uri.encodeQueryComponent(foo)}");
-    _queryParts_.add("bar=$bar");
-    _queryParts_.add("baz=$baz");
-    return _queryParts_.join("&");
-  }
-
-  @override
-  DiscriminatorWithEmptyObjectNotEmpty copyWith({
-    String? foo,
-    double? bar,
-    bool? baz,
-  }) {
-    return DiscriminatorWithEmptyObjectNotEmpty(
-      foo: foo ?? this.foo,
-      bar: bar ?? this.bar,
-      baz: baz ?? this.baz,
-    );
-  }
-
-  @override
-  List<Object?> get props => [foo, bar, baz];
-
-  @override
-  bool operator ==(Object other) {
-    return other is DiscriminatorWithEmptyObjectNotEmpty &&
-        listsAreEqual(props, other.props);
-  }
-
-  @override
-  int get hashCode => listToHashCode(props);
-
-  @override
-  String toString() {
-    return "DiscriminatorWithEmptyObjectNotEmpty ${toJsonString()}";
-  }
-}
-
-class SendErrorParams implements ArriModel {
-  final int code;
-  final String message;
-  const SendErrorParams({required this.code, required this.message});
-
-  factory SendErrorParams.empty() {
-    return SendErrorParams(code: 0, message: "");
-  }
-
-  factory SendErrorParams.fromJson(Map<String, dynamic> _input_) {
-    final code = intFromDynamic(_input_["code"], 0);
-    final message = typeFromDynamic<String>(_input_["message"], "");
-    return SendErrorParams(code: code, message: message);
-  }
-
-  factory SendErrorParams.fromJsonString(String input) {
-    return SendErrorParams.fromJson(json.decode(input));
-  }
-
-  @override
-  Map<String, dynamic> toJson() {
-    final _output_ = <String, dynamic>{"code": code, "message": message};
-
-    return _output_;
-  }
-
-  @override
-  String toJsonString() {
-    return json.encode(toJson());
-  }
-
-  @override
-  String toUrlQueryParams() {
-    final _queryParts_ = <String>[];
-    _queryParts_.add("code=$code");
-    _queryParts_.add("message=${Uri.encodeQueryComponent(message)}");
-    return _queryParts_.join("&");
-  }
-
-  @override
-  SendErrorParams copyWith({int? code, String? message}) {
-    return SendErrorParams(
-      code: code ?? this.code,
-      message: message ?? this.message,
-    );
-  }
-
-  @override
-  List<Object?> get props => [code, message];
-
-  @override
-  bool operator ==(Object other) {
-    return other is SendErrorParams && listsAreEqual(props, other.props);
-  }
-
-  @override
-  int get hashCode => listToHashCode(props);
-
-  @override
-  String toString() {
-    return "SendErrorParams ${toJsonString()}";
   }
 }
 
@@ -3127,6 +3010,521 @@ class ObjectWithEveryTypeNestedArrayElementElement implements ArriModel {
   @override
   String toString() {
     return "ObjectWithEveryTypeNestedArrayElementElement ${toJsonString()}";
+  }
+}
+
+class FailingStreamItem implements ArriModel {
+  final int index;
+  final bool fail;
+  const FailingStreamItem({required this.index, required this.fail});
+
+  factory FailingStreamItem.empty() {
+    return FailingStreamItem(index: 0, fail: false);
+  }
+
+  factory FailingStreamItem.fromJson(Map<String, dynamic> _input_) {
+    final index = intFromDynamic(_input_["index"], 0);
+    final fail = typeFromDynamic<bool>(_input_["fail"], false);
+    return FailingStreamItem(index: index, fail: fail);
+  }
+
+  factory FailingStreamItem.fromJsonString(String input) {
+    return FailingStreamItem.fromJson(json.decode(input));
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    final _output_ = <String, dynamic>{"index": index, "fail": fail};
+
+    return _output_;
+  }
+
+  @override
+  String toJsonString() {
+    return json.encode(toJson());
+  }
+
+  @override
+  String toUrlQueryParams() {
+    final _queryParts_ = <String>[];
+    _queryParts_.add("index=$index");
+    _queryParts_.add("fail=$fail");
+    return _queryParts_.join("&");
+  }
+
+  @override
+  FailingStreamItem copyWith({int? index, bool? fail}) {
+    return FailingStreamItem(
+      index: index ?? this.index,
+      fail: fail ?? this.fail,
+    );
+  }
+
+  @override
+  List<Object?> get props => [index, fail];
+
+  @override
+  bool operator ==(Object other) {
+    return other is FailingStreamItem && listsAreEqual(props, other.props);
+  }
+
+  @override
+  int get hashCode => listToHashCode(props);
+
+  @override
+  String toString() {
+    return "FailingStreamItem ${toJsonString()}";
+  }
+}
+
+class EchoUntilCancelledItem implements ArriModel {
+  final int index;
+  const EchoUntilCancelledItem({required this.index});
+
+  factory EchoUntilCancelledItem.empty() {
+    return EchoUntilCancelledItem(index: 0);
+  }
+
+  factory EchoUntilCancelledItem.fromJson(Map<String, dynamic> _input_) {
+    final index = intFromDynamic(_input_["index"], 0);
+    return EchoUntilCancelledItem(index: index);
+  }
+
+  factory EchoUntilCancelledItem.fromJsonString(String input) {
+    return EchoUntilCancelledItem.fromJson(json.decode(input));
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    final _output_ = <String, dynamic>{"index": index};
+
+    return _output_;
+  }
+
+  @override
+  String toJsonString() {
+    return json.encode(toJson());
+  }
+
+  @override
+  String toUrlQueryParams() {
+    final _queryParts_ = <String>[];
+    _queryParts_.add("index=$index");
+    return _queryParts_.join("&");
+  }
+
+  @override
+  EchoUntilCancelledItem copyWith({int? index}) {
+    return EchoUntilCancelledItem(index: index ?? this.index);
+  }
+
+  @override
+  List<Object?> get props => [index];
+
+  @override
+  bool operator ==(Object other) {
+    return other is EchoUntilCancelledItem && listsAreEqual(props, other.props);
+  }
+
+  @override
+  int get hashCode => listToHashCode(props);
+
+  @override
+  String toString() {
+    return "EchoUntilCancelledItem ${toJsonString()}";
+  }
+}
+
+class GetCallStatusParams implements ArriModel {
+  final String trackingId;
+  const GetCallStatusParams({required this.trackingId});
+
+  factory GetCallStatusParams.empty() {
+    return GetCallStatusParams(trackingId: "");
+  }
+
+  factory GetCallStatusParams.fromJson(Map<String, dynamic> _input_) {
+    final trackingId = typeFromDynamic<String>(_input_["trackingId"], "");
+    return GetCallStatusParams(trackingId: trackingId);
+  }
+
+  factory GetCallStatusParams.fromJsonString(String input) {
+    return GetCallStatusParams.fromJson(json.decode(input));
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    final _output_ = <String, dynamic>{"trackingId": trackingId};
+
+    return _output_;
+  }
+
+  @override
+  String toJsonString() {
+    return json.encode(toJson());
+  }
+
+  @override
+  String toUrlQueryParams() {
+    final _queryParts_ = <String>[];
+    _queryParts_.add("trackingId=${Uri.encodeQueryComponent(trackingId)}");
+    return _queryParts_.join("&");
+  }
+
+  @override
+  GetCallStatusParams copyWith({String? trackingId}) {
+    return GetCallStatusParams(trackingId: trackingId ?? this.trackingId);
+  }
+
+  @override
+  List<Object?> get props => [trackingId];
+
+  @override
+  bool operator ==(Object other) {
+    return other is GetCallStatusParams && listsAreEqual(props, other.props);
+  }
+
+  @override
+  int get hashCode => listToHashCode(props);
+
+  @override
+  String toString() {
+    return "GetCallStatusParams ${toJsonString()}";
+  }
+}
+
+class GetCallStatusResponse implements ArriModel {
+  final GetCallStatusResponseStatus status;
+  const GetCallStatusResponse({required this.status});
+
+  factory GetCallStatusResponse.empty() {
+    return GetCallStatusResponse(status: GetCallStatusResponseStatus.unknown);
+  }
+
+  factory GetCallStatusResponse.fromJson(Map<String, dynamic> _input_) {
+    final status = GetCallStatusResponseStatus.fromString(
+      typeFromDynamic<String>(_input_["status"], ""),
+    );
+    return GetCallStatusResponse(status: status);
+  }
+
+  factory GetCallStatusResponse.fromJsonString(String input) {
+    return GetCallStatusResponse.fromJson(json.decode(input));
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    final _output_ = <String, dynamic>{"status": status.serialValue};
+
+    return _output_;
+  }
+
+  @override
+  String toJsonString() {
+    return json.encode(toJson());
+  }
+
+  @override
+  String toUrlQueryParams() {
+    final _queryParts_ = <String>[];
+    _queryParts_.add("status=${Uri.encodeQueryComponent(status.serialValue)}");
+    return _queryParts_.join("&");
+  }
+
+  @override
+  GetCallStatusResponse copyWith({GetCallStatusResponseStatus? status}) {
+    return GetCallStatusResponse(status: status ?? this.status);
+  }
+
+  @override
+  List<Object?> get props => [status];
+
+  @override
+  bool operator ==(Object other) {
+    return other is GetCallStatusResponse && listsAreEqual(props, other.props);
+  }
+
+  @override
+  int get hashCode => listToHashCode(props);
+
+  @override
+  String toString() {
+    return "GetCallStatusResponse ${toJsonString()}";
+  }
+}
+
+enum GetCallStatusResponseStatus
+    implements Comparable<GetCallStatusResponseStatus> {
+  unknown("unknown"),
+  running("running"),
+  aborted("aborted"),
+  completed("completed");
+
+  const GetCallStatusResponseStatus(this.serialValue);
+  final String serialValue;
+
+  factory GetCallStatusResponseStatus.fromString(String input) {
+    for (final val in values) {
+      if (val.serialValue == input) {
+        return val;
+      }
+    }
+    return unknown;
+  }
+
+  @override
+  int compareTo(GetCallStatusResponseStatus other) =>
+      name.compareTo(other.name);
+}
+
+sealed class DiscriminatorWithEmptyObject implements ArriModel {
+  String get type;
+  const DiscriminatorWithEmptyObject();
+
+  factory DiscriminatorWithEmptyObject.empty() {
+    return DiscriminatorWithEmptyObjectEmpty.empty();
+  }
+
+  factory DiscriminatorWithEmptyObject.fromJson(Map<String, dynamic> _input_) {
+    final type = typeFromDynamic<String>(_input_["type"], "");
+    switch (type) {
+      case "EMPTY":
+        return DiscriminatorWithEmptyObjectEmpty.fromJson(_input_);
+      case "NOT_EMPTY":
+        return DiscriminatorWithEmptyObjectNotEmpty.fromJson(_input_);
+      default:
+        return DiscriminatorWithEmptyObject.empty();
+    }
+  }
+
+  factory DiscriminatorWithEmptyObject.fromJsonString(String input) {
+    return DiscriminatorWithEmptyObject.fromJson(json.decode(input));
+  }
+}
+
+class DiscriminatorWithEmptyObjectEmpty
+    implements DiscriminatorWithEmptyObject {
+  const DiscriminatorWithEmptyObjectEmpty();
+
+  @override
+  String get type => "EMPTY";
+
+  factory DiscriminatorWithEmptyObjectEmpty.empty() {
+    return DiscriminatorWithEmptyObjectEmpty();
+  }
+
+  factory DiscriminatorWithEmptyObjectEmpty.fromJson(
+    Map<String, dynamic> _input_,
+  ) {
+    return DiscriminatorWithEmptyObjectEmpty();
+  }
+
+  factory DiscriminatorWithEmptyObjectEmpty.fromJsonString(String input) {
+    return DiscriminatorWithEmptyObjectEmpty.fromJson(json.decode(input));
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    final _output_ = <String, dynamic>{"type": type};
+
+    return _output_;
+  }
+
+  @override
+  String toJsonString() {
+    return json.encode(toJson());
+  }
+
+  @override
+  String toUrlQueryParams() {
+    final _queryParts_ = <String>[];
+    _queryParts_.add("type=EMPTY");
+    return _queryParts_.join("&");
+  }
+
+  @override
+  DiscriminatorWithEmptyObjectEmpty copyWith() {
+    return DiscriminatorWithEmptyObjectEmpty();
+  }
+
+  @override
+  List<Object?> get props => [];
+
+  @override
+  bool operator ==(Object other) {
+    return other is DiscriminatorWithEmptyObjectEmpty &&
+        listsAreEqual(props, other.props);
+  }
+
+  @override
+  int get hashCode => listToHashCode(props);
+
+  @override
+  String toString() {
+    return "DiscriminatorWithEmptyObjectEmpty ${toJsonString()}";
+  }
+}
+
+class DiscriminatorWithEmptyObjectNotEmpty
+    implements DiscriminatorWithEmptyObject {
+  final String foo;
+  final double bar;
+  final bool baz;
+  const DiscriminatorWithEmptyObjectNotEmpty({
+    required this.foo,
+    required this.bar,
+    required this.baz,
+  });
+
+  @override
+  String get type => "NOT_EMPTY";
+
+  factory DiscriminatorWithEmptyObjectNotEmpty.empty() {
+    return DiscriminatorWithEmptyObjectNotEmpty(foo: "", bar: 0.0, baz: false);
+  }
+
+  factory DiscriminatorWithEmptyObjectNotEmpty.fromJson(
+    Map<String, dynamic> _input_,
+  ) {
+    final foo = typeFromDynamic<String>(_input_["foo"], "");
+    final bar = doubleFromDynamic(_input_["bar"], 0.0);
+    final baz = typeFromDynamic<bool>(_input_["baz"], false);
+    return DiscriminatorWithEmptyObjectNotEmpty(foo: foo, bar: bar, baz: baz);
+  }
+
+  factory DiscriminatorWithEmptyObjectNotEmpty.fromJsonString(String input) {
+    return DiscriminatorWithEmptyObjectNotEmpty.fromJson(json.decode(input));
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    final _output_ = <String, dynamic>{
+      "type": type,
+      "foo": foo,
+      "bar": bar,
+      "baz": baz,
+    };
+
+    return _output_;
+  }
+
+  @override
+  String toJsonString() {
+    return json.encode(toJson());
+  }
+
+  @override
+  String toUrlQueryParams() {
+    final _queryParts_ = <String>[];
+    _queryParts_.add("type=NOT_EMPTY");
+    _queryParts_.add("foo=${Uri.encodeQueryComponent(foo)}");
+    _queryParts_.add("bar=$bar");
+    _queryParts_.add("baz=$baz");
+    return _queryParts_.join("&");
+  }
+
+  @override
+  DiscriminatorWithEmptyObjectNotEmpty copyWith({
+    String? foo,
+    double? bar,
+    bool? baz,
+  }) {
+    return DiscriminatorWithEmptyObjectNotEmpty(
+      foo: foo ?? this.foo,
+      bar: bar ?? this.bar,
+      baz: baz ?? this.baz,
+    );
+  }
+
+  @override
+  List<Object?> get props => [foo, bar, baz];
+
+  @override
+  bool operator ==(Object other) {
+    return other is DiscriminatorWithEmptyObjectNotEmpty &&
+        listsAreEqual(props, other.props);
+  }
+
+  @override
+  int get hashCode => listToHashCode(props);
+
+  @override
+  String toString() {
+    return "DiscriminatorWithEmptyObjectNotEmpty ${toJsonString()}";
+  }
+}
+
+class SendErrorParams implements ArriModel {
+  final String code;
+  final String message;
+  final dynamic data;
+  const SendErrorParams({required this.code, required this.message, this.data});
+
+  factory SendErrorParams.empty() {
+    return SendErrorParams(code: "", message: "");
+  }
+
+  factory SendErrorParams.fromJson(Map<String, dynamic> _input_) {
+    final code = typeFromDynamic<String>(_input_["code"], "");
+    final message = typeFromDynamic<String>(_input_["message"], "");
+    final data = _input_["data"];
+    return SendErrorParams(code: code, message: message, data: data);
+  }
+
+  factory SendErrorParams.fromJsonString(String input) {
+    return SendErrorParams.fromJson(json.decode(input));
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    final _output_ = <String, dynamic>{"code": code, "message": message};
+    if (data != null) _output_["data"] = data;
+    return _output_;
+  }
+
+  @override
+  String toJsonString() {
+    return json.encode(toJson());
+  }
+
+  @override
+  String toUrlQueryParams() {
+    final _queryParts_ = <String>[];
+    _queryParts_.add("code=${Uri.encodeQueryComponent(code)}");
+    _queryParts_.add("message=${Uri.encodeQueryComponent(message)}");
+    print(
+      "[WARNING] any's cannot be serialized to query params. Skipping field at /SendErrorParams/data.",
+    );
+    return _queryParts_.join("&");
+  }
+
+  @override
+  SendErrorParams copyWith({
+    String? code,
+    String? message,
+    dynamic Function()? data,
+  }) {
+    return SendErrorParams(
+      code: code ?? this.code,
+      message: message ?? this.message,
+      data: data != null ? data() : this.data,
+    );
+  }
+
+  @override
+  List<Object?> get props => [code, message, data];
+
+  @override
+  bool operator ==(Object other) {
+    return other is SendErrorParams && listsAreEqual(props, other.props);
+  }
+
+  @override
+  int get hashCode => listToHashCode(props);
+
+  @override
+  String toString() {
+    return "SendErrorParams ${toJsonString()}";
   }
 }
 
@@ -16847,279 +17245,6 @@ class AutoReconnectResponse implements ArriModel {
   }
 }
 
-class StreamConnectionErrorTestParams implements ArriModel {
-  final int statusCode;
-  final String statusMessage;
-  const StreamConnectionErrorTestParams({
-    required this.statusCode,
-    required this.statusMessage,
-  });
-
-  factory StreamConnectionErrorTestParams.empty() {
-    return StreamConnectionErrorTestParams(statusCode: 0, statusMessage: "");
-  }
-
-  factory StreamConnectionErrorTestParams.fromJson(
-    Map<String, dynamic> _input_,
-  ) {
-    final statusCode = intFromDynamic(_input_["statusCode"], 0);
-    final statusMessage = typeFromDynamic<String>(_input_["statusMessage"], "");
-    return StreamConnectionErrorTestParams(
-      statusCode: statusCode,
-      statusMessage: statusMessage,
-    );
-  }
-
-  factory StreamConnectionErrorTestParams.fromJsonString(String input) {
-    return StreamConnectionErrorTestParams.fromJson(json.decode(input));
-  }
-
-  @override
-  Map<String, dynamic> toJson() {
-    final _output_ = <String, dynamic>{
-      "statusCode": statusCode,
-      "statusMessage": statusMessage,
-    };
-
-    return _output_;
-  }
-
-  @override
-  String toJsonString() {
-    return json.encode(toJson());
-  }
-
-  @override
-  String toUrlQueryParams() {
-    final _queryParts_ = <String>[];
-    _queryParts_.add("statusCode=$statusCode");
-    _queryParts_.add(
-      "statusMessage=${Uri.encodeQueryComponent(statusMessage)}",
-    );
-    return _queryParts_.join("&");
-  }
-
-  @override
-  StreamConnectionErrorTestParams copyWith({
-    int? statusCode,
-    String? statusMessage,
-  }) {
-    return StreamConnectionErrorTestParams(
-      statusCode: statusCode ?? this.statusCode,
-      statusMessage: statusMessage ?? this.statusMessage,
-    );
-  }
-
-  @override
-  List<Object?> get props => [statusCode, statusMessage];
-
-  @override
-  bool operator ==(Object other) {
-    return other is StreamConnectionErrorTestParams &&
-        listsAreEqual(props, other.props);
-  }
-
-  @override
-  int get hashCode => listToHashCode(props);
-
-  @override
-  String toString() {
-    return "StreamConnectionErrorTestParams ${toJsonString()}";
-  }
-}
-
-class StreamConnectionErrorTestResponse implements ArriModel {
-  final String message;
-  const StreamConnectionErrorTestResponse({required this.message});
-
-  factory StreamConnectionErrorTestResponse.empty() {
-    return StreamConnectionErrorTestResponse(message: "");
-  }
-
-  factory StreamConnectionErrorTestResponse.fromJson(
-    Map<String, dynamic> _input_,
-  ) {
-    final message = typeFromDynamic<String>(_input_["message"], "");
-    return StreamConnectionErrorTestResponse(message: message);
-  }
-
-  factory StreamConnectionErrorTestResponse.fromJsonString(String input) {
-    return StreamConnectionErrorTestResponse.fromJson(json.decode(input));
-  }
-
-  @override
-  Map<String, dynamic> toJson() {
-    final _output_ = <String, dynamic>{"message": message};
-
-    return _output_;
-  }
-
-  @override
-  String toJsonString() {
-    return json.encode(toJson());
-  }
-
-  @override
-  String toUrlQueryParams() {
-    final _queryParts_ = <String>[];
-    _queryParts_.add("message=${Uri.encodeQueryComponent(message)}");
-    return _queryParts_.join("&");
-  }
-
-  @override
-  StreamConnectionErrorTestResponse copyWith({String? message}) {
-    return StreamConnectionErrorTestResponse(message: message ?? this.message);
-  }
-
-  @override
-  List<Object?> get props => [message];
-
-  @override
-  bool operator ==(Object other) {
-    return other is StreamConnectionErrorTestResponse &&
-        listsAreEqual(props, other.props);
-  }
-
-  @override
-  int get hashCode => listToHashCode(props);
-
-  @override
-  String toString() {
-    return "StreamConnectionErrorTestResponse ${toJsonString()}";
-  }
-}
-
-class StreamHeartbeatDetectionTestParams implements ArriModel {
-  final bool heartbeatEnabled;
-  const StreamHeartbeatDetectionTestParams({required this.heartbeatEnabled});
-
-  factory StreamHeartbeatDetectionTestParams.empty() {
-    return StreamHeartbeatDetectionTestParams(heartbeatEnabled: false);
-  }
-
-  factory StreamHeartbeatDetectionTestParams.fromJson(
-    Map<String, dynamic> _input_,
-  ) {
-    final heartbeatEnabled = typeFromDynamic<bool>(
-      _input_["heartbeatEnabled"],
-      false,
-    );
-    return StreamHeartbeatDetectionTestParams(
-      heartbeatEnabled: heartbeatEnabled,
-    );
-  }
-
-  factory StreamHeartbeatDetectionTestParams.fromJsonString(String input) {
-    return StreamHeartbeatDetectionTestParams.fromJson(json.decode(input));
-  }
-
-  @override
-  Map<String, dynamic> toJson() {
-    final _output_ = <String, dynamic>{"heartbeatEnabled": heartbeatEnabled};
-
-    return _output_;
-  }
-
-  @override
-  String toJsonString() {
-    return json.encode(toJson());
-  }
-
-  @override
-  String toUrlQueryParams() {
-    final _queryParts_ = <String>[];
-    _queryParts_.add("heartbeatEnabled=$heartbeatEnabled");
-    return _queryParts_.join("&");
-  }
-
-  @override
-  StreamHeartbeatDetectionTestParams copyWith({bool? heartbeatEnabled}) {
-    return StreamHeartbeatDetectionTestParams(
-      heartbeatEnabled: heartbeatEnabled ?? this.heartbeatEnabled,
-    );
-  }
-
-  @override
-  List<Object?> get props => [heartbeatEnabled];
-
-  @override
-  bool operator ==(Object other) {
-    return other is StreamHeartbeatDetectionTestParams &&
-        listsAreEqual(props, other.props);
-  }
-
-  @override
-  int get hashCode => listToHashCode(props);
-
-  @override
-  String toString() {
-    return "StreamHeartbeatDetectionTestParams ${toJsonString()}";
-  }
-}
-
-class StreamHeartbeatDetectionTestResponse implements ArriModel {
-  final String message;
-  const StreamHeartbeatDetectionTestResponse({required this.message});
-
-  factory StreamHeartbeatDetectionTestResponse.empty() {
-    return StreamHeartbeatDetectionTestResponse(message: "");
-  }
-
-  factory StreamHeartbeatDetectionTestResponse.fromJson(
-    Map<String, dynamic> _input_,
-  ) {
-    final message = typeFromDynamic<String>(_input_["message"], "");
-    return StreamHeartbeatDetectionTestResponse(message: message);
-  }
-
-  factory StreamHeartbeatDetectionTestResponse.fromJsonString(String input) {
-    return StreamHeartbeatDetectionTestResponse.fromJson(json.decode(input));
-  }
-
-  @override
-  Map<String, dynamic> toJson() {
-    final _output_ = <String, dynamic>{"message": message};
-
-    return _output_;
-  }
-
-  @override
-  String toJsonString() {
-    return json.encode(toJson());
-  }
-
-  @override
-  String toUrlQueryParams() {
-    final _queryParts_ = <String>[];
-    _queryParts_.add("message=${Uri.encodeQueryComponent(message)}");
-    return _queryParts_.join("&");
-  }
-
-  @override
-  StreamHeartbeatDetectionTestResponse copyWith({String? message}) {
-    return StreamHeartbeatDetectionTestResponse(
-      message: message ?? this.message,
-    );
-  }
-
-  @override
-  List<Object?> get props => [message];
-
-  @override
-  bool operator ==(Object other) {
-    return other is StreamHeartbeatDetectionTestResponse &&
-        listsAreEqual(props, other.props);
-  }
-
-  @override
-  int get hashCode => listToHashCode(props);
-
-  @override
-  String toString() {
-    return "StreamHeartbeatDetectionTestResponse ${toJsonString()}";
-  }
-}
-
 class StreamLargeObjectsResponse implements ArriModel {
   final List<double> numbers;
   final List<StreamLargeObjectsResponseObjectsElement> objects;
@@ -17739,27 +17864,152 @@ class ChatMessageUrl implements ChatMessage {
   }
 }
 
-class TestsStreamRetryWithNewCredentialsResponse implements ArriModel {
-  final String message;
-  const TestsStreamRetryWithNewCredentialsResponse({required this.message});
+class StreamResumableParams implements ArriModel {
+  final int total;
+  final int perConnection;
+  const StreamResumableParams({
+    required this.total,
+    required this.perConnection,
+  });
 
-  factory TestsStreamRetryWithNewCredentialsResponse.empty() {
-    return TestsStreamRetryWithNewCredentialsResponse(message: "");
+  factory StreamResumableParams.empty() {
+    return StreamResumableParams(total: 0, perConnection: 0);
   }
 
-  factory TestsStreamRetryWithNewCredentialsResponse.fromJson(
+  factory StreamResumableParams.fromJson(Map<String, dynamic> _input_) {
+    final total = intFromDynamic(_input_["total"], 0);
+    final perConnection = intFromDynamic(_input_["perConnection"], 0);
+    return StreamResumableParams(total: total, perConnection: perConnection);
+  }
+
+  factory StreamResumableParams.fromJsonString(String input) {
+    return StreamResumableParams.fromJson(json.decode(input));
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    final _output_ = <String, dynamic>{
+      "total": total,
+      "perConnection": perConnection,
+    };
+
+    return _output_;
+  }
+
+  @override
+  String toJsonString() {
+    return json.encode(toJson());
+  }
+
+  @override
+  String toUrlQueryParams() {
+    final _queryParts_ = <String>[];
+    _queryParts_.add("total=$total");
+    _queryParts_.add("perConnection=$perConnection");
+    return _queryParts_.join("&");
+  }
+
+  @override
+  StreamResumableParams copyWith({int? total, int? perConnection}) {
+    return StreamResumableParams(
+      total: total ?? this.total,
+      perConnection: perConnection ?? this.perConnection,
+    );
+  }
+
+  @override
+  List<Object?> get props => [total, perConnection];
+
+  @override
+  bool operator ==(Object other) {
+    return other is StreamResumableParams && listsAreEqual(props, other.props);
+  }
+
+  @override
+  int get hashCode => listToHashCode(props);
+
+  @override
+  String toString() {
+    return "StreamResumableParams ${toJsonString()}";
+  }
+}
+
+class StreamResumableResponse implements ArriModel {
+  final int index;
+  const StreamResumableResponse({required this.index});
+
+  factory StreamResumableResponse.empty() {
+    return StreamResumableResponse(index: 0);
+  }
+
+  factory StreamResumableResponse.fromJson(Map<String, dynamic> _input_) {
+    final index = intFromDynamic(_input_["index"], 0);
+    return StreamResumableResponse(index: index);
+  }
+
+  factory StreamResumableResponse.fromJsonString(String input) {
+    return StreamResumableResponse.fromJson(json.decode(input));
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    final _output_ = <String, dynamic>{"index": index};
+
+    return _output_;
+  }
+
+  @override
+  String toJsonString() {
+    return json.encode(toJson());
+  }
+
+  @override
+  String toUrlQueryParams() {
+    final _queryParts_ = <String>[];
+    _queryParts_.add("index=$index");
+    return _queryParts_.join("&");
+  }
+
+  @override
+  StreamResumableResponse copyWith({int? index}) {
+    return StreamResumableResponse(index: index ?? this.index);
+  }
+
+  @override
+  List<Object?> get props => [index];
+
+  @override
+  bool operator ==(Object other) {
+    return other is StreamResumableResponse &&
+        listsAreEqual(props, other.props);
+  }
+
+  @override
+  int get hashCode => listToHashCode(props);
+
+  @override
+  String toString() {
+    return "StreamResumableResponse ${toJsonString()}";
+  }
+}
+
+class StreamRetryWithNewCredentialsResponse implements ArriModel {
+  final String message;
+  const StreamRetryWithNewCredentialsResponse({required this.message});
+
+  factory StreamRetryWithNewCredentialsResponse.empty() {
+    return StreamRetryWithNewCredentialsResponse(message: "");
+  }
+
+  factory StreamRetryWithNewCredentialsResponse.fromJson(
     Map<String, dynamic> _input_,
   ) {
     final message = typeFromDynamic<String>(_input_["message"], "");
-    return TestsStreamRetryWithNewCredentialsResponse(message: message);
+    return StreamRetryWithNewCredentialsResponse(message: message);
   }
 
-  factory TestsStreamRetryWithNewCredentialsResponse.fromJsonString(
-    String input,
-  ) {
-    return TestsStreamRetryWithNewCredentialsResponse.fromJson(
-      json.decode(input),
-    );
+  factory StreamRetryWithNewCredentialsResponse.fromJsonString(String input) {
+    return StreamRetryWithNewCredentialsResponse.fromJson(json.decode(input));
   }
 
   @override
@@ -17782,8 +18032,8 @@ class TestsStreamRetryWithNewCredentialsResponse implements ArriModel {
   }
 
   @override
-  TestsStreamRetryWithNewCredentialsResponse copyWith({String? message}) {
-    return TestsStreamRetryWithNewCredentialsResponse(
+  StreamRetryWithNewCredentialsResponse copyWith({String? message}) {
+    return StreamRetryWithNewCredentialsResponse(
       message: message ?? this.message,
     );
   }
@@ -17793,7 +18043,7 @@ class TestsStreamRetryWithNewCredentialsResponse implements ArriModel {
 
   @override
   bool operator ==(Object other) {
-    return other is TestsStreamRetryWithNewCredentialsResponse &&
+    return other is StreamRetryWithNewCredentialsResponse &&
         listsAreEqual(props, other.props);
   }
 
@@ -17802,25 +18052,573 @@ class TestsStreamRetryWithNewCredentialsResponse implements ArriModel {
 
   @override
   String toString() {
-    return "TestsStreamRetryWithNewCredentialsResponse ${toJsonString()}";
+    return "StreamRetryWithNewCredentialsResponse ${toJsonString()}";
   }
 }
 
-class UsersWatchUserParams implements ArriModel {
+class StreamThenFailParams implements ArriModel {
+  final int itemCount;
+  const StreamThenFailParams({required this.itemCount});
+
+  factory StreamThenFailParams.empty() {
+    return StreamThenFailParams(itemCount: 0);
+  }
+
+  factory StreamThenFailParams.fromJson(Map<String, dynamic> _input_) {
+    final itemCount = intFromDynamic(_input_["itemCount"], 0);
+    return StreamThenFailParams(itemCount: itemCount);
+  }
+
+  factory StreamThenFailParams.fromJsonString(String input) {
+    return StreamThenFailParams.fromJson(json.decode(input));
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    final _output_ = <String, dynamic>{"itemCount": itemCount};
+
+    return _output_;
+  }
+
+  @override
+  String toJsonString() {
+    return json.encode(toJson());
+  }
+
+  @override
+  String toUrlQueryParams() {
+    final _queryParts_ = <String>[];
+    _queryParts_.add("itemCount=$itemCount");
+    return _queryParts_.join("&");
+  }
+
+  @override
+  StreamThenFailParams copyWith({int? itemCount}) {
+    return StreamThenFailParams(itemCount: itemCount ?? this.itemCount);
+  }
+
+  @override
+  List<Object?> get props => [itemCount];
+
+  @override
+  bool operator ==(Object other) {
+    return other is StreamThenFailParams && listsAreEqual(props, other.props);
+  }
+
+  @override
+  int get hashCode => listToHashCode(props);
+
+  @override
+  String toString() {
+    return "StreamThenFailParams ${toJsonString()}";
+  }
+}
+
+class StreamThenFailResponse implements ArriModel {
+  final int index;
+  const StreamThenFailResponse({required this.index});
+
+  factory StreamThenFailResponse.empty() {
+    return StreamThenFailResponse(index: 0);
+  }
+
+  factory StreamThenFailResponse.fromJson(Map<String, dynamic> _input_) {
+    final index = intFromDynamic(_input_["index"], 0);
+    return StreamThenFailResponse(index: index);
+  }
+
+  factory StreamThenFailResponse.fromJsonString(String input) {
+    return StreamThenFailResponse.fromJson(json.decode(input));
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    final _output_ = <String, dynamic>{"index": index};
+
+    return _output_;
+  }
+
+  @override
+  String toJsonString() {
+    return json.encode(toJson());
+  }
+
+  @override
+  String toUrlQueryParams() {
+    final _queryParts_ = <String>[];
+    _queryParts_.add("index=$index");
+    return _queryParts_.join("&");
+  }
+
+  @override
+  StreamThenFailResponse copyWith({int? index}) {
+    return StreamThenFailResponse(index: index ?? this.index);
+  }
+
+  @override
+  List<Object?> get props => [index];
+
+  @override
+  bool operator ==(Object other) {
+    return other is StreamThenFailResponse && listsAreEqual(props, other.props);
+  }
+
+  @override
+  int get hashCode => listToHashCode(props);
+
+  @override
+  String toString() {
+    return "StreamThenFailResponse ${toJsonString()}";
+  }
+}
+
+class StreamUntilCancelledResponse implements ArriModel {
+  final int index;
+  const StreamUntilCancelledResponse({required this.index});
+
+  factory StreamUntilCancelledResponse.empty() {
+    return StreamUntilCancelledResponse(index: 0);
+  }
+
+  factory StreamUntilCancelledResponse.fromJson(Map<String, dynamic> _input_) {
+    final index = intFromDynamic(_input_["index"], 0);
+    return StreamUntilCancelledResponse(index: index);
+  }
+
+  factory StreamUntilCancelledResponse.fromJsonString(String input) {
+    return StreamUntilCancelledResponse.fromJson(json.decode(input));
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    final _output_ = <String, dynamic>{"index": index};
+
+    return _output_;
+  }
+
+  @override
+  String toJsonString() {
+    return json.encode(toJson());
+  }
+
+  @override
+  String toUrlQueryParams() {
+    final _queryParts_ = <String>[];
+    _queryParts_.add("index=$index");
+    return _queryParts_.join("&");
+  }
+
+  @override
+  StreamUntilCancelledResponse copyWith({int? index}) {
+    return StreamUntilCancelledResponse(index: index ?? this.index);
+  }
+
+  @override
+  List<Object?> get props => [index];
+
+  @override
+  bool operator ==(Object other) {
+    return other is StreamUntilCancelledResponse &&
+        listsAreEqual(props, other.props);
+  }
+
+  @override
+  int get hashCode => listToHashCode(props);
+
+  @override
+  String toString() {
+    return "StreamUntilCancelledResponse ${toJsonString()}";
+  }
+}
+
+class StreamWithPauseParams implements ArriModel {
+  final int pauseMs;
+  const StreamWithPauseParams({required this.pauseMs});
+
+  factory StreamWithPauseParams.empty() {
+    return StreamWithPauseParams(pauseMs: 0);
+  }
+
+  factory StreamWithPauseParams.fromJson(Map<String, dynamic> _input_) {
+    final pauseMs = intFromDynamic(_input_["pauseMs"], 0);
+    return StreamWithPauseParams(pauseMs: pauseMs);
+  }
+
+  factory StreamWithPauseParams.fromJsonString(String input) {
+    return StreamWithPauseParams.fromJson(json.decode(input));
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    final _output_ = <String, dynamic>{"pauseMs": pauseMs};
+
+    return _output_;
+  }
+
+  @override
+  String toJsonString() {
+    return json.encode(toJson());
+  }
+
+  @override
+  String toUrlQueryParams() {
+    final _queryParts_ = <String>[];
+    _queryParts_.add("pauseMs=$pauseMs");
+    return _queryParts_.join("&");
+  }
+
+  @override
+  StreamWithPauseParams copyWith({int? pauseMs}) {
+    return StreamWithPauseParams(pauseMs: pauseMs ?? this.pauseMs);
+  }
+
+  @override
+  List<Object?> get props => [pauseMs];
+
+  @override
+  bool operator ==(Object other) {
+    return other is StreamWithPauseParams && listsAreEqual(props, other.props);
+  }
+
+  @override
+  int get hashCode => listToHashCode(props);
+
+  @override
+  String toString() {
+    return "StreamWithPauseParams ${toJsonString()}";
+  }
+}
+
+class StreamWithPauseResponse implements ArriModel {
+  final int index;
+  const StreamWithPauseResponse({required this.index});
+
+  factory StreamWithPauseResponse.empty() {
+    return StreamWithPauseResponse(index: 0);
+  }
+
+  factory StreamWithPauseResponse.fromJson(Map<String, dynamic> _input_) {
+    final index = intFromDynamic(_input_["index"], 0);
+    return StreamWithPauseResponse(index: index);
+  }
+
+  factory StreamWithPauseResponse.fromJsonString(String input) {
+    return StreamWithPauseResponse.fromJson(json.decode(input));
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    final _output_ = <String, dynamic>{"index": index};
+
+    return _output_;
+  }
+
+  @override
+  String toJsonString() {
+    return json.encode(toJson());
+  }
+
+  @override
+  String toUrlQueryParams() {
+    final _queryParts_ = <String>[];
+    _queryParts_.add("index=$index");
+    return _queryParts_.join("&");
+  }
+
+  @override
+  StreamWithPauseResponse copyWith({int? index}) {
+    return StreamWithPauseResponse(index: index ?? this.index);
+  }
+
+  @override
+  List<Object?> get props => [index];
+
+  @override
+  bool operator ==(Object other) {
+    return other is StreamWithPauseResponse &&
+        listsAreEqual(props, other.props);
+  }
+
+  @override
+  int get hashCode => listToHashCode(props);
+
+  @override
+  String toString() {
+    return "StreamWithPauseResponse ${toJsonString()}";
+  }
+}
+
+class UploadChatMessagesResult implements ArriModel {
+  final int count;
+  final List<ChatMessage> messages;
+  const UploadChatMessagesResult({required this.count, required this.messages});
+
+  factory UploadChatMessagesResult.empty() {
+    return UploadChatMessagesResult(count: 0, messages: []);
+  }
+
+  factory UploadChatMessagesResult.fromJson(Map<String, dynamic> _input_) {
+    final count = intFromDynamic(_input_["count"], 0);
+    final messages =
+        _input_["messages"] is List
+            ? (_input_["messages"] as List)
+                .map(
+                  (_el_) =>
+                      _el_ is Map<String, dynamic>
+                          ? ChatMessage.fromJson(_el_)
+                          : ChatMessage.empty(),
+                )
+                .toList()
+            : <ChatMessage>[];
+    return UploadChatMessagesResult(count: count, messages: messages);
+  }
+
+  factory UploadChatMessagesResult.fromJsonString(String input) {
+    return UploadChatMessagesResult.fromJson(json.decode(input));
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    final _output_ = <String, dynamic>{
+      "count": count,
+      "messages": messages.map((_el_) => _el_.toJson()).toList(),
+    };
+
+    return _output_;
+  }
+
+  @override
+  String toJsonString() {
+    return json.encode(toJson());
+  }
+
+  @override
+  String toUrlQueryParams() {
+    final _queryParts_ = <String>[];
+    _queryParts_.add("count=$count");
+    print(
+      "[WARNING] arrays cannot be serialized to query params. Skipping field at /UploadChatMessagesResult/messages.",
+    );
+    return _queryParts_.join("&");
+  }
+
+  @override
+  UploadChatMessagesResult copyWith({int? count, List<ChatMessage>? messages}) {
+    return UploadChatMessagesResult(
+      count: count ?? this.count,
+      messages: messages ?? this.messages,
+    );
+  }
+
+  @override
+  List<Object?> get props => [count, messages];
+
+  @override
+  bool operator ==(Object other) {
+    return other is UploadChatMessagesResult &&
+        listsAreEqual(props, other.props);
+  }
+
+  @override
+  int get hashCode => listToHashCode(props);
+
+  @override
+  String toString() {
+    return "UploadChatMessagesResult ${toJsonString()}";
+  }
+}
+
+class UploadThenFailResponse implements ArriModel {
+  final int count;
+  const UploadThenFailResponse({required this.count});
+
+  factory UploadThenFailResponse.empty() {
+    return UploadThenFailResponse(count: 0);
+  }
+
+  factory UploadThenFailResponse.fromJson(Map<String, dynamic> _input_) {
+    final count = intFromDynamic(_input_["count"], 0);
+    return UploadThenFailResponse(count: count);
+  }
+
+  factory UploadThenFailResponse.fromJsonString(String input) {
+    return UploadThenFailResponse.fromJson(json.decode(input));
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    final _output_ = <String, dynamic>{"count": count};
+
+    return _output_;
+  }
+
+  @override
+  String toJsonString() {
+    return json.encode(toJson());
+  }
+
+  @override
+  String toUrlQueryParams() {
+    final _queryParts_ = <String>[];
+    _queryParts_.add("count=$count");
+    return _queryParts_.join("&");
+  }
+
+  @override
+  UploadThenFailResponse copyWith({int? count}) {
+    return UploadThenFailResponse(count: count ?? this.count);
+  }
+
+  @override
+  List<Object?> get props => [count];
+
+  @override
+  bool operator ==(Object other) {
+    return other is UploadThenFailResponse && listsAreEqual(props, other.props);
+  }
+
+  @override
+  int get hashCode => listToHashCode(props);
+
+  @override
+  String toString() {
+    return "UploadThenFailResponse ${toJsonString()}";
+  }
+}
+
+class UploadUntilCancelledItem implements ArriModel {
+  final int index;
+  const UploadUntilCancelledItem({required this.index});
+
+  factory UploadUntilCancelledItem.empty() {
+    return UploadUntilCancelledItem(index: 0);
+  }
+
+  factory UploadUntilCancelledItem.fromJson(Map<String, dynamic> _input_) {
+    final index = intFromDynamic(_input_["index"], 0);
+    return UploadUntilCancelledItem(index: index);
+  }
+
+  factory UploadUntilCancelledItem.fromJsonString(String input) {
+    return UploadUntilCancelledItem.fromJson(json.decode(input));
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    final _output_ = <String, dynamic>{"index": index};
+
+    return _output_;
+  }
+
+  @override
+  String toJsonString() {
+    return json.encode(toJson());
+  }
+
+  @override
+  String toUrlQueryParams() {
+    final _queryParts_ = <String>[];
+    _queryParts_.add("index=$index");
+    return _queryParts_.join("&");
+  }
+
+  @override
+  UploadUntilCancelledItem copyWith({int? index}) {
+    return UploadUntilCancelledItem(index: index ?? this.index);
+  }
+
+  @override
+  List<Object?> get props => [index];
+
+  @override
+  bool operator ==(Object other) {
+    return other is UploadUntilCancelledItem &&
+        listsAreEqual(props, other.props);
+  }
+
+  @override
+  int get hashCode => listToHashCode(props);
+
+  @override
+  String toString() {
+    return "UploadUntilCancelledItem ${toJsonString()}";
+  }
+}
+
+class UploadUntilCancelledResponse implements ArriModel {
+  final int count;
+  const UploadUntilCancelledResponse({required this.count});
+
+  factory UploadUntilCancelledResponse.empty() {
+    return UploadUntilCancelledResponse(count: 0);
+  }
+
+  factory UploadUntilCancelledResponse.fromJson(Map<String, dynamic> _input_) {
+    final count = intFromDynamic(_input_["count"], 0);
+    return UploadUntilCancelledResponse(count: count);
+  }
+
+  factory UploadUntilCancelledResponse.fromJsonString(String input) {
+    return UploadUntilCancelledResponse.fromJson(json.decode(input));
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    final _output_ = <String, dynamic>{"count": count};
+
+    return _output_;
+  }
+
+  @override
+  String toJsonString() {
+    return json.encode(toJson());
+  }
+
+  @override
+  String toUrlQueryParams() {
+    final _queryParts_ = <String>[];
+    _queryParts_.add("count=$count");
+    return _queryParts_.join("&");
+  }
+
+  @override
+  UploadUntilCancelledResponse copyWith({int? count}) {
+    return UploadUntilCancelledResponse(count: count ?? this.count);
+  }
+
+  @override
+  List<Object?> get props => [count];
+
+  @override
+  bool operator ==(Object other) {
+    return other is UploadUntilCancelledResponse &&
+        listsAreEqual(props, other.props);
+  }
+
+  @override
+  int get hashCode => listToHashCode(props);
+
+  @override
+  String toString() {
+    return "UploadUntilCancelledResponse ${toJsonString()}";
+  }
+}
+
+class UsersWatchUserInput implements ArriModel {
   final String userId;
-  const UsersWatchUserParams({required this.userId});
+  const UsersWatchUserInput({required this.userId});
 
-  factory UsersWatchUserParams.empty() {
-    return UsersWatchUserParams(userId: "");
+  factory UsersWatchUserInput.empty() {
+    return UsersWatchUserInput(userId: "");
   }
 
-  factory UsersWatchUserParams.fromJson(Map<String, dynamic> _input_) {
+  factory UsersWatchUserInput.fromJson(Map<String, dynamic> _input_) {
     final userId = typeFromDynamic<String>(_input_["userId"], "");
-    return UsersWatchUserParams(userId: userId);
+    return UsersWatchUserInput(userId: userId);
   }
 
-  factory UsersWatchUserParams.fromJsonString(String input) {
-    return UsersWatchUserParams.fromJson(json.decode(input));
+  factory UsersWatchUserInput.fromJsonString(String input) {
+    return UsersWatchUserInput.fromJson(json.decode(input));
   }
 
   @override
@@ -17843,8 +18641,8 @@ class UsersWatchUserParams implements ArriModel {
   }
 
   @override
-  UsersWatchUserParams copyWith({String? userId}) {
-    return UsersWatchUserParams(userId: userId ?? this.userId);
+  UsersWatchUserInput copyWith({String? userId}) {
+    return UsersWatchUserInput(userId: userId ?? this.userId);
   }
 
   @override
@@ -17852,7 +18650,7 @@ class UsersWatchUserParams implements ArriModel {
 
   @override
   bool operator ==(Object other) {
-    return other is UsersWatchUserParams && listsAreEqual(props, other.props);
+    return other is UsersWatchUserInput && listsAreEqual(props, other.props);
   }
 
   @override
@@ -17860,26 +18658,26 @@ class UsersWatchUserParams implements ArriModel {
 
   @override
   String toString() {
-    return "UsersWatchUserParams ${toJsonString()}";
+    return "UsersWatchUserInput ${toJsonString()}";
   }
 }
 
-class UsersWatchUserResponse implements ArriModel {
+class UsersWatchUserOutput implements ArriModel {
   final String id;
-  final UsersWatchUserResponseRole role;
+  final UsersWatchUserOutputRole role;
 
   /// A profile picture
   final UserPhoto? photo;
   final DateTime createdAt;
   final int numFollowers;
   final UserSettings settings;
-  final List<UsersWatchUserResponseRecentNotificationsElement>
+  final List<UsersWatchUserOutputRecentNotificationsElement>
   recentNotifications;
-  final Map<String, UsersWatchUserResponseBookmarksentry> bookmarks;
+  final Map<String, UsersWatchUserOutputBookmarksentry> bookmarks;
   final Map<String, dynamic> metadata;
   final List<dynamic> randomList;
   final String? bio;
-  const UsersWatchUserResponse({
+  const UsersWatchUserOutput({
     required this.id,
     required this.role,
     required this.photo,
@@ -17893,10 +18691,10 @@ class UsersWatchUserResponse implements ArriModel {
     this.bio,
   });
 
-  factory UsersWatchUserResponse.empty() {
-    return UsersWatchUserResponse(
+  factory UsersWatchUserOutput.empty() {
+    return UsersWatchUserOutput(
       id: "",
-      role: UsersWatchUserResponseRole.standard,
+      role: UsersWatchUserOutputRole.standard,
       photo: null,
       createdAt: DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
       numFollowers: 0,
@@ -17908,9 +18706,9 @@ class UsersWatchUserResponse implements ArriModel {
     );
   }
 
-  factory UsersWatchUserResponse.fromJson(Map<String, dynamic> _input_) {
+  factory UsersWatchUserOutput.fromJson(Map<String, dynamic> _input_) {
     final id = typeFromDynamic<String>(_input_["id"], "");
-    final role = UsersWatchUserResponseRole.fromString(
+    final role = UsersWatchUserOutputRole.fromString(
       typeFromDynamic<String>(_input_["role"], ""),
     );
     final photo =
@@ -17932,24 +18730,24 @@ class UsersWatchUserResponse implements ArriModel {
                 .map(
                   (_el_) =>
                       _el_ is Map<String, dynamic>
-                          ? UsersWatchUserResponseRecentNotificationsElement.fromJson(
+                          ? UsersWatchUserOutputRecentNotificationsElement.fromJson(
                             _el_,
                           )
-                          : UsersWatchUserResponseRecentNotificationsElement.empty(),
+                          : UsersWatchUserOutputRecentNotificationsElement.empty(),
                 )
                 .toList()
-            : <UsersWatchUserResponseRecentNotificationsElement>[];
+            : <UsersWatchUserOutputRecentNotificationsElement>[];
     final bookmarks =
         _input_["bookmarks"] is Map<String, dynamic>
             ? (_input_["bookmarks"] as Map<String, dynamic>).map(
               (_key_, _val_) => MapEntry(
                 _key_,
                 _val_ is Map<String, dynamic>
-                    ? UsersWatchUserResponseBookmarksentry.fromJson(_val_)
-                    : UsersWatchUserResponseBookmarksentry.empty(),
+                    ? UsersWatchUserOutputBookmarksentry.fromJson(_val_)
+                    : UsersWatchUserOutputBookmarksentry.empty(),
               ),
             )
-            : <String, UsersWatchUserResponseBookmarksentry>{};
+            : <String, UsersWatchUserOutputBookmarksentry>{};
     final metadata =
         _input_["metadata"] is Map<String, dynamic>
             ? (_input_["metadata"] as Map<String, dynamic>).map(
@@ -17961,7 +18759,7 @@ class UsersWatchUserResponse implements ArriModel {
             ? (_input_["randomList"] as List).map((_el_) => _el_).toList()
             : <dynamic>[];
     final bio = nullableTypeFromDynamic<String>(_input_["bio"]);
-    return UsersWatchUserResponse(
+    return UsersWatchUserOutput(
       id: id,
       role: role,
       photo: photo,
@@ -17976,8 +18774,8 @@ class UsersWatchUserResponse implements ArriModel {
     );
   }
 
-  factory UsersWatchUserResponse.fromJsonString(String input) {
-    return UsersWatchUserResponse.fromJson(json.decode(input));
+  factory UsersWatchUserOutput.fromJsonString(String input) {
+    return UsersWatchUserOutput.fromJson(json.decode(input));
   }
 
   @override
@@ -18012,46 +18810,46 @@ class UsersWatchUserResponse implements ArriModel {
     _queryParts_.add("id=${Uri.encodeQueryComponent(id)}");
     _queryParts_.add("role=${Uri.encodeQueryComponent(role.serialValue)}");
     print(
-      "[WARNING] nested objects cannot be serialized to query params. Skipping field at /UsersWatchUserResponse/photo.",
+      "[WARNING] nested objects cannot be serialized to query params. Skipping field at /UsersWatchUserOutput/photo.",
     );
     _queryParts_.add(
       "createdAt=${Uri.encodeQueryComponent(createdAt.toUtc().toIso8601String())}",
     );
     _queryParts_.add("numFollowers=$numFollowers");
     print(
-      "[WARNING] nested objects cannot be serialized to query params. Skipping field at /UsersWatchUserResponse/settings.",
+      "[WARNING] nested objects cannot be serialized to query params. Skipping field at /UsersWatchUserOutput/settings.",
     );
     print(
-      "[WARNING] arrays cannot be serialized to query params. Skipping field at /UsersWatchUserResponse/recentNotifications.",
+      "[WARNING] arrays cannot be serialized to query params. Skipping field at /UsersWatchUserOutput/recentNotifications.",
     );
     print(
-      "[WARNING] nested objects cannot be serialized to query params. Skipping field at /UsersWatchUserResponse/bookmarks.",
+      "[WARNING] nested objects cannot be serialized to query params. Skipping field at /UsersWatchUserOutput/bookmarks.",
     );
     print(
-      "[WARNING] nested objects cannot be serialized to query params. Skipping field at /UsersWatchUserResponse/metadata.",
+      "[WARNING] nested objects cannot be serialized to query params. Skipping field at /UsersWatchUserOutput/metadata.",
     );
     print(
-      "[WARNING] arrays cannot be serialized to query params. Skipping field at /UsersWatchUserResponse/randomList.",
+      "[WARNING] arrays cannot be serialized to query params. Skipping field at /UsersWatchUserOutput/randomList.",
     );
     if (bio != null) _queryParts_.add("bio=${Uri.encodeQueryComponent(bio!)}");
     return _queryParts_.join("&");
   }
 
   @override
-  UsersWatchUserResponse copyWith({
+  UsersWatchUserOutput copyWith({
     String? id,
-    UsersWatchUserResponseRole? role,
+    UsersWatchUserOutputRole? role,
     UserPhoto? Function()? photo,
     DateTime? createdAt,
     int? numFollowers,
     UserSettings? settings,
-    List<UsersWatchUserResponseRecentNotificationsElement>? recentNotifications,
-    Map<String, UsersWatchUserResponseBookmarksentry>? bookmarks,
+    List<UsersWatchUserOutputRecentNotificationsElement>? recentNotifications,
+    Map<String, UsersWatchUserOutputBookmarksentry>? bookmarks,
     Map<String, dynamic>? metadata,
     List<dynamic>? randomList,
     String? Function()? bio,
   }) {
-    return UsersWatchUserResponse(
+    return UsersWatchUserOutput(
       id: id ?? this.id,
       role: role ?? this.role,
       photo: photo != null ? photo() : this.photo,
@@ -18083,7 +18881,7 @@ class UsersWatchUserResponse implements ArriModel {
 
   @override
   bool operator ==(Object other) {
-    return other is UsersWatchUserResponse && listsAreEqual(props, other.props);
+    return other is UsersWatchUserOutput && listsAreEqual(props, other.props);
   }
 
   @override
@@ -18091,19 +18889,18 @@ class UsersWatchUserResponse implements ArriModel {
 
   @override
   String toString() {
-    return "UsersWatchUserResponse ${toJsonString()}";
+    return "UsersWatchUserOutput ${toJsonString()}";
   }
 }
 
-enum UsersWatchUserResponseRole
-    implements Comparable<UsersWatchUserResponseRole> {
+enum UsersWatchUserOutputRole implements Comparable<UsersWatchUserOutputRole> {
   standard("standard"),
   admin("admin");
 
-  const UsersWatchUserResponseRole(this.serialValue);
+  const UsersWatchUserOutputRole(this.serialValue);
   final String serialValue;
 
-  factory UsersWatchUserResponseRole.fromString(String input) {
+  factory UsersWatchUserOutputRole.fromString(String input) {
     for (final val in values) {
       if (val.serialValue == input) {
         return val;
@@ -18113,7 +18910,7 @@ enum UsersWatchUserResponseRole
   }
 
   @override
-  int compareTo(UsersWatchUserResponseRole other) => name.compareTo(other.name);
+  int compareTo(UsersWatchUserOutputRole other) => name.compareTo(other.name);
 }
 
 /// A profile picture
@@ -18333,16 +19130,16 @@ enum UserSettingsPreferredTheme
   int compareTo(UserSettingsPreferredTheme other) => name.compareTo(other.name);
 }
 
-sealed class UsersWatchUserResponseRecentNotificationsElement
+sealed class UsersWatchUserOutputRecentNotificationsElement
     implements ArriModel {
   String get notificationType;
-  const UsersWatchUserResponseRecentNotificationsElement();
+  const UsersWatchUserOutputRecentNotificationsElement();
 
-  factory UsersWatchUserResponseRecentNotificationsElement.empty() {
-    return UsersWatchUserResponseRecentNotificationsElementPostLike.empty();
+  factory UsersWatchUserOutputRecentNotificationsElement.empty() {
+    return UsersWatchUserOutputRecentNotificationsElementPostLike.empty();
   }
 
-  factory UsersWatchUserResponseRecentNotificationsElement.fromJson(
+  factory UsersWatchUserOutputRecentNotificationsElement.fromJson(
     Map<String, dynamic> _input_,
   ) {
     final notificationType = typeFromDynamic<String>(
@@ -18351,32 +19148,32 @@ sealed class UsersWatchUserResponseRecentNotificationsElement
     );
     switch (notificationType) {
       case "POST_LIKE":
-        return UsersWatchUserResponseRecentNotificationsElementPostLike.fromJson(
+        return UsersWatchUserOutputRecentNotificationsElementPostLike.fromJson(
           _input_,
         );
       case "POST_COMMENT":
-        return UsersWatchUserResponseRecentNotificationsElementPostComment.fromJson(
+        return UsersWatchUserOutputRecentNotificationsElementPostComment.fromJson(
           _input_,
         );
       default:
-        return UsersWatchUserResponseRecentNotificationsElement.empty();
+        return UsersWatchUserOutputRecentNotificationsElement.empty();
     }
   }
 
-  factory UsersWatchUserResponseRecentNotificationsElement.fromJsonString(
+  factory UsersWatchUserOutputRecentNotificationsElement.fromJsonString(
     String input,
   ) {
-    return UsersWatchUserResponseRecentNotificationsElement.fromJson(
+    return UsersWatchUserOutputRecentNotificationsElement.fromJson(
       json.decode(input),
     );
   }
 }
 
-class UsersWatchUserResponseRecentNotificationsElementPostLike
-    implements UsersWatchUserResponseRecentNotificationsElement {
+class UsersWatchUserOutputRecentNotificationsElementPostLike
+    implements UsersWatchUserOutputRecentNotificationsElement {
   final String postId;
   final String userId;
-  const UsersWatchUserResponseRecentNotificationsElementPostLike({
+  const UsersWatchUserOutputRecentNotificationsElementPostLike({
     required this.postId,
     required this.userId,
   });
@@ -18384,28 +19181,28 @@ class UsersWatchUserResponseRecentNotificationsElementPostLike
   @override
   String get notificationType => "POST_LIKE";
 
-  factory UsersWatchUserResponseRecentNotificationsElementPostLike.empty() {
-    return UsersWatchUserResponseRecentNotificationsElementPostLike(
+  factory UsersWatchUserOutputRecentNotificationsElementPostLike.empty() {
+    return UsersWatchUserOutputRecentNotificationsElementPostLike(
       postId: "",
       userId: "",
     );
   }
 
-  factory UsersWatchUserResponseRecentNotificationsElementPostLike.fromJson(
+  factory UsersWatchUserOutputRecentNotificationsElementPostLike.fromJson(
     Map<String, dynamic> _input_,
   ) {
     final postId = typeFromDynamic<String>(_input_["postId"], "");
     final userId = typeFromDynamic<String>(_input_["userId"], "");
-    return UsersWatchUserResponseRecentNotificationsElementPostLike(
+    return UsersWatchUserOutputRecentNotificationsElementPostLike(
       postId: postId,
       userId: userId,
     );
   }
 
-  factory UsersWatchUserResponseRecentNotificationsElementPostLike.fromJsonString(
+  factory UsersWatchUserOutputRecentNotificationsElementPostLike.fromJsonString(
     String input,
   ) {
-    return UsersWatchUserResponseRecentNotificationsElementPostLike.fromJson(
+    return UsersWatchUserOutputRecentNotificationsElementPostLike.fromJson(
       json.decode(input),
     );
   }
@@ -18436,11 +19233,11 @@ class UsersWatchUserResponseRecentNotificationsElementPostLike
   }
 
   @override
-  UsersWatchUserResponseRecentNotificationsElementPostLike copyWith({
+  UsersWatchUserOutputRecentNotificationsElementPostLike copyWith({
     String? postId,
     String? userId,
   }) {
-    return UsersWatchUserResponseRecentNotificationsElementPostLike(
+    return UsersWatchUserOutputRecentNotificationsElementPostLike(
       postId: postId ?? this.postId,
       userId: userId ?? this.userId,
     );
@@ -18451,7 +19248,7 @@ class UsersWatchUserResponseRecentNotificationsElementPostLike
 
   @override
   bool operator ==(Object other) {
-    return other is UsersWatchUserResponseRecentNotificationsElementPostLike &&
+    return other is UsersWatchUserOutputRecentNotificationsElementPostLike &&
         listsAreEqual(props, other.props);
   }
 
@@ -18460,16 +19257,16 @@ class UsersWatchUserResponseRecentNotificationsElementPostLike
 
   @override
   String toString() {
-    return "UsersWatchUserResponseRecentNotificationsElementPostLike ${toJsonString()}";
+    return "UsersWatchUserOutputRecentNotificationsElementPostLike ${toJsonString()}";
   }
 }
 
-class UsersWatchUserResponseRecentNotificationsElementPostComment
-    implements UsersWatchUserResponseRecentNotificationsElement {
+class UsersWatchUserOutputRecentNotificationsElementPostComment
+    implements UsersWatchUserOutputRecentNotificationsElement {
   final String postId;
   final String userId;
   final String commentText;
-  const UsersWatchUserResponseRecentNotificationsElementPostComment({
+  const UsersWatchUserOutputRecentNotificationsElementPostComment({
     required this.postId,
     required this.userId,
     required this.commentText,
@@ -18478,31 +19275,31 @@ class UsersWatchUserResponseRecentNotificationsElementPostComment
   @override
   String get notificationType => "POST_COMMENT";
 
-  factory UsersWatchUserResponseRecentNotificationsElementPostComment.empty() {
-    return UsersWatchUserResponseRecentNotificationsElementPostComment(
+  factory UsersWatchUserOutputRecentNotificationsElementPostComment.empty() {
+    return UsersWatchUserOutputRecentNotificationsElementPostComment(
       postId: "",
       userId: "",
       commentText: "",
     );
   }
 
-  factory UsersWatchUserResponseRecentNotificationsElementPostComment.fromJson(
+  factory UsersWatchUserOutputRecentNotificationsElementPostComment.fromJson(
     Map<String, dynamic> _input_,
   ) {
     final postId = typeFromDynamic<String>(_input_["postId"], "");
     final userId = typeFromDynamic<String>(_input_["userId"], "");
     final commentText = typeFromDynamic<String>(_input_["commentText"], "");
-    return UsersWatchUserResponseRecentNotificationsElementPostComment(
+    return UsersWatchUserOutputRecentNotificationsElementPostComment(
       postId: postId,
       userId: userId,
       commentText: commentText,
     );
   }
 
-  factory UsersWatchUserResponseRecentNotificationsElementPostComment.fromJsonString(
+  factory UsersWatchUserOutputRecentNotificationsElementPostComment.fromJsonString(
     String input,
   ) {
-    return UsersWatchUserResponseRecentNotificationsElementPostComment.fromJson(
+    return UsersWatchUserOutputRecentNotificationsElementPostComment.fromJson(
       json.decode(input),
     );
   }
@@ -18535,12 +19332,12 @@ class UsersWatchUserResponseRecentNotificationsElementPostComment
   }
 
   @override
-  UsersWatchUserResponseRecentNotificationsElementPostComment copyWith({
+  UsersWatchUserOutputRecentNotificationsElementPostComment copyWith({
     String? postId,
     String? userId,
     String? commentText,
   }) {
-    return UsersWatchUserResponseRecentNotificationsElementPostComment(
+    return UsersWatchUserOutputRecentNotificationsElementPostComment(
       postId: postId ?? this.postId,
       userId: userId ?? this.userId,
       commentText: commentText ?? this.commentText,
@@ -18552,8 +19349,7 @@ class UsersWatchUserResponseRecentNotificationsElementPostComment
 
   @override
   bool operator ==(Object other) {
-    return other
-            is UsersWatchUserResponseRecentNotificationsElementPostComment &&
+    return other is UsersWatchUserOutputRecentNotificationsElementPostComment &&
         listsAreEqual(props, other.props);
   }
 
@@ -18562,32 +19358,32 @@ class UsersWatchUserResponseRecentNotificationsElementPostComment
 
   @override
   String toString() {
-    return "UsersWatchUserResponseRecentNotificationsElementPostComment ${toJsonString()}";
+    return "UsersWatchUserOutputRecentNotificationsElementPostComment ${toJsonString()}";
   }
 }
 
-class UsersWatchUserResponseBookmarksentry implements ArriModel {
+class UsersWatchUserOutputBookmarksentry implements ArriModel {
   final String postId;
   final String userId;
-  const UsersWatchUserResponseBookmarksentry({
+  const UsersWatchUserOutputBookmarksentry({
     required this.postId,
     required this.userId,
   });
 
-  factory UsersWatchUserResponseBookmarksentry.empty() {
-    return UsersWatchUserResponseBookmarksentry(postId: "", userId: "");
+  factory UsersWatchUserOutputBookmarksentry.empty() {
+    return UsersWatchUserOutputBookmarksentry(postId: "", userId: "");
   }
 
-  factory UsersWatchUserResponseBookmarksentry.fromJson(
+  factory UsersWatchUserOutputBookmarksentry.fromJson(
     Map<String, dynamic> _input_,
   ) {
     final postId = typeFromDynamic<String>(_input_["postId"], "");
     final userId = typeFromDynamic<String>(_input_["userId"], "");
-    return UsersWatchUserResponseBookmarksentry(postId: postId, userId: userId);
+    return UsersWatchUserOutputBookmarksentry(postId: postId, userId: userId);
   }
 
-  factory UsersWatchUserResponseBookmarksentry.fromJsonString(String input) {
-    return UsersWatchUserResponseBookmarksentry.fromJson(json.decode(input));
+  factory UsersWatchUserOutputBookmarksentry.fromJsonString(String input) {
+    return UsersWatchUserOutputBookmarksentry.fromJson(json.decode(input));
   }
 
   @override
@@ -18611,11 +19407,11 @@ class UsersWatchUserResponseBookmarksentry implements ArriModel {
   }
 
   @override
-  UsersWatchUserResponseBookmarksentry copyWith({
+  UsersWatchUserOutputBookmarksentry copyWith({
     String? postId,
     String? userId,
   }) {
-    return UsersWatchUserResponseBookmarksentry(
+    return UsersWatchUserOutputBookmarksentry(
       postId: postId ?? this.postId,
       userId: userId ?? this.userId,
     );
@@ -18626,7 +19422,7 @@ class UsersWatchUserResponseBookmarksentry implements ArriModel {
 
   @override
   bool operator ==(Object other) {
-    return other is UsersWatchUserResponseBookmarksentry &&
+    return other is UsersWatchUserOutputBookmarksentry &&
         listsAreEqual(props, other.props);
   }
 
@@ -18635,6 +19431,64 @@ class UsersWatchUserResponseBookmarksentry implements ArriModel {
 
   @override
   String toString() {
-    return "UsersWatchUserResponseBookmarksentry ${toJsonString()}";
+    return "UsersWatchUserOutputBookmarksentry ${toJsonString()}";
+  }
+}
+
+class ManuallyAddedModel implements ArriModel {
+  final String hello;
+  const ManuallyAddedModel({required this.hello});
+
+  factory ManuallyAddedModel.empty() {
+    return ManuallyAddedModel(hello: "");
+  }
+
+  factory ManuallyAddedModel.fromJson(Map<String, dynamic> _input_) {
+    final hello = typeFromDynamic<String>(_input_["hello"], "");
+    return ManuallyAddedModel(hello: hello);
+  }
+
+  factory ManuallyAddedModel.fromJsonString(String input) {
+    return ManuallyAddedModel.fromJson(json.decode(input));
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    final _output_ = <String, dynamic>{"hello": hello};
+
+    return _output_;
+  }
+
+  @override
+  String toJsonString() {
+    return json.encode(toJson());
+  }
+
+  @override
+  String toUrlQueryParams() {
+    final _queryParts_ = <String>[];
+    _queryParts_.add("hello=${Uri.encodeQueryComponent(hello)}");
+    return _queryParts_.join("&");
+  }
+
+  @override
+  ManuallyAddedModel copyWith({String? hello}) {
+    return ManuallyAddedModel(hello: hello ?? this.hello);
+  }
+
+  @override
+  List<Object?> get props => [hello];
+
+  @override
+  bool operator ==(Object other) {
+    return other is ManuallyAddedModel && listsAreEqual(props, other.props);
+  }
+
+  @override
+  int get hashCode => listToHashCode(props);
+
+  @override
+  String toString() {
+    return "ManuallyAddedModel ${toJsonString()}";
   }
 }
