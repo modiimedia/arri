@@ -22,6 +22,8 @@ jobs:
           sdk: 3.7.2
       - name: Setup Golang
         uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
       - name: Setup pnpm
         uses: pnpm/action-setup@v2
         with:
@@ -70,6 +72,8 @@ jobs:
         uses: gradle/actions/setup-gradle@v3
       - name: Setup Golang
         uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
       - name: Setup pnpm
         uses: pnpm/action-setup@v2
         with:
@@ -183,6 +187,8 @@ jobs:
         uses: gradle/actions/setup-gradle@v3
       - name: Setup Golang
         uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
       - name: Setup pnpm
         uses: pnpm/action-setup@v2
         with:
