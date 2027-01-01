@@ -3,339 +3,445 @@ package arri
 import (
 	"fmt"
 	"reflect"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modiimedia/arri/languages/go/go-core/utils"
 )
 
-type EncodingContext struct {
-	KeyCasing          string
-	Buffer             []byte
-	InstancePath       string
-	SchemaPath         string
-	CurrentDepth       uint32
-	MaxDepth           uint32
-	HasKeys            bool
-	EnumValues         map[string][]string
-	DiscriminatorKey   string
-	DiscriminatorValue string
-}
-
-func NewEncodingContext(options EncodingOptions) *EncodingContext {
-	maxDepth := options.MaxDepth
-	if maxDepth == 0 {
-		maxDepth = 200
-	}
-	return &EncodingContext{
-		KeyCasing:    options.KeyCasing,
-		MaxDepth:     maxDepth,
-		Buffer:       []byte{},
-		InstancePath: "",
-		SchemaPath:   "",
-		HasKeys:      false,
-		EnumValues:   map[string][]string{},
-	}
-}
-
+// EncodeJSON encodes input as JSON the way arri's type definitions describe it
 func EncodeJSON(input any, options EncodingOptions) ([]byte, error) {
-	ctx := NewEncodingContext(options)
-	value := reflect.ValueOf(input)
-	err := encodeValueToJSON(value, ctx)
-	if err != nil {
+	v := reflect.ValueOf(input)
+	if !v.IsValid() {
+		return []byte("null"), nil
+	}
+	e := getEncodeState(options)
+	defer putEncodeState(e)
+	if !v.CanAddr() && (v.Kind() == reflect.Struct || v.Kind() == reflect.Array) {
+		// an addressable copy lets fields such as timestamps be read without copying each one
+		addressable := reflect.New(v.Type()).Elem()
+		addressable.Set(v)
+		v = addressable
+	}
+	if err := encoderFor(v.Type(), e.keyCasing)(e, v); err != nil {
 		return nil, err
 	}
-	return ctx.Buffer, nil
+	return slices.Clone(e.buf), nil
 }
 
-func encodeValueToJSON(v reflect.Value, c *EncodingContext) error {
-	if c.CurrentDepth > c.MaxDepth {
-		return fmt.Errorf("max depth of %+v exceeded", c.MaxDepth)
+//// Encoding state ////
+
+type encodeState struct {
+	buf       []byte
+	keyCasing KeyCasing
+	maxDepth  uint32
+	depth     uint32
+	// only turned into a string for error messages
+	path []pathSegment
+}
+
+var encodeStatePool = sync.Pool{New: func() any {
+	return &encodeState{buf: make([]byte, 0, 1024), path: make([]pathSegment, 0, 16)}
+}}
+
+func getEncodeState(options EncodingOptions) *encodeState {
+	e := encodeStatePool.Get().(*encodeState)
+	e.buf = e.buf[:0]
+	e.keyCasing = normalizeKeyCasing(options.KeyCasing)
+	e.maxDepth = options.MaxDepth
+	if e.maxDepth == 0 {
+		e.maxDepth = defaultMaxDepth
 	}
-	kind := v.Kind()
-	switch kind {
+	e.depth = 0
+	e.path = e.path[:0]
+	return e
+}
+
+func putEncodeState(e *encodeState) {
+	// don't hold on to the buffer of an unusually large value
+	if cap(e.buf) > 64*1024 {
+		e.buf = make([]byte, 0, 1024)
+	}
+	encodeStatePool.Put(e)
+}
+
+func (e *encodeState) push(segment pathSegment) { e.path = append(e.path, segment) }
+func (e *encodeState) pop()                     { e.path = e.path[:len(e.path)-1] }
+
+func (e *encodeState) instancePath() string {
+	return joinInstancePath("", e.path)
+}
+
+func (e *encodeState) enter() error {
+	e.depth++
+	if e.depth > e.maxDepth {
+		return fmt.Errorf("max depth of %+v exceeded", e.maxDepth)
+	}
+	return nil
+}
+
+func (e *encodeState) leave() { e.depth-- }
+
+//// Encoders ////
+
+// Types in this package that encode straight into the buffer
+type nativeEncoder interface {
+	encodeNative(e *encodeState) error
+}
+
+var nativeEncoderType = reflect.TypeFor[nativeEncoder]()
+
+type encodeFn func(e *encodeState, v reflect.Value) error
+
+var encoderCache sync.Map // codecKey -> encodeFn
+
+// The encoder for t, built once per type and key casing
+func encoderFor(t reflect.Type, keyCasing KeyCasing) encodeFn {
+	key := codecKey{t, keyCasing}
+	if fn, ok := encoderCache.Load(key); ok {
+		return fn.(encodeFn)
+	}
+	c := &encoderCompiler{keyCasing: keyCasing, inProgress: map[reflect.Type]*encodeFn{}}
+	fn := c.compile(t, nil)
+	actual, _ := encoderCache.LoadOrStore(key, fn)
+	return actual.(encodeFn)
+}
+
+type encoderCompiler struct {
+	keyCasing  KeyCasing
+	inProgress map[reflect.Type]*encodeFn
+}
+
+// enum is the allowed values from a field's enum tag, as for decoding
+func (c *encoderCompiler) compile(t reflect.Type, enum []string) encodeFn {
+	if enum == nil {
+		if fn, ok := encoderCache.Load(codecKey{t, c.keyCasing}); ok {
+			return fn.(encodeFn)
+		}
+		if pending, ok := c.inProgress[t]; ok {
+			return func(e *encodeState, v reflect.Value) error { return (*pending)(e, v) }
+		}
+		var fn encodeFn
+		c.inProgress[t] = &fn
+		fn = c.build(t, nil)
+		delete(c.inProgress, t)
+		return fn
+	}
+	return c.build(t, enum)
+}
+
+func (c *encoderCompiler) build(t reflect.Type, enum []string) encodeFn {
+	if t == timeType {
+		return encodeTimestamp
+	}
+	switch t.Kind() {
 	case reflect.String:
-		if c.EnumValues != nil && c.EnumValues[c.InstancePath] != nil {
-			return encodeEnumToJSON(v, c)
+		if enum != nil {
+			return enumEncoder(enum)
 		}
-		return encodeStringToJSON(v, c)
+		return encodeString
 	case reflect.Bool:
-		return encodeBoolToJSON(v, c)
-	case reflect.Float32, reflect.Float64:
-		return encodeFloatToJSON(v, c)
+		return encodeBool
+	case reflect.Float32:
+		return floatEncoder(32)
+	case reflect.Float64:
+		return floatEncoder(64)
 	case reflect.Int8, reflect.Int16, reflect.Int32:
-		return encodeSmallIntToJSON(v, c)
+		return encodeSmallInt
 	case reflect.Uint8, reflect.Uint16, reflect.Uint32:
-		return encodeSmallUintToJSON(v, c)
+		return encodeSmallUint
 	case reflect.Int64, reflect.Int:
-		return encodeInt64ToJSON(v, c)
+		return encodeLargeInt
 	case reflect.Uint64, reflect.Uint:
-		return encodeUint64ToJSON(v, c)
+		return encodeLargeUint
 	case reflect.Struct:
-		t := v.Type()
 		if utils.IsNullableType(t) {
-			return encodeNullableToJSON(v, c)
+			return c.nullableEncoder(t, enum)
 		}
-		if t.Implements(reflect.TypeFor[ArriModel]()) {
-			result, err := v.Interface().(ArriModel).EncodeJSON(EncodingOptions{KeyCasing: c.KeyCasing})
-			if err != nil {
-				return err
+		if t.Implements(nativeEncoderType) {
+			return func(e *encodeState, v reflect.Value) error {
+				return v.Interface().(nativeEncoder).encodeNative(e)
 			}
-			c.Buffer = append(c.Buffer, result...)
-			return nil
 		}
-		if t.Name() == "Time" {
-			return encodeTimestampToJSON(v, c)
+		if t.Implements(arriModelType) {
+			return encodeModel
 		}
 		union, err := getUnionInfo(t)
 		if err != nil {
-			return fmt.Errorf("error at %+v. %w", c.InstancePath, err)
+			return func(e *encodeState, v reflect.Value) error {
+				return fmt.Errorf("error at %+v. %w", e.instancePath(), err)
+			}
 		}
 		if union != nil {
-			return encodeUnionToJSON(v, union, c)
+			return c.unionEncoder(t, union)
 		}
-		return encodeStructToJSON(v, c)
-	case reflect.Array, reflect.Slice:
-		return encodeArrayToJSON(v, c)
+		return c.structPlan(t).encode
+	case reflect.Slice, reflect.Array:
+		return c.sliceEncoder(t)
 	case reflect.Map:
-		return encodeMapToJSON(v, c)
-	case reflect.Ptr, reflect.UnsafePointer:
-		return encodePointerToJSON(v, c)
+		return c.mapEncoder(t)
+	case reflect.Ptr:
+		return c.pointerEncoder(t, enum)
+	case reflect.Interface:
+		return encodeInterface
 	}
-	return encodeInterfaceToJSON(v, c)
+	return func(e *encodeState, v reflect.Value) error {
+		return fmt.Errorf("error at %+v. cannot encode a value of type %s", e.instancePath(), t.String())
+	}
 }
 
-func encodeNullableToJSON(v reflect.Value, c *EncodingContext) error {
-	valid := v.Field(1).Bool()
-	if valid {
-		value := v.Field(0)
-		return encodeValueToJSON(value, c)
-	}
-	c.Buffer = append(c.Buffer, "null"...)
+func encodeString(e *encodeState, v reflect.Value) error {
+	AppendNormalizedString(&e.buf, v.String())
 	return nil
 }
 
-func encodeInterfaceToJSON(v reflect.Value, c *EncodingContext) error {
-	if !v.IsValid() {
-		c.Buffer = append(c.Buffer, "null"...)
+// A value outside the enum is written as the first value
+func enumEncoder(values []string) encodeFn {
+	return func(e *encodeState, v reflect.Value) error {
+		value := v.String()
+		if !slices.Contains(values, value) {
+			value = values[0]
+		}
+		AppendNormalizedString(&e.buf, value)
 		return nil
 	}
-	if v.IsZero() {
-		c.Buffer = append(c.Buffer, "null"...)
+}
+
+func encodeBool(e *encodeState, v reflect.Value) error {
+	e.buf = strconv.AppendBool(e.buf, v.Bool())
+	return nil
+}
+
+func floatEncoder(bitSize int) encodeFn {
+	return func(e *encodeState, v reflect.Value) error {
+		e.buf = strconv.AppendFloat(e.buf, v.Float(), 'f', -1, bitSize)
 		return nil
 	}
-	result, err := EncodeJSON(v.Interface(), EncodingOptions{KeyCasing: c.KeyCasing})
+}
+
+func encodeSmallInt(e *encodeState, v reflect.Value) error {
+	e.buf = strconv.AppendInt(e.buf, v.Int(), 10)
+	return nil
+}
+
+func encodeSmallUint(e *encodeState, v reflect.Value) error {
+	e.buf = strconv.AppendUint(e.buf, v.Uint(), 10)
+	return nil
+}
+
+// int64 and uint64 travel as strings, since JSON numbers can't hold them exactly
+func encodeLargeInt(e *encodeState, v reflect.Value) error {
+	e.buf = append(e.buf, '"')
+	e.buf = strconv.AppendInt(e.buf, v.Int(), 10)
+	e.buf = append(e.buf, '"')
+	return nil
+}
+
+func encodeLargeUint(e *encodeState, v reflect.Value) error {
+	e.buf = append(e.buf, '"')
+	e.buf = strconv.AppendUint(e.buf, v.Uint(), 10)
+	e.buf = append(e.buf, '"')
+	return nil
+}
+
+func encodeTimestamp(e *encodeState, v reflect.Value) error {
+	var value time.Time
+	if v.CanAddr() {
+		value = *(*time.Time)(v.Addr().UnsafePointer())
+	} else {
+		value = v.Interface().(time.Time)
+	}
+	e.buf = append(e.buf, '"')
+	e.buf = value.UTC().AppendFormat(e.buf, "2006-01-02T15:04:05.000Z")
+	e.buf = append(e.buf, '"')
+	return nil
+}
+
+func encodeModel(e *encodeState, v reflect.Value) error {
+	result, err := v.Interface().(ArriModel).EncodeJSON(EncodingOptions{KeyCasing: e.keyCasing, MaxDepth: e.maxDepth})
 	if err != nil {
 		return err
 	}
-	c.Buffer = append(c.Buffer, result...)
+	e.buf = append(e.buf, result...)
 	return nil
 }
 
-func encodeStringToJSON(v reflect.Value, c *EncodingContext) error {
-	AppendNormalizedString(&c.Buffer, v.String())
-	return nil
+func encodeInterface(e *encodeState, v reflect.Value) error {
+	if !v.IsValid() || v.IsNil() {
+		e.buf = append(e.buf, "null"...)
+		return nil
+	}
+	inner := v.Elem()
+	return encoderFor(inner.Type(), e.keyCasing)(e, inner)
 }
 
-func encodeBoolToJSON(v reflect.Value, c *EncodingContext) error {
-	c.Buffer = strconv.AppendBool(c.Buffer, v.Bool())
-	return nil
-}
-
-func encodeFloatToJSON(v reflect.Value, c *EncodingContext) error {
-	c.Buffer = append(c.Buffer, strconv.FormatFloat(v.Float(), 'f', -1, 64)...)
-	return nil
-}
-
-func encodeSmallIntToJSON(v reflect.Value, c *EncodingContext) error {
-	c.Buffer = strconv.AppendInt(c.Buffer, v.Int(), 10)
-	return nil
-}
-
-func encodeSmallUintToJSON(v reflect.Value, c *EncodingContext) error {
-	c.Buffer = strconv.AppendUint(c.Buffer, v.Uint(), 10)
-	return nil
-}
-
-func encodeInt64ToJSON(v reflect.Value, c *EncodingContext) error {
-	c.Buffer = append(c.Buffer, '"')
-	c.Buffer = append(c.Buffer, fmt.Sprint(v.Int())...)
-	c.Buffer = append(c.Buffer, '"')
-	return nil
-}
-
-func encodeUint64ToJSON(v reflect.Value, c *EncodingContext) error {
-	c.Buffer = append(c.Buffer, '"')
-	c.Buffer = append(c.Buffer, fmt.Sprint(v.Uint())...)
-	c.Buffer = append(c.Buffer, '"')
-	return nil
-}
-
-func encodeTimestampToJSON(v reflect.Value, c *EncodingContext) error {
-	output := v.Interface().(time.Time).Format("2006-01-02T15:04:05.000Z")
-	c.Buffer = appendString(c.Buffer, output, false)
-	return nil
-}
-
-func encodeEnumToJSON(v reflect.Value, c *EncodingContext) error {
-	strVal := v.String()
-	enumVals := c.EnumValues[c.InstancePath]
-	for _, v := range enumVals {
-		if v == strVal {
-			c.Buffer = append(c.Buffer, '"')
-			c.Buffer = append(c.Buffer, strVal...)
-			c.Buffer = append(c.Buffer, '"')
+func (c *encoderCompiler) pointerEncoder(t reflect.Type, enum []string) encodeFn {
+	elem := c.compile(t.Elem(), enum)
+	return func(e *encodeState, v reflect.Value) error {
+		if v.IsNil() {
+			e.buf = append(e.buf, "null"...)
 			return nil
 		}
+		return elem(e, v.Elem())
 	}
-	c.Buffer = append(c.Buffer, '"')
-	c.Buffer = append(c.Buffer, enumVals[0]...)
-	c.Buffer = append(c.Buffer, '"')
-	return nil
 }
 
-func encodeStructToJSON(v reflect.Value, c *EncodingContext) error {
-	t := v.Type()
-	discriminatorKey := c.DiscriminatorKey
-	discriminatorValue := c.DiscriminatorValue
-	c.DiscriminatorKey = ""
-	c.DiscriminatorValue = ""
-	isDiscriminatorSubType := len(discriminatorKey) > 0
-	oldInstancePath := c.InstancePath
-	oldSchemaPath := c.SchemaPath
-	c.HasKeys = isDiscriminatorSubType
-	c.CurrentDepth++
-	c.Buffer = append(c.Buffer, '{')
-	if isDiscriminatorSubType {
-		c.Buffer = append(c.Buffer, "\""+discriminatorKey+"\":\""+discriminatorValue+"\""...)
+func (c *encoderCompiler) nullableEncoder(t reflect.Type, enum []string) encodeFn {
+	value := c.compile(t.Field(0).Type, enum)
+	return func(e *encodeState, v reflect.Value) error {
+		if !v.Field(1).Bool() {
+			e.buf = append(e.buf, "null"...)
+			return nil
+		}
+		return value(e, v.Field(0))
 	}
+}
+
+// A nil slice is written as []
+func (c *encoderCompiler) sliceEncoder(t reflect.Type) encodeFn {
+	elem := c.compile(t.Elem(), nil)
+	return func(e *encodeState, v reflect.Value) error {
+		if err := e.enter(); err != nil {
+			return err
+		}
+		defer e.leave()
+		e.buf = append(e.buf, '[')
+		for i := 0; i < v.Len(); i++ {
+			if i > 0 {
+				e.buf = append(e.buf, ',')
+			}
+			e.push(pathSegment{kind: segmentIndex, index: i})
+			err := elem(e, v.Index(i))
+			e.pop()
+			if err != nil {
+				return err
+			}
+		}
+		e.buf = append(e.buf, ']')
+		return nil
+	}
+}
+
+// Keys are written in sorted order, so the output is the same every time
+func (c *encoderCompiler) mapEncoder(t reflect.Type) encodeFn {
+	if t.Key().Kind() != reflect.String {
+		return func(e *encodeState, v reflect.Value) error {
+			return fmt.Errorf("error at %+v, map keys must be strings", e.instancePath())
+		}
+	}
+	value := c.compile(t.Elem(), nil)
+	type entry struct {
+		key   string
+		value reflect.Value
+	}
+	return func(e *encodeState, v reflect.Value) error {
+		if err := e.enter(); err != nil {
+			return err
+		}
+		defer e.leave()
+		entries := make([]entry, 0, v.Len())
+		iter := v.MapRange()
+		for iter.Next() {
+			entries = append(entries, entry{iter.Key().String(), iter.Value()})
+		}
+		slices.SortFunc(entries, func(a, b entry) int { return strings.Compare(a.key, b.key) })
+		e.buf = append(e.buf, '{')
+		for i, item := range entries {
+			if i > 0 {
+				e.buf = append(e.buf, ',')
+			}
+			AppendNormalizedString(&e.buf, item.key)
+			e.buf = append(e.buf, ':')
+			e.push(pathSegment{kind: segmentName, text: item.key})
+			err := value(e, item.value)
+			e.pop()
+			if err != nil {
+				return err
+			}
+		}
+		e.buf = append(e.buf, '}')
+		return nil
+	}
+}
+
+//// Structs ////
+
+type fieldEncoder struct {
+	index int
+	// `"key":`
+	prefix []byte
+	encode encodeFn
+	path   pathSegment
+	// an Option: left out when it's unset
+	isOptional bool
+}
+
+type structEncoderPlan struct {
+	fields []fieldEncoder
+}
+
+func (c *encoderCompiler) structPlan(t reflect.Type) *structEncoderPlan {
+	plan := &structEncoderPlan{}
 	for i := 0; i < t.NumField(); i++ {
 		field := t.Field(i)
 		if !field.IsExported() {
 			continue
 		}
-		fieldName := utils.GetSerialKey(&field, c.KeyCasing)
-		fieldValue := v.Field(i)
-		enumTag := field.Tag.Get("enum")
-		c.InstancePath = c.InstancePath + "/" + fieldName
-		if len(enumTag) > 0 {
-			rawEnumVals := strings.Split(enumTag, ",")
-			enumVals := []string{}
-			for i := 0; i < len(rawEnumVals); i++ {
-				enumVals = append(enumVals, strings.TrimSpace(rawEnumVals[i]))
-			}
-			c.EnumValues[c.InstancePath] = enumVals
+		name := utils.GetSerialKey(&field, c.keyCasing)
+		prefix := []byte{}
+		AppendNormalizedString(&prefix, name)
+		prefix = append(prefix, ':')
+		fe := fieldEncoder{index: i, prefix: prefix, path: pathSegment{kind: segmentName, text: name}}
+		valueType := field.Type
+		if valueType.Kind() == reflect.Struct && utils.IsOptionalType(valueType) {
+			fe.isOptional = true
+			valueType = valueType.Field(0).Type
 		}
-		if utils.IsOptionalType(field.Type) {
-			c.SchemaPath = "/optionalProperties/" + fieldName
-			if !utils.OptionalHasValue(&fieldValue) {
-				c.InstancePath = oldInstancePath
-				c.SchemaPath = oldSchemaPath
+		plan.fields = append(plan.fields, fe)
+		plan.fields[len(plan.fields)-1].encode = c.compile(valueType, enumValuesOf(&field))
+	}
+	return plan
+}
+
+func (p *structEncoderPlan) encode(e *encodeState, v reflect.Value) error {
+	if err := e.enter(); err != nil {
+		return err
+	}
+	defer e.leave()
+	e.buf = append(e.buf, '{')
+	if err := p.encodeFields(e, v, false); err != nil {
+		return err
+	}
+	e.buf = append(e.buf, '}')
+	return nil
+}
+
+// Writes the fields without the braces. hasKeys is true when something was already written, such
+// as an internally tagged union's tag.
+func (p *structEncoderPlan) encodeFields(e *encodeState, v reflect.Value, hasKeys bool) error {
+	for i := range p.fields {
+		field := &p.fields[i]
+		value := v.Field(field.index)
+		if field.isOptional {
+			if !value.Field(1).Bool() {
 				continue
 			}
-			if c.HasKeys {
-				c.Buffer = append(c.Buffer, ',')
-			}
-			c.Buffer = append(c.Buffer, "\""+fieldName+"\":"...)
-			err := encodeValueToJSON(fieldValue.Field(0), c)
-			if err != nil {
-				return err
-			}
-			c.HasKeys = true
-			c.InstancePath = oldInstancePath
-			c.SchemaPath = oldSchemaPath
-			continue
+			value = value.Field(0)
 		}
-		if c.HasKeys {
-			c.Buffer = append(c.Buffer, ',')
+		if hasKeys {
+			e.buf = append(e.buf, ',')
 		}
-		c.Buffer = append(c.Buffer, "\""+fieldName+"\":"...)
-		err := encodeValueToJSON(fieldValue, c)
-		if err != nil {
-			return err
-		}
-		c.HasKeys = true
-		c.InstancePath = oldInstancePath
-		c.SchemaPath = oldSchemaPath
-	}
-	c.Buffer = append(c.Buffer, '}')
-	c.HasKeys = false
-	c.CurrentDepth--
-	return nil
-}
-
-func encodeArrayToJSON(v reflect.Value, c *EncodingContext) error {
-	instancePath := c.InstancePath
-	schemaPath := c.SchemaPath
-	c.CurrentDepth++
-	if v.IsNil() {
-		c.Buffer = append(c.Buffer, "[]"...)
-		return nil
-	}
-	slice := v.Slice(0, v.Len())
-	c.Buffer = append(c.Buffer, '[')
-	for i := 0; i < slice.Len(); i++ {
-		if i > 0 {
-			c.Buffer = append(c.Buffer, ',')
-		}
-		c.InstancePath = instancePath + "/" + strconv.Itoa(i)
-		c.SchemaPath = schemaPath + "/elements"
-		err := encodeValueToJSON(slice.Index(i), c)
+		hasKeys = true
+		e.buf = append(e.buf, field.prefix...)
+		e.push(field.path)
+		err := field.encode(e, value)
+		e.pop()
 		if err != nil {
 			return err
 		}
 	}
-	c.Buffer = append(c.Buffer, ']')
-	c.CurrentDepth--
-	c.InstancePath = instancePath
-	c.SchemaPath = schemaPath
 	return nil
-}
-
-func encodeMapToJSON(v reflect.Value, c *EncodingContext) error {
-	instancePath := c.InstancePath
-	schemaPath := c.SchemaPath
-	c.SchemaPath = schemaPath + "/values"
-	c.CurrentDepth++
-	keys := map[string]reflect.Value{}
-	keyVals := []string{}
-	for _, key := range v.MapKeys() {
-		if key.Kind() != reflect.String {
-			return fmt.Errorf("error at %+v, map keys must be strings", instancePath)
-		}
-		keyName := key.String()
-		keys[keyName] = key
-		keyVals = append(keyVals, keyName)
-	}
-	sort.Strings(keyVals)
-	c.Buffer = append(c.Buffer, '{')
-	for i, keyName := range keyVals {
-		key := keys[keyName]
-		c.InstancePath = c.InstancePath + "/" + keyName
-		if i > 0 {
-			c.Buffer = append(c.Buffer, ',')
-		}
-		AppendNormalizedString(&c.Buffer, keyName)
-		c.Buffer = append(c.Buffer, ':')
-		err := encodeValueToJSON(v.MapIndex(key), c)
-		if err != nil {
-			return err
-		}
-	}
-	c.Buffer = append(c.Buffer, '}')
-	c.CurrentDepth--
-	c.InstancePath = instancePath
-	c.SchemaPath = schemaPath
-	return nil
-}
-
-func encodePointerToJSON(v reflect.Value, c *EncodingContext) error {
-	if v.IsNil() {
-		c.Buffer = append(c.Buffer, "null"...)
-		return nil
-	}
-	innerV := v.Elem()
-	return encodeValueToJSON(innerV, c)
 }

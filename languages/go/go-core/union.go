@@ -8,7 +8,7 @@ import (
 	"sync"
 
 	"github.com/iancoleman/strcase"
-	"github.com/tidwall/gjson"
+	"github.com/modiimedia/arri/languages/go/go-core/utils"
 )
 
 // Embed this in a struct to turn it into a tagged union.
@@ -274,165 +274,316 @@ func unionToTypeDef(typeId Option[string], input reflect.Type, info *unionInfo, 
 
 //// Encoding ////
 
-func encodeUnionToJSON(v reflect.Value, info *unionInfo, c *EncodingContext) error {
-	t := v.Type()
-	activeIndex := -1
+type unionVariantEncoder struct {
+	fieldIndex int
+	fieldName  string
+	// everything written before the variant's value, e.g. `{"shape":"rectangle"` or `{"rectangle":`
+	prefix []byte
+	encode encodeFn
+	// for internally tagged unions: the variant's fields, written after the tag
+	fields *structEncoderPlan
+	path   pathSegment
+}
+
+func (c *encoderCompiler) unionEncoder(t reflect.Type, info *unionInfo) encodeFn {
+	variants := make([]unionVariantEncoder, len(info.Variants))
 	for i, variant := range info.Variants {
-		if v.Field(variant.FieldIndex).IsNil() {
-			continue
+		field := t.Field(variant.FieldIndex)
+		tag := variant.tagName(c.keyCasing)
+		ve := unionVariantEncoder{fieldIndex: variant.FieldIndex, fieldName: variant.FieldName}
+		ve.prefix = append(ve.prefix, '{')
+		switch {
+		case info.isInternallyTagged():
+			AppendNormalizedString(&ve.prefix, info.TagKey)
+			ve.prefix = append(ve.prefix, ':')
+			AppendNormalizedString(&ve.prefix, tag)
+			ve.path = pathSegment{kind: segmentNone}
+			elem := field.Type.Elem()
+			if elem.Kind() != reflect.Struct || elem.Implements(arriModelType) || utils.IsNullableType(elem) {
+				message := fmt.Sprintf("%s.%s must be a pointer to a struct. internally tagged union variants must be objects", t.String(), field.Name)
+				ve.encode = func(e *encodeState, v reflect.Value) error {
+					return fmt.Errorf("error at %+v. %s", e.instancePath(), message)
+				}
+			} else {
+				ve.fields = c.structPlan(elem)
+			}
+		case len(info.TagKey) > 0:
+			AppendNormalizedString(&ve.prefix, info.TagKey)
+			ve.prefix = append(ve.prefix, ':')
+			AppendNormalizedString(&ve.prefix, tag)
+			ve.prefix = append(ve.prefix, ',')
+			AppendNormalizedString(&ve.prefix, info.ValueKey)
+			ve.prefix = append(ve.prefix, ':')
+			ve.path = pathSegment{kind: segmentName, text: info.ValueKey}
+		default:
+			AppendNormalizedString(&ve.prefix, tag)
+			ve.prefix = append(ve.prefix, ':')
+			ve.path = pathSegment{kind: segmentName, text: tag}
 		}
-		if activeIndex >= 0 {
-			return fmt.Errorf(
-				"error at %+v. %s has more than one variant set (%s and %s). only one union variant can be set at a time",
-				c.InstancePath,
-				t.String(),
-				info.Variants[activeIndex].FieldName,
-				variant.FieldName,
-			)
+		variants[i] = ve
+		if ve.fields == nil && ve.encode == nil {
+			variants[i].encode = c.compile(field.Type.Elem(), enumValuesOf(&field))
 		}
-		activeIndex = i
 	}
-	var value reflect.Value
-	if activeIndex >= 0 {
-		value = v.Field(info.Variants[activeIndex].FieldIndex).Elem()
-	} else {
-		if info.FallbackIndex < 0 {
-			return fmt.Errorf("error at %+v. no variant of %s is set and every variant is recursive so there is no fallback", c.InstancePath, t.String())
+	fallbackIndex := info.FallbackIndex
+	return func(e *encodeState, v reflect.Value) error {
+		active := -1
+		for i := range variants {
+			if v.Field(variants[i].fieldIndex).IsNil() {
+				continue
+			}
+			if active >= 0 {
+				return fmt.Errorf(
+					"error at %+v. %s has more than one variant set (%s and %s). only one union variant can be set at a time",
+					e.instancePath(),
+					t.String(),
+					variants[active].fieldName,
+					variants[i].fieldName,
+				)
+			}
+			active = i
 		}
-		activeIndex = info.FallbackIndex
-		value = reflect.Zero(t.Field(info.Variants[activeIndex].FieldIndex).Type.Elem())
-	}
-	variant := info.Variants[activeIndex]
-	field := t.Field(variant.FieldIndex)
-	tag := variant.tagName(c.KeyCasing)
-	instancePath := c.InstancePath
-	schemaPath := c.SchemaPath
-	c.CurrentDepth++
-	c.SchemaPath = schemaPath + "/union/" + tag
-	if info.isInternallyTagged() {
-		// encodeStructToJSON() writes the tag as the first key of the variant
-		c.DiscriminatorKey = info.TagKey
-		c.DiscriminatorValue = tag
-		err := encodeValueToJSON(value, c)
-		c.DiscriminatorKey = ""
-		c.DiscriminatorValue = ""
-		if err != nil {
-			return err
-		}
-	} else {
-		c.Buffer = append(c.Buffer, '{')
-		if len(info.TagKey) > 0 {
-			c.Buffer = append(c.Buffer, "\""+info.TagKey+"\":\""+tag+"\",\""+info.ValueKey+"\":"...)
-			c.InstancePath = instancePath + "/" + info.ValueKey
+		var value reflect.Value
+		if active >= 0 {
+			value = v.Field(variants[active].fieldIndex).Elem()
 		} else {
-			c.Buffer = append(c.Buffer, "\""+tag+"\":"...)
-			c.InstancePath = instancePath + "/" + tag
+			if fallbackIndex < 0 {
+				return fmt.Errorf("error at %+v. no variant of %s is set and every variant is recursive so there is no fallback", e.instancePath(), t.String())
+			}
+			active = fallbackIndex
+			value = reflect.New(t.Field(variants[active].fieldIndex).Type.Elem()).Elem()
 		}
-		enumValues, _ := enumOptionsFromField(&field)
-		if enumValues.IsSome() {
-			c.EnumValues[c.InstancePath] = enumValues.Value.Value
+		variant := &variants[active]
+		if err := e.enter(); err != nil {
+			return err
 		}
-		err := encodeValueToJSON(value, c)
+		defer e.leave()
+		e.buf = append(e.buf, variant.prefix...)
+		e.push(variant.path)
+		var err error
+		if variant.fields != nil {
+			if err = e.enter(); err == nil {
+				err = variant.fields.encodeFields(e, value, true)
+				e.leave()
+			}
+		} else {
+			err = variant.encode(e, value)
+		}
+		e.pop()
 		if err != nil {
 			return err
 		}
-		c.Buffer = append(c.Buffer, '}')
+		e.buf = append(e.buf, '}')
+		return nil
 	}
-	c.CurrentDepth--
-	c.InstancePath = instancePath
-	c.SchemaPath = schemaPath
-	return nil
 }
 
 //// Decoding ////
 
-func unionFromJSON(data *gjson.Result, target reflect.Value, info *unionInfo, dc *DecoderContext) bool {
-	contextSnapshot := dc.clone()
-	t := target.Type()
-	var tag string
-	var value gjson.Result
-	if len(info.TagKey) > 0 {
-		tagResult := data.Get(info.TagKey)
-		if tagResult.Type != gjson.String {
-			dc.Errors = append(dc.Errors, NewValidationError(
-				"missing union tag \""+info.TagKey+"\"",
-				dc.InstancePath+"/"+info.TagKey,
-				dc.SchemaPath+"/tagKey",
-			))
-			return false
+type unionVariantDecoder struct {
+	fieldIndex int
+	tag        string
+	elemType   reflect.Type
+	decode     decodeFn
+	path       pathSegment
+}
+
+type unionDecoderPlan struct {
+	info     *unionInfo
+	variants []unionVariantDecoder
+}
+
+func (c *decoderCompiler) unionDecoder(t reflect.Type, info *unionInfo) decodeFn {
+	plan := &unionDecoderPlan{info: info, variants: make([]unionVariantDecoder, len(info.Variants))}
+	for i, variant := range info.Variants {
+		field := t.Field(variant.FieldIndex)
+		tag := variant.tagName(c.keyCasing)
+		vd := unionVariantDecoder{fieldIndex: variant.FieldIndex, tag: tag, elemType: field.Type.Elem()}
+		switch {
+		case info.isInternallyTagged():
+			vd.path = pathSegment{kind: segmentNone, schema: "/union/" + tag}
+		case len(info.ValueKey) > 0:
+			vd.path = pathSegment{kind: segmentName, text: info.ValueKey, schema: "/union/" + tag}
+		default:
+			vd.path = pathSegment{kind: segmentName, text: tag, schema: "/union/" + tag}
 		}
-		tag = tagResult.String()
-		if info.isInternallyTagged() {
-			value = *data
-		} else {
-			value = data.Get(info.ValueKey)
-			if !value.Exists() {
-				dc.Errors = append(dc.Errors, NewValidationError(
-					"missing union value \""+info.ValueKey+"\"",
-					dc.InstancePath+"/"+info.ValueKey,
-					dc.SchemaPath+"/valueKey",
-				))
+		plan.variants[i] = vd
+		plan.variants[i].decode = c.compile(field.Type.Elem(), enumValuesOf(&field))
+	}
+	return plan.decode
+}
+
+func (p *unionDecoderPlan) variantFor(tag []byte) int {
+	for i := range p.variants {
+		if p.variants[i].tag == string(tag) {
+			return i
+		}
+	}
+	return -1
+}
+
+func (p *unionDecoderPlan) decode(s *decodeState, v reflect.Value) bool {
+	if s.peek() != '{' {
+		return s.mismatch("expected object")
+	}
+	if !s.enter() {
+		return false
+	}
+	defer s.leave()
+	if len(p.info.TagKey) == 0 {
+		return p.decodeExternal(s, v)
+	}
+	objectStart := s.pos
+	// find the tag, and for adjacently tagged unions the value, wherever they are in the object
+	tagIndex := -1
+	var tag string
+	hasTag := false
+	valueStart := -1
+	s.pos++
+	s.skipWhitespace()
+	if s.peek() == '}' {
+		s.pos++
+	} else {
+		for {
+			s.skipWhitespace()
+			key, ok := s.readStringBytes()
+			if !ok {
 				return false
 			}
+			isTagKey := string(key) == p.info.TagKey
+			isValueKey := len(p.info.ValueKey) > 0 && string(key) == p.info.ValueKey
+			if !s.colon() {
+				return false
+			}
+			if isTagKey && s.peek() == '"' {
+				value, ok := s.readStringBytes()
+				if !ok {
+					return false
+				}
+				hasTag = true
+				tag = string(value)
+				tagIndex = p.variantFor(value)
+			} else {
+				if isValueKey {
+					valueStart = s.pos
+				}
+				s.skipValue()
+				if s.aborted {
+					return false
+				}
+			}
+			more, ok := s.nextMember('}')
+			if !ok {
+				return false
+			}
+			if !more {
+				break
+			}
 		}
+	}
+	objectEnd := s.pos
+	if !hasTag {
+		s.push(pathSegment{kind: segmentName, text: p.info.TagKey, schema: "/tagKey"})
+		s.fail("missing union tag \"" + p.info.TagKey + "\"")
+		s.pop()
+		return false
+	}
+	if tagIndex < 0 {
+		s.push(pathSegment{kind: segmentName, text: p.info.TagKey, schema: "/union"})
+		s.fail("\"" + tag + "\" is not a valid union variant")
+		s.pop()
+		return false
+	}
+	if p.info.isInternallyTagged() {
+		// the variant decodes the whole object, skipping the tag as a key it doesn't know
+		s.pos = objectStart
 	} else {
-		numKeys := 0
-		data.ForEach(func(key, val gjson.Result) bool {
-			numKeys++
-			tag = key.String()
-			value = val
-			return true
-		})
-		if numKeys != 1 {
-			dc.Errors = append(dc.Errors, NewValidationError(
-				"expected an object with exactly one key",
-				dc.InstancePath,
-				dc.SchemaPath,
-			))
+		if valueStart < 0 {
+			s.push(pathSegment{kind: segmentName, text: p.info.ValueKey, schema: "/valueKey"})
+			s.fail("missing union value \"" + p.info.ValueKey + "\"")
+			s.pop()
 			return false
 		}
+		s.pos = valueStart
 	}
-	for _, variant := range info.Variants {
-		if variant.tagName(dc.KeyCasing) != tag {
-			continue
+	ok := p.decodeVariant(s, v, tagIndex)
+	s.pos = objectEnd
+	return ok
+}
+
+// `{"tag":value}`: the only key is the tag
+func (p *unionDecoderPlan) decodeExternal(s *decodeState, v reflect.Value) bool {
+	s.pos++
+	s.skipWhitespace()
+	if s.peek() == '}' {
+		s.pos++
+		s.fail("expected an object with exactly one key")
+		return false
+	}
+	key, ok := s.readStringBytes()
+	if !ok {
+		return false
+	}
+	tagIndex := p.variantFor(key)
+	tag := string(key)
+	if !s.colon() {
+		return false
+	}
+	if tagIndex < 0 {
+		s.skipValue()
+	} else {
+		ok = p.decodeVariant(s, v, tagIndex)
+	}
+	if s.aborted {
+		return false
+	}
+	more, valid := s.nextMember('}')
+	if !valid {
+		return false
+	}
+	if more {
+		// the rest of the object is checked, then the union reported once
+		for more && valid {
+			s.skipWhitespace()
+			if _, valid = s.readStringBytes(); !valid {
+				return false
+			}
+			if !s.colon() {
+				return false
+			}
+			s.skipValue()
+			if s.aborted {
+				return false
+			}
+			more, valid = s.nextMember('}')
 		}
-		field := target.Field(variant.FieldIndex)
-		fieldMeta := t.Field(variant.FieldIndex)
-		innerTarget := reflect.New(fieldMeta.Type.Elem())
-		dc.CurrentDepth++
-		dc.SchemaPath = contextSnapshot.SchemaPath + "/union/" + tag
-		if info.isInternallyTagged() {
-			dc.InstancePath = contextSnapshot.InstancePath
-		} else if len(info.ValueKey) > 0 {
-			dc.InstancePath = contextSnapshot.InstancePath + "/" + info.ValueKey
-		} else {
-			dc.InstancePath = contextSnapshot.InstancePath + "/" + tag
-		}
-		enumValues, _ := enumOptionsFromField(&fieldMeta)
-		dc.EnumValues = enumValues.UnwrapOr(None[[]string]()).UnwrapOr([]string{})
-		success := typeFromJSON(&value, innerTarget.Elem(), dc)
-		dc.CurrentDepth = contextSnapshot.CurrentDepth
-		dc.SchemaPath = contextSnapshot.SchemaPath
-		dc.InstancePath = contextSnapshot.InstancePath
-		dc.EnumValues = contextSnapshot.EnumValues
-		if !success {
+		if !valid {
 			return false
 		}
-		for _, other := range info.Variants {
-			otherField := target.Field(other.FieldIndex)
-			otherField.Set(reflect.Zero(otherField.Type()))
-		}
-		field.Set(innerTarget)
-		return true
+		s.fail("expected an object with exactly one key")
+		return false
 	}
-	instancePath := dc.InstancePath
-	if len(info.TagKey) > 0 {
-		instancePath += "/" + info.TagKey
+	if tagIndex < 0 {
+		s.push(pathSegment{kind: segmentNone, schema: "/union"})
+		s.fail("\"" + tag + "\" is not a valid union variant")
+		s.pop()
+		return false
 	}
-	dc.Errors = append(dc.Errors, NewValidationError(
-		"\""+tag+"\" is not a valid union variant",
-		instancePath,
-		dc.SchemaPath+"/union",
-	))
-	return false
+	return ok
+}
+
+func (p *unionDecoderPlan) decodeVariant(s *decodeState, v reflect.Value, index int) bool {
+	variant := &p.variants[index]
+	value := reflect.New(variant.elemType)
+	s.push(variant.path)
+	ok := variant.decode(s, value.Elem())
+	s.pop()
+	if !ok {
+		return false
+	}
+	for _, other := range p.variants {
+		v.Field(other.fieldIndex).SetZero()
+	}
+	v.Field(variant.fieldIndex).Set(value)
+	return true
 }

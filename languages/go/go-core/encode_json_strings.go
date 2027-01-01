@@ -2,9 +2,7 @@ package arri
 
 import (
 	"math/bits"
-	"reflect"
 	"unicode/utf8"
-	"unsafe"
 )
 
 const (
@@ -14,13 +12,11 @@ const (
 
 var hex = "0123456789abcdef"
 
-//nolint:govet
-func stringToUint64Slice(s string) []uint64 {
-	return *(*[]uint64)(unsafe.Pointer(&reflect.SliceHeader{
-		Data: ((*reflect.StringHeader)(unsafe.Pointer(&s))).Data,
-		Len:  len(s) / 8,
-		Cap:  len(s) / 8,
-	}))
+// Reads 8 bytes of s as one little-endian word. The compiler turns this into a single load.
+func loadUint64(s string, i int) uint64 {
+	_ = s[i+7]
+	return uint64(s[i]) | uint64(s[i+1])<<8 | uint64(s[i+2])<<16 | uint64(s[i+3])<<24 |
+		uint64(s[i+4])<<32 | uint64(s[i+5])<<40 | uint64(s[i+6])<<48 | uint64(s[i+7])<<56
 }
 
 func appendString[Bytes []byte | string](dst []byte, src Bytes, escapeHTML bool) []byte {
@@ -317,8 +313,9 @@ func AppendNormalizedString(target *[]byte, s string) {
 		i, j int
 	)
 	if valLen >= 8 {
-		chunks := stringToUint64Slice(s)
-		for _, n := range chunks {
+		chunks := valLen / 8
+		for chunk := 0; chunk < chunks; chunk++ {
+			n := loadUint64(s, chunk*8)
 			// combine masks before checking for the MSB of each byte. We include
 			// `n` in the mask to check whether any of the *input* byte MSBs were
 			// set (i.e. the byte was outside the ASCII range).
@@ -326,12 +323,12 @@ func AppendNormalizedString(target *[]byte, s string) {
 				((n ^ (lsb * '"')) - lsb) |
 				((n ^ (lsb * '\\')) - lsb)
 			if (mask & msb) != 0 {
-				j = bits.TrailingZeros64(mask&msb) / 8
+				j = chunk*8 + bits.TrailingZeros64(mask&msb)/8
 				goto ESCAPE_END
 			}
 		}
 		valLen := len(s)
-		for i := len(chunks) * 8; i < valLen; i++ {
+		for i := chunks * 8; i < valLen; i++ {
 			if needEscapeNormalizeUTF8[s[i]] {
 				j = i
 				goto ESCAPE_END

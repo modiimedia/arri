@@ -141,17 +141,7 @@ func (s Nullable[T]) EncodeJSON(options EncodingOptions) ([]byte, error) {
 }
 
 func (s Nullable[T]) DecodeJSON(d *gjson.Result, t reflect.Value, dc *DecoderContext) bool {
-	if d.Type != gjson.Null {
-		innerVal := reflect.New(reflect.TypeFor[T]())
-		ok := typeFromJSON(d, innerVal, dc)
-		if !ok {
-			return false
-		}
-		v := innerVal.Interface().(*T)
-		t.Set(reflect.ValueOf(NotNull(*v)))
-		return true
-	}
-	return true
+	return decodeFromGjson(d, t, dc)
 }
 
 func (s Nullable[T]) TypeDef(tc TypeDefContext) (*TypeDef, error) {
@@ -330,37 +320,82 @@ func (m OrderedMap[T]) String() string {
 }
 
 func (m OrderedMap[T]) DecodeJSON(data *gjson.Result, target reflect.Value, dc *DecoderContext) bool {
-	switch data.Type {
-	case gjson.Null, gjson.False, gjson.String, gjson.Number:
-		dc.Errors = append(dc.Errors, NewValidationError("expected object", dc.InstancePath, dc.SchemaPath))
+	return decodeFromGjson(data, target, dc)
+}
+
+// Used by the native decoder. Keys keep the order they have in the input.
+func (m *OrderedMap[T]) decodeNative(s *decodeState) bool {
+	m.keys = nil
+	m.values = nil
+	if s.peek() != '{' {
+		return s.mismatch("expected object")
+	}
+	if !s.enter() {
 		return false
 	}
-	valuesResult := []T{}
-	keysResult := []string{}
-	gjsonMap := data.Map()
-	instancePath := dc.InstancePath
-	schemaPath := dc.SchemaPath
-	dc.SchemaPath = dc.SchemaPath + "/values"
-	dc.CurrentDepth++
-	for key, value := range gjsonMap {
-		valueTarget := reflect.New(reflect.TypeFor[T]())
-		dc.InstancePath = instancePath + "/" + key
-		valueResult := typeFromJSON(&value, valueTarget, dc)
-		if !valueResult {
+	defer s.leave()
+	decode := decoderFor(reflect.TypeFor[T](), s.keyCasing)
+	s.pos++
+	s.skipWhitespace()
+	if s.peek() == '}' {
+		s.pos++
+		return true
+	}
+	ok := true
+	for {
+		s.skipWhitespace()
+		keyBytes, valid := s.readStringBytes()
+		if !valid {
 			return false
 		}
-		valuesResult = append(valuesResult, *valueTarget.Interface().(*T))
-		keysResult = append(keysResult, key)
+		key := string(keyBytes)
+		if !s.colon() {
+			return false
+		}
+		var value T
+		s.push(pathSegment{kind: segmentName, text: key, schema: "/values"})
+		if decode(s, reflect.ValueOf(&value).Elem()) {
+			m.Set(key, value)
+		} else {
+			ok = false
+		}
+		s.pop()
+		if s.aborted {
+			return false
+		}
+		more, valid := s.nextMember('}')
+		if !valid {
+			return false
+		}
+		if !more {
+			return ok
+		}
 	}
-	dc.InstancePath = instancePath
-	dc.SchemaPath = schemaPath
-	dc.CurrentDepth--
-	result := OrderedMap[T]{
-		keys:   keysResult,
-		values: valuesResult,
+}
+
+// Used by the native encoder
+func (m OrderedMap[T]) encodeNative(e *encodeState) error {
+	if err := e.enter(); err != nil {
+		return err
 	}
-	target.Set(reflect.ValueOf(result))
-	return true
+	defer e.leave()
+	encode := encoderFor(reflect.TypeFor[T](), e.keyCasing)
+	e.buf = append(e.buf, '{')
+	for i, key := range m.keys {
+		if i > 0 {
+			e.buf = append(e.buf, ',')
+		}
+		AppendNormalizedString(&e.buf, key)
+		e.buf = append(e.buf, ':')
+		e.push(pathSegment{kind: segmentName, text: key})
+		err := encode(e, reflect.ValueOf(&m.values[i]).Elem())
+		e.pop()
+		if err != nil {
+			return err
+		}
+	}
+	e.buf = append(e.buf, '}')
+	return nil
 }
 
 func (m OrderedMap[T]) TypeDef(tc TypeDefContext) (*TypeDef, error) {
