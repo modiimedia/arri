@@ -126,6 +126,8 @@ type callResponse struct {
 	// set when the call may still be running and should be stopped
 	abandonReason string
 	stopHeartbeat chan struct{}
+	// reused for every event, so a stream doesn't allocate a buffer per item. Guarded by mu.
+	chunk []byte
 }
 
 // heartbeatInterval of 0 sends no heartbeats
@@ -175,7 +177,7 @@ func (r *callResponse) write(msg arri.ServerMessage) error {
 		r.finishLocked("")
 	case *arri.ErrorMessage:
 		if r.state == responseStreaming {
-			err := r.writeChunkLocked(sseEvent("ERROR", m.Body))
+			err := r.writeEventLocked("ERROR", m.Body)
 			r.finishLocked("")
 			return err
 		}
@@ -190,11 +192,11 @@ func (r *callResponse) write(msg arri.ServerMessage) error {
 		if bytes.IndexByte(m.Body, '\n') != -1 || bytes.IndexByte(m.Body, '\r') != -1 {
 			// SSE is line based. Writing these bytes would corrupt the stream.
 			body := arri.NewError(arri.CodeOutputEncodingError, "stream item contains a line break and cannot be sent over SSE").EncodeBody()
-			err := r.writeChunkLocked(sseEvent("ERROR", body))
+			err := r.writeEventLocked("ERROR", body)
 			r.finishLocked("output cannot be sent over SSE")
 			return err
 		}
-		return r.writeChunkLocked(sseData(m.MsgId, m.Body))
+		return r.writeDataLocked(m.MsgId, m.Body)
 	case *arri.StreamEndMessage:
 		if err := r.startStreamLocked(arri.Headers{}); err != nil {
 			return err
@@ -203,12 +205,12 @@ func (r *callResponse) write(msg arri.ServerMessage) error {
 		if m.Reason != "" {
 			reason = []byte(singleLine(m.Reason))
 		}
-		err := r.writeChunkLocked(sseEvent("STREAM_END", reason))
+		err := r.writeEventLocked("STREAM_END", reason)
 		r.finishLocked("")
 		return err
 	case *arri.HeartbeatMessage:
 		if r.state == responseStreaming {
-			return r.writeChunkLocked(sseEvent("HEARTBEAT", nil))
+			return r.writeEventLocked("HEARTBEAT", nil)
 		}
 	}
 	// CONNECTION_START and GOAWAY: HTTP has no use for these. A GOAWAY is followed by UNAVAILABLE for
@@ -290,14 +292,47 @@ func (r *callResponse) sendHeartbeats(stop chan struct{}) {
 				continue
 			}
 			if r.state == responseStreaming {
-				r.writeChunkLocked(sseEvent("HEARTBEAT", nil))
+				r.writeEventLocked("HEARTBEAT", nil)
 			}
 			r.mu.Unlock()
 		}
 	}
 }
 
+// Largest event buffer kept between writes. A stream of bigger items allocates one per item, rather
+// than holding on to that much memory for as long as it stays open.
+const maxKeptChunkBytes = 64 * 1024
+
+func (r *callResponse) writeDataLocked(msgId string, body []byte) error {
+	chunk := r.chunk[:0]
+	if msgId != "" {
+		chunk = append(chunk, "id: "...)
+		chunk = append(chunk, singleLine(msgId)...)
+		chunk = append(chunk, '\n')
+	}
+	chunk = append(chunk, "data: "...)
+	chunk = append(chunk, body...)
+	chunk = append(chunk, "\n\n"...)
+	return r.writeChunkLocked(chunk)
+}
+
+// An event needs a data line, even an empty one, or EventSource never dispatches it
+func (r *callResponse) writeEventLocked(name string, data []byte) error {
+	chunk := append(r.chunk[:0], "event: "...)
+	chunk = append(chunk, name...)
+	chunk = append(chunk, "\ndata: "...)
+	chunk = append(chunk, data...)
+	chunk = append(chunk, "\n\n"...)
+	return r.writeChunkLocked(chunk)
+}
+
 func (r *callResponse) writeChunkLocked(chunk []byte) error {
+	if cap(chunk) <= maxKeptChunkBytes {
+		// Write doesn't keep the slice, so it can be reused once Write returns
+		r.chunk = chunk[:0]
+	} else {
+		r.chunk = nil
+	}
 	if r.state != responseStreaming {
 		return nil
 	}
@@ -310,31 +345,6 @@ func (r *callResponse) writeChunkLocked(chunk []byte) error {
 		return err
 	}
 	return nil
-}
-
-func sseData(msgId string, body []byte) []byte {
-	var buf bytes.Buffer
-	buf.Grow(len(body) + len(msgId) + 16)
-	if msgId != "" {
-		buf.WriteString("id: ")
-		buf.WriteString(singleLine(msgId))
-		buf.WriteByte('\n')
-	}
-	buf.WriteString("data: ")
-	buf.Write(body)
-	buf.WriteString("\n\n")
-	return buf.Bytes()
-}
-
-// An event needs a data line, even an empty one, or EventSource never dispatches it
-func sseEvent(name string, data []byte) []byte {
-	var buf bytes.Buffer
-	buf.WriteString("event: ")
-	buf.WriteString(name)
-	buf.WriteString("\ndata: ")
-	buf.Write(data)
-	buf.WriteString("\n\n")
-	return buf.Bytes()
 }
 
 func singleLine(value string) string {
