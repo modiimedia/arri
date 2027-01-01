@@ -31,6 +31,9 @@
 //! );
 //! ```
 //!
+//! The [`rpc`] module has the pieces of the Arri RPC protocol every client and server shares: the
+//! message format, error codes, headers and procedure kinds.
+//!
 //! # Optional vs nullable
 //!
 //! - `Option<T>` fields may be omitted from the payload. They are placed under `optionalProperties`.
@@ -73,6 +76,7 @@ mod encode;
 mod impls;
 pub mod json;
 mod nullable;
+pub mod rpc;
 mod schema;
 #[cfg(any(
     feature = "sqlx-postgres",

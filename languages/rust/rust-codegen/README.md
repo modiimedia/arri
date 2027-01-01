@@ -38,99 +38,95 @@ cargo add arri_client
 
 ## Using the generated code
 
-All of the generated procedures in this client will be async functions, so you will need an async runtime like [tokio](https://tokio.rs/)
+Procedures are async, so you need an async runtime. The built-in transports run on [tokio](https://tokio.rs/).
 
 ### Initializing the client
 
 ```rust
-let config = ArriClientConfig {
-    http_client: reqwest::Client::new(),
-    base_url: "https://example.com".to_string(),
-    headers: Hashmap::new(),
-}
-let client = MyClient::create(config);
+use arri_client::{ArriClientConfig, CallOptions, Headers};
+
+let client = MyClient::new(
+    ArriClientConfig::new()
+        .base_url("https://example.com")
+        .headers(Headers::from_pairs([("authorization", "Bearer abc123")])?),
+);
 
 // start calling procedures
-client.my_procedure().await;
+let user = client.users.get_user(GetUserParams { id: "1".to_string() }, CallOptions::new()).await?;
 ```
 
-The root client will be a struct containing all of the services and procedures. If you only need a particular service you can initialize just that service.
+The root client is a struct containing all of the services and procedures. If you only need one service you can create just that service. Clients and services made from the same `ArriClientContext` share their connections:
 
 ```rust
-let users_service = MyClientUsersService(config);
-users_service.some_procedure().await;
+let users_service = MyClientUsersService::new(config);
+// or
+let users_service = MyClientUsersService::from_context(context.clone());
 ```
 
-### Updating Headers
+`MyClient::new()` panics if a dispatcher in the config can't be set up (for example one without a url). Use `ArriClientContext::new()` and `MyClient::from_context()` to handle that error instead.
 
-For instances that you need to update the http headers (like in the case of an expired auth token), you can call the `update_headers()` function. When called, changes will propagate to all nested subservices.
+**Config options**
+
+| Method                 | Description                                                                                                                                                                              |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `base_url(url)`        | The server's origin. Paths from the app definition are relative to it                                                                                                                    |
+| `transport(name)`      | The transport every call uses unless it says otherwise (`http`, `ws`, or a custom one). By default each call uses the first of the server's transports that this client can use and that carries the call |
+| `headers(headers)`     | Headers sent with every call                                                                                                                                                             |
+| `headers_fn(f)`        | An async function that computes the headers for every call (e.g. to read a fresh token). Output streams call it again when they reconnect                                               |
+| `timeout(duration)`    | Fail unary calls and input streams that take longer with `TIMEOUT`. `None` (the default) turns it off                                                                                    |
+| `auto_reconnect(bool)` | Reconnect output streams after `CONNECTION_ERROR` and `UNAVAILABLE`, resuming after the last item received. Defaults to `true`                                                           |
+| `idle_timeout(d)`      | How long connections stay open with no calls in progress. Defaults to 60 seconds. `None` keeps them open until `close()`                                                                 |
+| `on_error(f)`          | Called with every error a call fails with (not for `CANCELLED`)                                                                                                                          |
+| `dispatcher(d)`        | A dispatcher for a custom transport, or a built-in one configured your way (e.g. `HttpDispatcher::new().http_client(my_reqwest_client)`)                                                |
+
+Every procedure takes an options argument last (`CallOptions`, `OutStreamOptions` or `DuplexStreamOptions`) for per-call headers, transport, and timeout. Pass `::new()` for the defaults.
+
+### Errors
+
+Procedures return `Result<T, ArriClientError>`. `ArriClientError` has the error `code` (an `ErrorCode`), `message`, and optionally `data`, `error_type`, `http_status`, and the `cause` (reachable with `std::error::Error::source()`).
+
+### Cancelling calls
+
+Dropping a call cancels it, and the server stops working on it. Input and bidirectional streams also have `cancel()`.
+
+### Output streams
+
+Output streams return an `OutputStream`, a `futures::Stream` of `Result<T, ArriClientError>`. It ends when the server ends the stream, or after one error.
 
 ```rust
-client.update_headers(new_headers);
-```
+use arri_client::StreamExt;
 
-Be aware that if `update_headers()` is called from a subservice it will not propagate up to the parent service(s).
-
-```rust
-client.subservice.update_headers(new_headers);
-
-// this will still use the original headers
-client.do_something();
-```
-
-`update_headers()` be also be called across threads.
-
-```rust
-let mut headers: HashMap<&'static str, String> = HashMap::new();
-let config = ArriClientConfig {
-    http_client: reqwest::Client::new(),
-    base_url: "https://example.com".to_string(),
-    headers: headers.clone(),
+let mut stream = client.users.watch_user(params, OutStreamOptions::new().on_open(|| println!("open")));
+while let Some(user) = stream.next().await {
+    println!("{:?}", user?);
 }
-let client = Arc::new(MyClient::create(config));
-tokio::spawn(async move {
-    loop {
-        client.do_something().await;
-    }
-});
-tokio::spawn(async move {
-    loop {
-        client.do_another_thing().await;
-    }
-});
-
-// wait two seconds then change the headers
-tokio::time::sleep(Duration::from_millis(2000)).await;
-headers.insert("hello", "world".to_string());
-client.update_headers(headers.clone());
-// now both threads will start using the updated headers on their next loop
+// stream.last_msg_id() is the id of the last item, for resuming later with
+// OutStreamOptions::new().last_msg_id(..)
 ```
 
-### Calling SSE Procedures
+### Input streams
 
 ```rust
-let mut msg_count = 0;
-let mut open_count = 0;
-client
-    .users
-    .watch_user(
-        &mut |event, controller| match event {
-            SseEvent::Message(msg) => {
-                msg_count += 1;
-                printl("NEW_MESSAGE: {:?}", msg);
-            }
-            SSeEvent::Error(err) => {
-                // call abort to close the event stream
-                controller.abort()
-            }
-            SseEvent::Open => {
-                open_count += 1;
-            }
-            SseEvent::Close => {}
-        },
-        None, // max_retry_count (u64)
-        None, // max_retry_interval (u64)
-    ).await;
+let call = client.books.upload_books(CallOptions::new());
+call.send(book_1).await?;
+call.send(book_2).await?;
+let result = call.end().await?;
+```
+
+### Bidirectional streams
+
+`DuplexStreamCall` is a `Stream` of outputs, with `send()` and `end()` for inputs. `sender()` gives a cloneable handle for sending from another task.
+
+```rust
+let mut call = client.chat.connect(DuplexStreamOptions::new());
+let sender = call.sender();
+tokio::spawn(async move {
+    sender.send(message).await.unwrap();
+    sender.end().await.unwrap();
+});
+while let Some(reply) = call.next().await {
+    println!("{:?}", reply?);
+}
 ```
 
 ### Using the generated types

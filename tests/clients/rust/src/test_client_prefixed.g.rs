@@ -8,684 +8,672 @@
 )]
 use arri_client::{
     chrono::{DateTime, FixedOffset},
-    parsed_arri_request,
-    reqwest::{self, Request},
-    serde_json::{self, Map},
-    sse::{parsed_arri_sse_request, ArriParsedSseRequestOptions, SseController, SseEvent},
+    serde_json::{self},
     utils::{encode_query_component, serialize_date_time, serialize_string},
-    ArriClientConfig, ArriClientService, ArriEnum, ArriError, ArriModel, ArriParsedRequestOptions,
-    EmptyArriModel, InternalArriClientConfig,
+    ArriClientConfig, ArriClientContext, ArriClientContextOptions, ArriClientError, ArriEnum,
+    ArriModel, CallOptions, DuplexStreamCall, DuplexStreamOptions, InputStreamCall,
+    OutStreamOptions, OutputStream, Procedure, TransportDefinitions,
 };
 use std::collections::{BTreeMap, HashMap};
 
+/// The app definition's `transports`
+const ARRI_TRANSPORTS: &str = r#"{"http":{"prefix":"/rpcs","supportedKinds":["unary","out_stream","in_stream","duplex_stream"]},"ws":{"path":"/rpcs/arri/ws","supportedKinds":["unary","out_stream","in_stream","duplex_stream"]}}"#;
+
+fn arri_context(config: ArriClientConfig) -> ArriClientContext {
+    ArriClientContext::new(
+        config,
+        ArriClientContextOptions {
+            client_version: Some("10".to_string()),
+            transports: TestClientPrefixed::transports(),
+        },
+    )
+    .expect("the client's dispatchers could be set up")
+}
+
 #[derive(Clone)]
 pub struct TestClientPrefixed {
-    _config: InternalArriClientConfig,
+    _ctx: ArriClientContext,
     pub nested: TestClientPrefixedNestedService,
 }
 
-impl ArriClientService for TestClientPrefixed {
-    fn create(config: ArriClientConfig) -> Self {
+impl TestClientPrefixed {
+    /// # Panics
+    ///
+    /// If a dispatcher in the config can't be set up (e.g. it has no url). Use
+    /// [`ArriClientContext::new`] and [`TestClientPrefixed::from_context`] to handle that error instead.
+    pub fn new(config: ArriClientConfig) -> Self {
+        Self::from_context(arri_context(config))
+    }
+
+    pub fn from_context(context: ArriClientContext) -> Self {
         Self {
-            _config: InternalArriClientConfig::from(config.clone()),
-            nested: TestClientPrefixedNestedService::create(config),
+            nested: TestClientPrefixedNestedService::from_context(context.clone()),
+            _ctx: context,
         }
     }
-    fn update_headers(&self, headers: HashMap<&'static str, String>) {
-        let mut unwrapped_headers = self._config.headers.write().unwrap();
-        *unwrapped_headers = headers.clone();
-        self.nested.update_headers(headers);
-    }
-}
 
-impl TestClientPrefixed {
+    /// The app definition's settings for each transport, in the server's order of preference.
+    /// Dispatchers read their entry from it.
+    pub fn transports() -> TransportDefinitions {
+        TransportDefinitions::from_json(ARRI_TRANSPORTS)
+            .expect("the app definition's transports are valid JSON")
+    }
+
+    /// Cancel every call in progress and close connections. The client can still be used
+    /// afterwards.
+    pub async fn close(&self) {
+        self._ctx.close().await
+    }
+
+    /// Responds with what the server knows about the call: its custom headers, client version, transport and connection.
+    pub async fn call_info(&self, options: CallOptions) -> Result<FooCallInfo, ArriClientError> {
+        self._ctx
+            .unary::<(), FooCallInfo>(
+                Procedure {
+                    rpc_name: "tests.callInfo",
+                    http_path: Some("/rpcs/tests/call-info"),
+                },
+                (),
+                options,
+            )
+            .await
+    }
+
     /// If the target language supports it. Generated code should mark this procedure as deprecated.
     #[deprecated]
-    pub async fn deprecated_rpc(&self, params: FooDeprecatedRpcParams) -> Result<(), ArriError> {
-        parsed_arri_request(
-            ArriParsedRequestOptions {
-                http_client: &self._config.http_client,
-                url: format!("{}/rpcs/tests/deprecated-rpc", &self._config.base_url),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-            },
-            Some(params),
-            |body| {},
-        )
-        .await
+    pub async fn deprecated_rpc(
+        &self,
+        input: FooDeprecatedRpcParams,
+        options: CallOptions,
+    ) -> Result<(), ArriClientError> {
+        self._ctx
+            .unary::<FooDeprecatedRpcParams, ()>(
+                Procedure {
+                    rpc_name: "tests.deprecatedRpc",
+                    http_path: Some("/rpcs/tests/deprecated-rpc"),
+                },
+                input,
+                options,
+            )
+            .await
     }
+
+    /// Sends back every object it receives, as it receives it
+    pub fn echo_object_stream(
+        &self,
+        options: DuplexStreamOptions,
+    ) -> DuplexStreamCall<FooObjectWithEveryType, FooObjectWithEveryType> {
+        self._ctx.duplex_stream(
+            Procedure {
+                rpc_name: "tests.echoObjectStream",
+                http_path: Some("/rpcs/tests/echo-object-stream"),
+            },
+            options,
+        )
+    }
+
+    /// Sends back every item it receives, failing with FAILED_PRECONDITION on the first item marked fail, while the client may still be sending.
+    pub fn echo_then_fail(
+        &self,
+        options: DuplexStreamOptions,
+    ) -> DuplexStreamCall<FooFailingStreamItem, FooFailingStreamItem> {
+        self._ctx.duplex_stream(
+            Procedure {
+                rpc_name: "tests.echoThenFail",
+                http_path: Some("/rpcs/tests/echo-then-fail"),
+            },
+            options,
+        )
+    }
+
+    /// Sends back every item it receives until the input ends. Tracked by its x-tracking-id header.
+    pub fn echo_until_cancelled(
+        &self,
+        options: DuplexStreamOptions,
+    ) -> DuplexStreamCall<FooEchoUntilCancelledItem, FooEchoUntilCancelledItem> {
+        self._ctx.duplex_stream(
+            Procedure {
+                rpc_name: "tests.echoUntilCancelled",
+                http_path: Some("/rpcs/tests/echo-until-cancelled"),
+            },
+            options,
+        )
+    }
+
+    /// Reports what happened to a tracked call's handler on the server. Tests use it to check that cancelling a call stops its handler.
+    pub async fn get_call_status(
+        &self,
+        input: FooGetCallStatusParams,
+        options: CallOptions,
+    ) -> Result<FooGetCallStatusResponse, ArriClientError> {
+        self._ctx
+            .unary::<FooGetCallStatusParams, FooGetCallStatusResponse>(
+                Procedure {
+                    rpc_name: "tests.getCallStatus",
+                    http_path: Some("/rpcs/tests/get-call-status"),
+                },
+                input,
+                options,
+            )
+            .await
+    }
+
     pub async fn send_discriminator_with_empty_object(
         &self,
-        params: FooDiscriminatorWithEmptyObject,
-    ) -> Result<FooDiscriminatorWithEmptyObject, ArriError> {
-        parsed_arri_request(
-            ArriParsedRequestOptions {
-                http_client: &self._config.http_client,
-                url: format!(
-                    "{}/rpcs/tests/send-discriminator-with-empty-object",
-                    &self._config.base_url
-                ),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-            },
-            Some(params),
-            |body| return FooDiscriminatorWithEmptyObject::from_json_string(body),
-        )
-        .await
+        input: FooDiscriminatorWithEmptyObject,
+        options: CallOptions,
+    ) -> Result<FooDiscriminatorWithEmptyObject, ArriClientError> {
+        self._ctx
+            .unary::<FooDiscriminatorWithEmptyObject, FooDiscriminatorWithEmptyObject>(
+                Procedure {
+                    rpc_name: "tests.sendDiscriminatorWithEmptyObject",
+                    http_path: Some("/rpcs/tests/send-discriminator-with-empty-object"),
+                },
+                input,
+                options,
+            )
+            .await
     }
-    pub async fn send_error(&self, params: FooSendErrorParams) -> Result<(), ArriError> {
-        parsed_arri_request(
-            ArriParsedRequestOptions {
-                http_client: &self._config.http_client,
-                url: format!("{}/rpcs/tests/send-error", &self._config.base_url),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-            },
-            Some(params),
-            |body| {},
-        )
-        .await
+
+    /// Responds with an error made from the input. Use it to test how clients surface errors.
+    pub async fn send_error(
+        &self,
+        input: FooSendErrorParams,
+        options: CallOptions,
+    ) -> Result<(), ArriClientError> {
+        self._ctx
+            .unary::<FooSendErrorParams, ()>(
+                Procedure {
+                    rpc_name: "tests.sendError",
+                    http_path: Some("/rpcs/tests/send-error"),
+                },
+                input,
+                options,
+            )
+            .await
     }
+
     pub async fn send_object(
         &self,
-        params: FooObjectWithEveryType,
-    ) -> Result<FooObjectWithEveryType, ArriError> {
-        parsed_arri_request(
-            ArriParsedRequestOptions {
-                http_client: &self._config.http_client,
-                url: format!("{}/rpcs/tests/send-object", &self._config.base_url),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-            },
-            Some(params),
-            |body| return FooObjectWithEveryType::from_json_string(body),
-        )
-        .await
+        input: FooObjectWithEveryType,
+        options: CallOptions,
+    ) -> Result<FooObjectWithEveryType, ArriClientError> {
+        self._ctx
+            .unary::<FooObjectWithEveryType, FooObjectWithEveryType>(
+                Procedure {
+                    rpc_name: "tests.sendObject",
+                    http_path: Some("/rpcs/tests/send-object"),
+                },
+                input,
+                options,
+            )
+            .await
     }
+
     pub async fn send_object_with_kebab_case_keys(
         &self,
-        params: FooObjectWithKebabCaseKeys,
-    ) -> Result<FooObjectWithKebabCaseKeys, ArriError> {
-        parsed_arri_request(
-            ArriParsedRequestOptions {
-                http_client: &self._config.http_client,
-                url: format!(
-                    "{}/rpcs/tests/send-object-with-kebab-case-keys",
-                    &self._config.base_url
-                ),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-            },
-            Some(params),
-            |body| return FooObjectWithKebabCaseKeys::from_json_string(body),
-        )
-        .await
+        input: FooObjectWithKebabCaseKeys,
+        options: CallOptions,
+    ) -> Result<FooObjectWithKebabCaseKeys, ArriClientError> {
+        self._ctx
+            .unary::<FooObjectWithKebabCaseKeys, FooObjectWithKebabCaseKeys>(
+                Procedure {
+                    rpc_name: "tests.sendObjectWithKebabCaseKeys",
+                    http_path: Some("/rpcs/tests/send-object-with-kebab-case-keys"),
+                },
+                input,
+                options,
+            )
+            .await
     }
+
     pub async fn send_object_with_nullable_fields(
         &self,
-        params: FooObjectWithEveryNullableType,
-    ) -> Result<FooObjectWithEveryNullableType, ArriError> {
-        parsed_arri_request(
-            ArriParsedRequestOptions {
-                http_client: &self._config.http_client,
-                url: format!(
-                    "{}/rpcs/tests/send-object-with-nullable-fields",
-                    &self._config.base_url
-                ),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-            },
-            Some(params),
-            |body| return FooObjectWithEveryNullableType::from_json_string(body),
-        )
-        .await
+        input: FooObjectWithEveryNullableType,
+        options: CallOptions,
+    ) -> Result<FooObjectWithEveryNullableType, ArriClientError> {
+        self._ctx
+            .unary::<FooObjectWithEveryNullableType, FooObjectWithEveryNullableType>(
+                Procedure {
+                    rpc_name: "tests.sendObjectWithNullableFields",
+                    http_path: Some("/rpcs/tests/send-object-with-nullable-fields"),
+                },
+                input,
+                options,
+            )
+            .await
     }
+
     pub async fn send_object_with_pascal_case_keys(
         &self,
-        params: FooObjectWithPascalCaseKeys,
-    ) -> Result<FooObjectWithPascalCaseKeys, ArriError> {
-        parsed_arri_request(
-            ArriParsedRequestOptions {
-                http_client: &self._config.http_client,
-                url: format!(
-                    "{}/rpcs/tests/send-object-with-pascal-case-keys",
-                    &self._config.base_url
-                ),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-            },
-            Some(params),
-            |body| return FooObjectWithPascalCaseKeys::from_json_string(body),
-        )
-        .await
+        input: FooObjectWithPascalCaseKeys,
+        options: CallOptions,
+    ) -> Result<FooObjectWithPascalCaseKeys, ArriClientError> {
+        self._ctx
+            .unary::<FooObjectWithPascalCaseKeys, FooObjectWithPascalCaseKeys>(
+                Procedure {
+                    rpc_name: "tests.sendObjectWithPascalCaseKeys",
+                    http_path: Some("/rpcs/tests/send-object-with-pascal-case-keys"),
+                },
+                input,
+                options,
+            )
+            .await
     }
+
     pub async fn send_object_with_snake_case_keys(
         &self,
-        params: FooObjectWithSnakeCaseKeys,
-    ) -> Result<FooObjectWithSnakeCaseKeys, ArriError> {
-        parsed_arri_request(
-            ArriParsedRequestOptions {
-                http_client: &self._config.http_client,
-                url: format!(
-                    "{}/rpcs/tests/send-object-with-snake-case-keys",
-                    &self._config.base_url
-                ),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-            },
-            Some(params),
-            |body| return FooObjectWithSnakeCaseKeys::from_json_string(body),
-        )
-        .await
+        input: FooObjectWithSnakeCaseKeys,
+        options: CallOptions,
+    ) -> Result<FooObjectWithSnakeCaseKeys, ArriClientError> {
+        self._ctx
+            .unary::<FooObjectWithSnakeCaseKeys, FooObjectWithSnakeCaseKeys>(
+                Procedure {
+                    rpc_name: "tests.sendObjectWithSnakeCaseKeys",
+                    http_path: Some("/rpcs/tests/send-object-with-snake-case-keys"),
+                },
+                input,
+                options,
+            )
+            .await
     }
+
     pub async fn send_partial_object(
         &self,
-        params: FooObjectWithEveryOptionalType,
-    ) -> Result<FooObjectWithEveryOptionalType, ArriError> {
-        parsed_arri_request(
-            ArriParsedRequestOptions {
-                http_client: &self._config.http_client,
-                url: format!("{}/rpcs/tests/send-partial-object", &self._config.base_url),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-            },
-            Some(params),
-            |body| return FooObjectWithEveryOptionalType::from_json_string(body),
-        )
-        .await
+        input: FooObjectWithEveryOptionalType,
+        options: CallOptions,
+    ) -> Result<FooObjectWithEveryOptionalType, ArriClientError> {
+        self._ctx
+            .unary::<FooObjectWithEveryOptionalType, FooObjectWithEveryOptionalType>(
+                Procedure {
+                    rpc_name: "tests.sendPartialObject",
+                    http_path: Some("/rpcs/tests/send-partial-object"),
+                },
+                input,
+                options,
+            )
+            .await
     }
+
     pub async fn send_recursive_object(
         &self,
-        params: FooRecursiveObject,
-    ) -> Result<FooRecursiveObject, ArriError> {
-        parsed_arri_request(
-            ArriParsedRequestOptions {
-                http_client: &self._config.http_client,
-                url: format!(
-                    "{}/rpcs/tests/send-recursive-object",
-                    &self._config.base_url
-                ),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-            },
-            Some(params),
-            |body| return FooRecursiveObject::from_json_string(body),
-        )
-        .await
+        input: FooRecursiveObject,
+        options: CallOptions,
+    ) -> Result<FooRecursiveObject, ArriClientError> {
+        self._ctx
+            .unary::<FooRecursiveObject, FooRecursiveObject>(
+                Procedure {
+                    rpc_name: "tests.sendRecursiveObject",
+                    http_path: Some("/rpcs/tests/send-recursive-object"),
+                },
+                input,
+                options,
+            )
+            .await
     }
+
     pub async fn send_recursive_union_adjacent(
         &self,
-        params: FooRecursiveUnionAdjacent,
-    ) -> Result<FooRecursiveUnionAdjacent, ArriError> {
-        parsed_arri_request(
-            ArriParsedRequestOptions {
-                http_client: &self._config.http_client,
-                url: format!(
-                    "{}/rpcs/tests/send-recursive-union-adjacent",
-                    &self._config.base_url
-                ),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-            },
-            Some(params),
-            |body| return FooRecursiveUnionAdjacent::from_json_string(body),
-        )
-        .await
+        input: FooRecursiveUnionAdjacent,
+        options: CallOptions,
+    ) -> Result<FooRecursiveUnionAdjacent, ArriClientError> {
+        self._ctx
+            .unary::<FooRecursiveUnionAdjacent, FooRecursiveUnionAdjacent>(
+                Procedure {
+                    rpc_name: "tests.sendRecursiveUnionAdjacent",
+                    http_path: Some("/rpcs/tests/send-recursive-union-adjacent"),
+                },
+                input,
+                options,
+            )
+            .await
     }
+
     pub async fn send_recursive_union_external(
         &self,
-        params: FooRecursiveUnionExternal,
-    ) -> Result<FooRecursiveUnionExternal, ArriError> {
-        parsed_arri_request(
-            ArriParsedRequestOptions {
-                http_client: &self._config.http_client,
-                url: format!(
-                    "{}/rpcs/tests/send-recursive-union-external",
-                    &self._config.base_url
-                ),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-            },
-            Some(params),
-            |body| return FooRecursiveUnionExternal::from_json_string(body),
-        )
-        .await
+        input: FooRecursiveUnionExternal,
+        options: CallOptions,
+    ) -> Result<FooRecursiveUnionExternal, ArriClientError> {
+        self._ctx
+            .unary::<FooRecursiveUnionExternal, FooRecursiveUnionExternal>(
+                Procedure {
+                    rpc_name: "tests.sendRecursiveUnionExternal",
+                    http_path: Some("/rpcs/tests/send-recursive-union-external"),
+                },
+                input,
+                options,
+            )
+            .await
     }
+
     pub async fn send_recursive_union_internal(
         &self,
-        params: FooRecursiveUnionInternal,
-    ) -> Result<FooRecursiveUnionInternal, ArriError> {
-        parsed_arri_request(
-            ArriParsedRequestOptions {
-                http_client: &self._config.http_client,
-                url: format!(
-                    "{}/rpcs/tests/send-recursive-union-internal",
-                    &self._config.base_url
-                ),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-            },
-            Some(params),
-            |body| return FooRecursiveUnionInternal::from_json_string(body),
-        )
-        .await
+        input: FooRecursiveUnionInternal,
+        options: CallOptions,
+    ) -> Result<FooRecursiveUnionInternal, ArriClientError> {
+        self._ctx
+            .unary::<FooRecursiveUnionInternal, FooRecursiveUnionInternal>(
+                Procedure {
+                    rpc_name: "tests.sendRecursiveUnionInternal",
+                    http_path: Some("/rpcs/tests/send-recursive-union-internal"),
+                },
+                input,
+                options,
+            )
+            .await
     }
-    /// GET requests send params through url query params. Only internally tagged unions can be represented this way.
+
+    /// Echoes an internally tagged union with an empty variant
     pub async fn send_union_internal_get_request(
         &self,
-        params: FooUnionInternalGetRequest,
-    ) -> Result<FooUnionInternalGetRequest, ArriError> {
-        parsed_arri_request(
-            ArriParsedRequestOptions {
-                http_client: &self._config.http_client,
-                url: format!(
-                    "{}/rpcs/tests/send-union-internal-get-request",
-                    &self._config.base_url
-                ),
-                method: reqwest::Method::GET,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-            },
-            Some(params),
-            |body| return FooUnionInternalGetRequest::from_json_string(body),
-        )
-        .await
+        input: FooUnionInternalGetRequest,
+        options: CallOptions,
+    ) -> Result<FooUnionInternalGetRequest, ArriClientError> {
+        self._ctx
+            .unary::<FooUnionInternalGetRequest, FooUnionInternalGetRequest>(
+                Procedure {
+                    rpc_name: "tests.sendUnionInternalGetRequest",
+                    http_path: Some("/rpcs/tests/send-union-internal-get-request"),
+                },
+                input,
+                options,
+            )
+            .await
     }
+
     /// Union variants with no fields, only optional fields, a mix of required, optional, and nullable fields, and nested fields.
     pub async fn send_union_variant_shapes(
         &self,
-        params: FooUnionVariantShapes,
-    ) -> Result<FooUnionVariantShapes, ArriError> {
-        parsed_arri_request(
-            ArriParsedRequestOptions {
-                http_client: &self._config.http_client,
-                url: format!(
-                    "{}/rpcs/tests/send-union-variant-shapes",
-                    &self._config.base_url
-                ),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-            },
-            Some(params),
-            |body| return FooUnionVariantShapes::from_json_string(body),
-        )
-        .await
+        input: FooUnionVariantShapes,
+        options: CallOptions,
+    ) -> Result<FooUnionVariantShapes, ArriClientError> {
+        self._ctx
+            .unary::<FooUnionVariantShapes, FooUnionVariantShapes>(
+                Procedure {
+                    rpc_name: "tests.sendUnionVariantShapes",
+                    http_path: Some("/rpcs/tests/send-union-variant-shapes"),
+                },
+                input,
+                options,
+            )
+            .await
     }
+
     /// Union variants of every value type, nested unions, and names that are reserved words in many languages.
     pub async fn send_union_variant_types(
         &self,
-        params: FooUnionVariantTypes,
-    ) -> Result<FooUnionVariantTypes, ArriError> {
-        parsed_arri_request(
-            ArriParsedRequestOptions {
-                http_client: &self._config.http_client,
-                url: format!(
-                    "{}/rpcs/tests/send-union-variant-types",
-                    &self._config.base_url
-                ),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-            },
-            Some(params),
-            |body| return FooUnionVariantTypes::from_json_string(body),
-        )
-        .await
+        input: FooUnionVariantTypes,
+        options: CallOptions,
+    ) -> Result<FooUnionVariantTypes, ArriClientError> {
+        self._ctx
+            .unary::<FooUnionVariantTypes, FooUnionVariantTypes>(
+                Procedure {
+                    rpc_name: "tests.sendUnionVariantTypes",
+                    http_path: Some("/rpcs/tests/send-union-variant-types"),
+                },
+                input,
+                options,
+            )
+            .await
     }
-    pub async fn stream_auto_reconnect<OnEvent>(
+
+    /// Sends messageCount messages, then fails with UNAVAILABLE, as a server that is restarting would. Clients should reconnect, which starts the count over.
+    pub fn stream_auto_reconnect(
         &self,
-        params: FooAutoReconnectParams,
-        on_event: &mut OnEvent,
-        max_retry_count: Option<u64>,
-        max_retry_interval: Option<u64>,
-    ) where
-        OnEvent: FnMut(SseEvent<FooAutoReconnectResponse>, &mut SseController)
-            + std::marker::Send
-            + std::marker::Sync,
-    {
-        parsed_arri_sse_request(
-            ArriParsedSseRequestOptions {
-                client: &self._config.http_client,
-                url: format!(
-                    "{}/rpcs/tests/stream-auto-reconnect",
-                    &self._config.base_url
-                ),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-                max_retry_count,
-                max_retry_interval,
-            },
-            Some(params),
-            on_event,
-        )
-        .await;
+        input: FooAutoReconnectParams,
+        options: OutStreamOptions,
+    ) -> OutputStream<FooAutoReconnectResponse> {
+        self._ctx
+            .out_stream::<FooAutoReconnectParams, FooAutoReconnectResponse>(
+                Procedure {
+                    rpc_name: "tests.streamAutoReconnect",
+                    http_path: Some("/rpcs/tests/stream-auto-reconnect"),
+                },
+                input,
+                options,
+            )
     }
-    /// This route will always return an error. The client should automatically retry with exponential backoff.
-    pub async fn stream_connection_error_test<OnEvent>(
-        &self,
-        params: FooStreamConnectionErrorTestParams,
-        on_event: &mut OnEvent,
-        max_retry_count: Option<u64>,
-        max_retry_interval: Option<u64>,
-    ) where
-        OnEvent: FnMut(SseEvent<FooStreamConnectionErrorTestResponse>, &mut SseController)
-            + std::marker::Send
-            + std::marker::Sync,
-    {
-        parsed_arri_sse_request(
-            ArriParsedSseRequestOptions {
-                client: &self._config.http_client,
-                url: format!(
-                    "{}/rpcs/tests/stream-connection-error-test",
-                    &self._config.base_url
-                ),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-                max_retry_count,
-                max_retry_interval,
-            },
-            Some(params),
-            on_event,
-        )
-        .await;
-    }
-    /// Sends 5 messages quickly then starts sending messages slowly (1s) after that.
-    /// When heartbeat is enabled the client should keep the connection alive regardless of the slowdown of messages.
-    /// When heartbeat is disabled the client should open a new connection sometime after receiving the 5th message.
-    pub async fn stream_heartbeat_detection_test<OnEvent>(
-        &self,
-        params: FooStreamHeartbeatDetectionTestParams,
-        on_event: &mut OnEvent,
-        max_retry_count: Option<u64>,
-        max_retry_interval: Option<u64>,
-    ) where
-        OnEvent: FnMut(SseEvent<FooStreamHeartbeatDetectionTestResponse>, &mut SseController)
-            + std::marker::Send
-            + std::marker::Sync,
-    {
-        parsed_arri_sse_request(
-            ArriParsedSseRequestOptions {
-                client: &self._config.http_client,
-                url: format!(
-                    "{}/rpcs/tests/stream-heartbeat-detection-test",
-                    &self._config.base_url
-                ),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-                max_retry_count,
-                max_retry_interval,
-            },
-            Some(params),
-            on_event,
-        )
-        .await;
-    }
+
     /// Test to ensure that the client can handle receiving streams of large objects. When objects are large messages will sometimes get sent in chunks. Meaning you have to handle receiving a partial message
-    pub async fn stream_large_objects<OnEvent>(
+    pub fn stream_large_objects(
         &self,
 
-        on_event: &mut OnEvent,
-        max_retry_count: Option<u64>,
-        max_retry_interval: Option<u64>,
-    ) where
-        OnEvent: FnMut(SseEvent<FooStreamLargeObjectsResponse>, &mut SseController)
-            + std::marker::Send
-            + std::marker::Sync,
-    {
-        parsed_arri_sse_request(
-            ArriParsedSseRequestOptions {
-                client: &self._config.http_client,
-                url: format!("{}/rpcs/tests/stream-large-objects", &self._config.base_url),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-                max_retry_count,
-                max_retry_interval,
+        options: OutStreamOptions,
+    ) -> OutputStream<FooStreamLargeObjectsResponse> {
+        self._ctx.out_stream::<(), FooStreamLargeObjectsResponse>(
+            Procedure {
+                rpc_name: "tests.streamLargeObjects",
+                http_path: Some("/rpcs/tests/stream-large-objects"),
             },
-            None::<EmptyArriModel>,
-            on_event,
+            (),
+            options,
         )
-        .await;
     }
-    pub async fn stream_messages<OnEvent>(
+
+    /// Streams random chat messages until the client cancels
+    pub fn stream_messages(
         &self,
-        params: FooChatMessageParams,
-        on_event: &mut OnEvent,
-        max_retry_count: Option<u64>,
-        max_retry_interval: Option<u64>,
-    ) where
-        OnEvent: FnMut(SseEvent<FooChatMessage>, &mut SseController)
-            + std::marker::Send
-            + std::marker::Sync,
-    {
-        parsed_arri_sse_request(
-            ArriParsedSseRequestOptions {
-                client: &self._config.http_client,
-                url: format!("{}/rpcs/tests/stream-messages", &self._config.base_url),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-                max_retry_count,
-                max_retry_interval,
-            },
-            Some(params),
-            on_event,
-        )
-        .await;
+        input: FooChatMessageParams,
+        options: OutStreamOptions,
+    ) -> OutputStream<FooChatMessage> {
+        self._ctx
+            .out_stream::<FooChatMessageParams, FooChatMessage>(
+                Procedure {
+                    rpc_name: "tests.streamMessages",
+                    http_path: Some("/rpcs/tests/stream-messages"),
+                },
+                input,
+                options,
+            )
     }
-    pub async fn stream_retry_with_new_credentials<OnEvent>(
+
+    /// Sends items 0 to total - 1, each with its index as its msgId, failing with UNAVAILABLE after every perConnection items. A client that reconnects with the last msgId it received gets every item exactly once.
+    pub fn stream_resumable(
+        &self,
+        input: FooStreamResumableParams,
+        options: OutStreamOptions,
+    ) -> OutputStream<FooStreamResumableResponse> {
+        self._ctx
+            .out_stream::<FooStreamResumableParams, FooStreamResumableResponse>(
+                Procedure {
+                    rpc_name: "tests.streamResumable",
+                    http_path: Some("/rpcs/tests/stream-resumable"),
+                },
+                input,
+                options,
+            )
+    }
+
+    /// Each x-test-header value works once. Sends 10 messages, then fails with UNAVAILABLE. A client that reconnects has to send a new value, so it must resolve its headers again.
+    pub fn stream_retry_with_new_credentials(
         &self,
 
-        on_event: &mut OnEvent,
-        max_retry_count: Option<u64>,
-        max_retry_interval: Option<u64>,
-    ) where
-        OnEvent: FnMut(SseEvent<FooTestsStreamRetryWithNewCredentialsResponse>, &mut SseController)
-            + std::marker::Send
-            + std::marker::Sync,
-    {
-        parsed_arri_sse_request(
-            ArriParsedSseRequestOptions {
-                client: &self._config.http_client,
-                url: format!(
-                    "{}/rpcs/tests/stream-retry-with-new-credentials",
-                    &self._config.base_url
-                ),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-                max_retry_count,
-                max_retry_interval,
-            },
-            None::<EmptyArriModel>,
-            on_event,
-        )
-        .await;
+        options: OutStreamOptions,
+    ) -> OutputStream<FooStreamRetryWithNewCredentialsResponse> {
+        self._ctx
+            .out_stream::<(), FooStreamRetryWithNewCredentialsResponse>(
+                Procedure {
+                    rpc_name: "tests.streamRetryWithNewCredentials",
+                    http_path: Some("/rpcs/tests/stream-retry-with-new-credentials"),
+                },
+                (),
+                options,
+            )
     }
-    /// When the client receives the 'done' event, it should close the connection and NOT reconnect
-    pub async fn stream_ten_events_then_end<OnEvent>(
+
+    /// Sends ten messages, then ends the stream
+    pub fn stream_ten_events_then_end(
         &self,
 
-        on_event: &mut OnEvent,
-        max_retry_count: Option<u64>,
-        max_retry_interval: Option<u64>,
-    ) where
-        OnEvent: FnMut(SseEvent<FooChatMessage>, &mut SseController)
-            + std::marker::Send
-            + std::marker::Sync,
-    {
-        parsed_arri_sse_request(
-            ArriParsedSseRequestOptions {
-                client: &self._config.http_client,
-                url: format!(
-                    "{}/rpcs/tests/stream-ten-events-then-end",
-                    &self._config.base_url
-                ),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-                max_retry_count,
-                max_retry_interval,
+        options: OutStreamOptions,
+    ) -> OutputStream<FooChatMessage> {
+        self._ctx.out_stream::<(), FooChatMessage>(
+            Procedure {
+                rpc_name: "tests.streamTenEventsThenEnd",
+                http_path: Some("/rpcs/tests/stream-ten-events-then-end"),
             },
-            None::<EmptyArriModel>,
-            on_event,
+            (),
+            options,
         )
-        .await;
+    }
+
+    /// Sends itemCount items, then fails with FAILED_PRECONDITION. Clients should not reconnect.
+    pub fn stream_then_fail(
+        &self,
+        input: FooStreamThenFailParams,
+        options: OutStreamOptions,
+    ) -> OutputStream<FooStreamThenFailResponse> {
+        self._ctx
+            .out_stream::<FooStreamThenFailParams, FooStreamThenFailResponse>(
+                Procedure {
+                    rpc_name: "tests.streamThenFail",
+                    http_path: Some("/rpcs/tests/stream-then-fail"),
+                },
+                input,
+                options,
+            )
+    }
+
+    /// Sends an item every 10ms until the call is cancelled. Tracked by its x-tracking-id header.
+    pub fn stream_until_cancelled(
+        &self,
+
+        options: OutStreamOptions,
+    ) -> OutputStream<FooStreamUntilCancelledResponse> {
+        self._ctx.out_stream::<(), FooStreamUntilCancelledResponse>(
+            Procedure {
+                rpc_name: "tests.streamUntilCancelled",
+                http_path: Some("/rpcs/tests/stream-until-cancelled"),
+            },
+            (),
+            options,
+        )
+    }
+
+    /// Sends one message, waits pauseMs, then sends another and ends. With a pause several heartbeat intervals long, it checks that heartbeats keep an idle stream open.
+    pub fn stream_with_pause(
+        &self,
+        input: FooStreamWithPauseParams,
+        options: OutStreamOptions,
+    ) -> OutputStream<FooStreamWithPauseResponse> {
+        self._ctx
+            .out_stream::<FooStreamWithPauseParams, FooStreamWithPauseResponse>(
+                Procedure {
+                    rpc_name: "tests.streamWithPause",
+                    http_path: Some("/rpcs/tests/stream-with-pause"),
+                },
+                input,
+                options,
+            )
+    }
+
+    /// Collects a stream of chat messages and responds with all of them once the input ends
+    pub fn upload_chat_messages(
+        &self,
+        options: CallOptions,
+    ) -> InputStreamCall<FooChatMessage, FooUploadChatMessagesResult> {
+        self._ctx.in_stream(
+            Procedure {
+                rpc_name: "tests.uploadChatMessages",
+                http_path: Some("/rpcs/tests/upload-chat-messages"),
+            },
+            options,
+        )
+    }
+
+    /// Counts the items it receives, failing with FAILED_PRECONDITION on the first item marked fail, while the client may still be sending.
+    pub fn upload_then_fail(
+        &self,
+        options: CallOptions,
+    ) -> InputStreamCall<FooFailingStreamItem, FooUploadThenFailResponse> {
+        self._ctx.in_stream(
+            Procedure {
+                rpc_name: "tests.uploadThenFail",
+                http_path: Some("/rpcs/tests/upload-then-fail"),
+            },
+            options,
+        )
+    }
+
+    /// Counts the items it receives until the input ends. Tracked by its x-tracking-id header.
+    pub fn upload_until_cancelled(
+        &self,
+        options: CallOptions,
+    ) -> InputStreamCall<FooUploadUntilCancelledItem, FooUploadUntilCancelledResponse> {
+        self._ctx.in_stream(
+            Procedure {
+                rpc_name: "tests.uploadUntilCancelled",
+                http_path: Some("/rpcs/tests/upload-until-cancelled"),
+            },
+            options,
+        )
+    }
+
+    /// Never responds: waits until the call is cancelled. Tracked by its x-tracking-id header. Use it to test timeouts.
+    pub async fn wait_until_cancelled(&self, options: CallOptions) -> Result<(), ArriClientError> {
+        self._ctx
+            .unary::<(), ()>(
+                Procedure {
+                    rpc_name: "tests.waitUntilCancelled",
+                    http_path: Some("/rpcs/tests/wait-until-cancelled"),
+                },
+                (),
+                options,
+            )
+            .await
     }
 }
 
 #[derive(Clone)]
 pub struct TestClientPrefixedNestedService {
-    _config: InternalArriClientConfig,
-}
-
-impl ArriClientService for TestClientPrefixedNestedService {
-    fn create(config: ArriClientConfig) -> Self {
-        Self {
-            _config: InternalArriClientConfig::from(config),
-        }
-    }
-    fn update_headers(&self, headers: HashMap<&'static str, String>) {
-        let mut unwrapped_headers = self._config.headers.write().unwrap();
-        *unwrapped_headers = headers.clone();
-    }
+    _ctx: ArriClientContext,
 }
 
 impl TestClientPrefixedNestedService {
-    pub async fn empty_params_get_request(&self) -> Result<FooDefaultPayload, ArriError> {
-        parsed_arri_request(
-            ArriParsedRequestOptions {
-                http_client: &self._config.http_client,
-                url: format!(
-                    "{}/rpcs/tests/nested/empty-params-get-request",
-                    &self._config.base_url
-                ),
-                method: reqwest::Method::GET,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-            },
-            None::<EmptyArriModel>,
-            |body| return FooDefaultPayload::from_json_string(body),
-        )
-        .await
+    /// # Panics
+    ///
+    /// If a dispatcher in the config can't be set up (e.g. it has no url). Use
+    /// [`ArriClientContext::new`] and [`TestClientPrefixedNestedService::from_context`] to handle that error instead.
+    pub fn new(config: ArriClientConfig) -> Self {
+        Self::from_context(arri_context(config))
     }
-    pub async fn empty_params_post_request(&self) -> Result<FooDefaultPayload, ArriError> {
-        parsed_arri_request(
-            ArriParsedRequestOptions {
-                http_client: &self._config.http_client,
-                url: format!(
-                    "{}/rpcs/tests/nested/empty-params-post-request",
-                    &self._config.base_url
-                ),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-            },
-            None::<EmptyArriModel>,
-            |body| return FooDefaultPayload::from_json_string(body),
-        )
-        .await
+
+    pub fn from_context(context: ArriClientContext) -> Self {
+        Self { _ctx: context }
     }
-    pub async fn empty_response_get_request(
+
+    pub async fn empty_params_request(
         &self,
-        params: FooDefaultPayload,
-    ) -> Result<(), ArriError> {
-        parsed_arri_request(
-            ArriParsedRequestOptions {
-                http_client: &self._config.http_client,
-                url: format!(
-                    "{}/rpcs/tests/nested/empty-response-get-request",
-                    &self._config.base_url
-                ),
-                method: reqwest::Method::GET,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-            },
-            Some(params),
-            |body| {},
-        )
-        .await
+
+        options: CallOptions,
+    ) -> Result<FooDefaultPayload, ArriClientError> {
+        self._ctx
+            .unary::<(), FooDefaultPayload>(
+                Procedure {
+                    rpc_name: "tests.nested.emptyParamsRequest",
+                    http_path: Some("/rpcs/tests/nested/empty-params-request"),
+                },
+                (),
+                options,
+            )
+            .await
     }
-    pub async fn empty_response_post_request(
+
+    pub async fn empty_response_request(
         &self,
-        params: FooDefaultPayload,
-    ) -> Result<(), ArriError> {
-        parsed_arri_request(
-            ArriParsedRequestOptions {
-                http_client: &self._config.http_client,
-                url: format!(
-                    "{}/rpcs/tests/nested/empty-response-post-request",
-                    &self._config.base_url
-                ),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "10".to_string(),
-            },
-            Some(params),
-            |body| {},
-        )
-        .await
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct FooManuallyAddedModel {
-    pub hello: String,
-}
-
-impl ArriModel for FooManuallyAddedModel {
-    fn new() -> Self {
-        Self {
-            hello: "".to_string(),
-        }
-    }
-    fn from_json(input: serde_json::Value) -> Self {
-        match input {
-            serde_json::Value::Object(_val_) => {
-                let hello = match _val_.get("hello") {
-                    Some(serde_json::Value::String(hello_val)) => hello_val.to_owned(),
-                    _ => "".to_string(),
-                };
-                Self { hello }
-            }
-            _ => Self::new(),
-        }
-    }
-    fn from_json_string(input: String) -> Self {
-        match serde_json::from_str(input.as_str()) {
-            Ok(val) => Self::from_json(val),
-            _ => Self::new(),
-        }
-    }
-    fn to_json_string(&self) -> String {
-        let mut _json_output_ = "{".to_string();
-
-        _json_output_.push_str("\"hello\":");
-        _json_output_.push_str(serialize_string(&self.hello).as_str());
-        _json_output_.push('}');
-        _json_output_
-    }
-    fn to_query_params_string(&self) -> String {
-        let mut _query_parts_: Vec<String> = Vec::new();
-        _query_parts_.push(format!("hello={}", encode_query_component(&self.hello)));
-        _query_parts_.join("&")
+        input: FooDefaultPayload,
+        options: CallOptions,
+    ) -> Result<(), ArriClientError> {
+        self._ctx
+            .unary::<FooDefaultPayload, ()>(
+                Procedure {
+                    rpc_name: "tests.nested.emptyResponseRequest",
+                    http_path: Some("/rpcs/tests/nested/empty-response-request"),
+                },
+                input,
+                options,
+            )
+            .await
     }
 }
 
@@ -729,6 +717,131 @@ impl ArriModel for FooDefaultPayload {
     fn to_query_params_string(&self) -> String {
         let mut _query_parts_: Vec<String> = Vec::new();
         _query_parts_.push(format!("message={}", encode_query_component(&self.message)));
+        _query_parts_.join("&")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FooCallInfo {
+    pub transport: String,
+    pub connection_id: String,
+    pub client_version: Option<String>,
+    pub headers: BTreeMap<String, String>,
+}
+
+impl ArriModel for FooCallInfo {
+    fn new() -> Self {
+        Self {
+            transport: "".to_string(),
+            connection_id: "".to_string(),
+            client_version: None,
+            headers: BTreeMap::new(),
+        }
+    }
+    fn from_json(input: serde_json::Value) -> Self {
+        match input {
+            serde_json::Value::Object(_val_) => {
+                let transport = match _val_.get("transport") {
+                    Some(serde_json::Value::String(transport_val)) => transport_val.to_owned(),
+                    _ => "".to_string(),
+                };
+                let connection_id = match _val_.get("connectionId") {
+                    Some(serde_json::Value::String(connection_id_val)) => {
+                        connection_id_val.to_owned()
+                    }
+                    _ => "".to_string(),
+                };
+                let client_version = match _val_.get("clientVersion") {
+                    Some(serde_json::Value::String(client_version_val)) => {
+                        Some(client_version_val.to_owned())
+                    }
+                    _ => None,
+                };
+                let headers = match _val_.get("headers") {
+                    Some(serde_json::Value::Object(headers_val)) => {
+                        let mut headers_val_result: BTreeMap<String, String> = BTreeMap::new();
+                        for (_key_, _value_) in headers_val.into_iter() {
+                            headers_val_result.insert(
+                                _key_.to_owned(),
+                                match Some(_value_.to_owned()) {
+                                    Some(serde_json::Value::String(value_val)) => {
+                                        value_val.to_owned()
+                                    }
+                                    _ => "".to_string(),
+                                },
+                            );
+                        }
+                        headers_val_result
+                    }
+                    _ => BTreeMap::new(),
+                };
+                Self {
+                    transport,
+                    connection_id,
+                    client_version,
+                    headers,
+                }
+            }
+            _ => Self::new(),
+        }
+    }
+    fn from_json_string(input: String) -> Self {
+        match serde_json::from_str(input.as_str()) {
+            Ok(val) => Self::from_json(val),
+            _ => Self::new(),
+        }
+    }
+    fn to_json_string(&self) -> String {
+        let mut _json_output_ = "{".to_string();
+
+        _json_output_.push_str("\"transport\":");
+        _json_output_.push_str(serialize_string(&self.transport).as_str());
+        _json_output_.push_str(",\"connectionId\":");
+        _json_output_.push_str(serialize_string(&self.connection_id).as_str());
+        _json_output_.push_str(",\"clientVersion\":");
+        match &self.client_version {
+            Some(client_version_val) => {
+                _json_output_.push_str(serialize_string(client_version_val).as_str());
+            }
+            _ => {
+                _json_output_.push_str("null");
+            }
+        };
+        _json_output_.push_str(",\"headers\":");
+        _json_output_.push('{');
+        for (_index_, (_key_, _value_)) in self.headers.iter().enumerate() {
+            if _index_ != 0 {
+                _json_output_.push(',');
+            }
+            _json_output_.push_str(format!("{}:", serialize_string(_key_)).as_str());
+            _json_output_.push_str(serialize_string(_value_).as_str());
+        }
+        _json_output_.push('}');
+        _json_output_.push('}');
+        _json_output_
+    }
+    fn to_query_params_string(&self) -> String {
+        let mut _query_parts_: Vec<String> = Vec::new();
+        _query_parts_.push(format!(
+            "transport={}",
+            encode_query_component(&self.transport)
+        ));
+        _query_parts_.push(format!(
+            "connectionId={}",
+            encode_query_component(&self.connection_id)
+        ));
+        match &self.client_version {
+            Some(client_version_val) => {
+                _query_parts_.push(format!(
+                    "clientVersion={}",
+                    encode_query_component(client_version_val)
+                ));
+            }
+            _ => {
+                _query_parts_.push("clientVersion=null".to_string());
+            }
+        };
+        println!("[WARNING] cannot serialize nested objects to query params. Skipping field at /CallInfo/headers.");
         _query_parts_.join("&")
     }
 }
@@ -780,149 +893,6 @@ impl ArriModel for FooDeprecatedRpcParams {
             "deprecatedField={}",
             encode_query_component(&self.deprecated_field)
         ));
-        _query_parts_.join("&")
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum FooDiscriminatorWithEmptyObject {
-    Empty {},
-    NotEmpty { foo: String, bar: f64, baz: bool },
-}
-
-impl ArriModel for FooDiscriminatorWithEmptyObject {
-    fn new() -> Self {
-        Self::Empty {}
-    }
-
-    fn from_json(input: serde_json::Value) -> Self {
-        match input {
-            serde_json::Value::Object(_val_) => {
-                let r#type = match _val_.get("type") {
-                    Some(serde_json::Value::String(r#type_val)) => r#type_val.to_owned(),
-                    _ => "".to_string(),
-                };
-                match r#type.as_str() {
-                    "EMPTY" => Self::Empty {},
-                    "NOT_EMPTY" => {
-                        let foo = match _val_.get("foo") {
-                            Some(serde_json::Value::String(foo_val)) => foo_val.to_owned(),
-                            _ => "".to_string(),
-                        };
-                        let bar = match _val_.get("bar") {
-                            Some(serde_json::Value::Number(bar_val)) => {
-                                bar_val.as_f64().unwrap_or(0.0)
-                            }
-                            _ => 0.0,
-                        };
-                        let baz = match _val_.get("baz") {
-                            Some(serde_json::Value::Bool(baz_val)) => baz_val.to_owned(),
-                            _ => false,
-                        };
-                        Self::NotEmpty { foo, bar, baz }
-                    }
-                    _ => Self::new(),
-                }
-            }
-            _ => Self::new(),
-        }
-    }
-
-    fn from_json_string(input: String) -> Self {
-        match serde_json::from_str(input.as_str()) {
-            Ok(val) => Self::from_json(val),
-            _ => Self::new(),
-        }
-    }
-
-    fn to_json_string(&self) -> String {
-        let mut _json_output_ = "{".to_string();
-        match &self {
-            Self::Empty {} => {
-                _json_output_.push_str("\"type\":\"EMPTY\"");
-            }
-            Self::NotEmpty { foo, bar, baz } => {
-                _json_output_.push_str("\"type\":\"NOT_EMPTY\"");
-                _json_output_.push_str(",\"foo\":");
-                _json_output_.push_str(serialize_string(foo).as_str());
-                _json_output_.push_str(",\"bar\":");
-                _json_output_.push_str(bar.to_string().as_str());
-                _json_output_.push_str(",\"baz\":");
-                _json_output_.push_str(baz.to_string().as_str());
-            }
-        }
-        _json_output_.push('}');
-        _json_output_
-    }
-
-    fn to_query_params_string(&self) -> String {
-        let mut _query_parts_: Vec<String> = Vec::new();
-        match &self {
-            Self::Empty {} => {
-                _query_parts_.push("type=EMPTY".to_string());
-            }
-            Self::NotEmpty { foo, bar, baz } => {
-                _query_parts_.push("type=NOT_EMPTY".to_string());
-                _query_parts_.push(format!("foo={}", encode_query_component(foo)));
-                _query_parts_.push(format!("bar={}", bar));
-                _query_parts_.push(format!("baz={}", baz));
-            }
-        }
-        _query_parts_.join("&")
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct FooSendErrorParams {
-    pub code: u16,
-    pub message: String,
-}
-
-impl ArriModel for FooSendErrorParams {
-    fn new() -> Self {
-        Self {
-            code: 0,
-            message: "".to_string(),
-        }
-    }
-    fn from_json(input: serde_json::Value) -> Self {
-        match input {
-            serde_json::Value::Object(_val_) => {
-                let code = match _val_.get("code") {
-                    Some(serde_json::Value::Number(code_val)) => {
-                        u16::try_from(code_val.as_u64().unwrap_or(0)).unwrap_or(0)
-                    }
-                    _ => 0,
-                };
-                let message = match _val_.get("message") {
-                    Some(serde_json::Value::String(message_val)) => message_val.to_owned(),
-                    _ => "".to_string(),
-                };
-                Self { code, message }
-            }
-            _ => Self::new(),
-        }
-    }
-    fn from_json_string(input: String) -> Self {
-        match serde_json::from_str(input.as_str()) {
-            Ok(val) => Self::from_json(val),
-            _ => Self::new(),
-        }
-    }
-    fn to_json_string(&self) -> String {
-        let mut _json_output_ = "{".to_string();
-
-        _json_output_.push_str("\"code\":");
-        _json_output_.push_str(&self.code.to_string().as_str());
-        _json_output_.push_str(",\"message\":");
-        _json_output_.push_str(serialize_string(&self.message).as_str());
-        _json_output_.push('}');
-        _json_output_
-    }
-    fn to_query_params_string(&self) -> String {
-        let mut _query_parts_: Vec<String> = Vec::new();
-        _query_parts_.push(format!("code={}", &self.code));
-        _query_parts_.push(format!("message={}", encode_query_component(&self.message)));
         _query_parts_.join("&")
     }
 }
@@ -2151,6 +2121,395 @@ impl ArriModel for FooObjectWithEveryTypeNestedArrayElementElement {
             "timestamp={}",
             encode_query_component(&serialize_date_time(&self.timestamp, false))
         ));
+        _query_parts_.join("&")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FooFailingStreamItem {
+    pub index: u32,
+    pub fail: bool,
+}
+
+impl ArriModel for FooFailingStreamItem {
+    fn new() -> Self {
+        Self {
+            index: 0,
+            fail: false,
+        }
+    }
+    fn from_json(input: serde_json::Value) -> Self {
+        match input {
+            serde_json::Value::Object(_val_) => {
+                let index = match _val_.get("index") {
+                    Some(serde_json::Value::Number(index_val)) => {
+                        u32::try_from(index_val.as_u64().unwrap_or(0)).unwrap_or(0)
+                    }
+                    _ => 0,
+                };
+                let fail = match _val_.get("fail") {
+                    Some(serde_json::Value::Bool(fail_val)) => fail_val.to_owned(),
+                    _ => false,
+                };
+                Self { index, fail }
+            }
+            _ => Self::new(),
+        }
+    }
+    fn from_json_string(input: String) -> Self {
+        match serde_json::from_str(input.as_str()) {
+            Ok(val) => Self::from_json(val),
+            _ => Self::new(),
+        }
+    }
+    fn to_json_string(&self) -> String {
+        let mut _json_output_ = "{".to_string();
+
+        _json_output_.push_str("\"index\":");
+        _json_output_.push_str(&self.index.to_string().as_str());
+        _json_output_.push_str(",\"fail\":");
+        _json_output_.push_str(&self.fail.to_string().as_str());
+        _json_output_.push('}');
+        _json_output_
+    }
+    fn to_query_params_string(&self) -> String {
+        let mut _query_parts_: Vec<String> = Vec::new();
+        _query_parts_.push(format!("index={}", &self.index));
+        _query_parts_.push(format!("fail={}", &self.fail));
+        _query_parts_.join("&")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FooEchoUntilCancelledItem {
+    pub index: u32,
+}
+
+impl ArriModel for FooEchoUntilCancelledItem {
+    fn new() -> Self {
+        Self { index: 0 }
+    }
+    fn from_json(input: serde_json::Value) -> Self {
+        match input {
+            serde_json::Value::Object(_val_) => {
+                let index = match _val_.get("index") {
+                    Some(serde_json::Value::Number(index_val)) => {
+                        u32::try_from(index_val.as_u64().unwrap_or(0)).unwrap_or(0)
+                    }
+                    _ => 0,
+                };
+                Self { index }
+            }
+            _ => Self::new(),
+        }
+    }
+    fn from_json_string(input: String) -> Self {
+        match serde_json::from_str(input.as_str()) {
+            Ok(val) => Self::from_json(val),
+            _ => Self::new(),
+        }
+    }
+    fn to_json_string(&self) -> String {
+        let mut _json_output_ = "{".to_string();
+
+        _json_output_.push_str("\"index\":");
+        _json_output_.push_str(&self.index.to_string().as_str());
+        _json_output_.push('}');
+        _json_output_
+    }
+    fn to_query_params_string(&self) -> String {
+        let mut _query_parts_: Vec<String> = Vec::new();
+        _query_parts_.push(format!("index={}", &self.index));
+        _query_parts_.join("&")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FooGetCallStatusParams {
+    pub tracking_id: String,
+}
+
+impl ArriModel for FooGetCallStatusParams {
+    fn new() -> Self {
+        Self {
+            tracking_id: "".to_string(),
+        }
+    }
+    fn from_json(input: serde_json::Value) -> Self {
+        match input {
+            serde_json::Value::Object(_val_) => {
+                let tracking_id = match _val_.get("trackingId") {
+                    Some(serde_json::Value::String(tracking_id_val)) => tracking_id_val.to_owned(),
+                    _ => "".to_string(),
+                };
+                Self { tracking_id }
+            }
+            _ => Self::new(),
+        }
+    }
+    fn from_json_string(input: String) -> Self {
+        match serde_json::from_str(input.as_str()) {
+            Ok(val) => Self::from_json(val),
+            _ => Self::new(),
+        }
+    }
+    fn to_json_string(&self) -> String {
+        let mut _json_output_ = "{".to_string();
+
+        _json_output_.push_str("\"trackingId\":");
+        _json_output_.push_str(serialize_string(&self.tracking_id).as_str());
+        _json_output_.push('}');
+        _json_output_
+    }
+    fn to_query_params_string(&self) -> String {
+        let mut _query_parts_: Vec<String> = Vec::new();
+        _query_parts_.push(format!(
+            "trackingId={}",
+            encode_query_component(&self.tracking_id)
+        ));
+        _query_parts_.join("&")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FooGetCallStatusResponse {
+    pub status: FooGetCallStatusResponseStatus,
+}
+
+impl ArriModel for FooGetCallStatusResponse {
+    fn new() -> Self {
+        Self {
+            status: FooGetCallStatusResponseStatus::default(),
+        }
+    }
+    fn from_json(input: serde_json::Value) -> Self {
+        match input {
+            serde_json::Value::Object(_val_) => {
+                let status = match _val_.get("status") {
+                    Some(serde_json::Value::String(status_val)) => {
+                        FooGetCallStatusResponseStatus::from_string(status_val.to_owned())
+                    }
+                    _ => FooGetCallStatusResponseStatus::default(),
+                };
+                Self { status }
+            }
+            _ => Self::new(),
+        }
+    }
+    fn from_json_string(input: String) -> Self {
+        match serde_json::from_str(input.as_str()) {
+            Ok(val) => Self::from_json(val),
+            _ => Self::new(),
+        }
+    }
+    fn to_json_string(&self) -> String {
+        let mut _json_output_ = "{".to_string();
+
+        _json_output_.push_str("\"status\":");
+        _json_output_.push_str(format!("\"{}\"", &self.status.serial_value()).as_str());
+        _json_output_.push('}');
+        _json_output_
+    }
+    fn to_query_params_string(&self) -> String {
+        let mut _query_parts_: Vec<String> = Vec::new();
+        _query_parts_.push(format!(
+            "status={}",
+            encode_query_component(&&self.status.serial_value())
+        ));
+        _query_parts_.join("&")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FooGetCallStatusResponseStatus {
+    Unknown,
+    Running,
+    Aborted,
+    Completed,
+}
+
+impl ArriEnum for FooGetCallStatusResponseStatus {
+    fn default() -> Self {
+        FooGetCallStatusResponseStatus::Unknown
+    }
+    fn from_string(input: String) -> Self {
+        match input.as_str() {
+            "unknown" => Self::Unknown,
+            "running" => Self::Running,
+            "aborted" => Self::Aborted,
+            "completed" => Self::Completed,
+            _ => Self::default(),
+        }
+    }
+    fn serial_value(&self) -> String {
+        match &self {
+            FooGetCallStatusResponseStatus::Unknown => "unknown".to_string(),
+            FooGetCallStatusResponseStatus::Running => "running".to_string(),
+            FooGetCallStatusResponseStatus::Aborted => "aborted".to_string(),
+            FooGetCallStatusResponseStatus::Completed => "completed".to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FooDiscriminatorWithEmptyObject {
+    Empty {},
+    NotEmpty { foo: String, bar: f64, baz: bool },
+}
+
+impl ArriModel for FooDiscriminatorWithEmptyObject {
+    fn new() -> Self {
+        Self::Empty {}
+    }
+
+    fn from_json(input: serde_json::Value) -> Self {
+        match input {
+            serde_json::Value::Object(_val_) => {
+                let r#type = match _val_.get("type") {
+                    Some(serde_json::Value::String(r#type_val)) => r#type_val.to_owned(),
+                    _ => "".to_string(),
+                };
+                match r#type.as_str() {
+                    "EMPTY" => Self::Empty {},
+                    "NOT_EMPTY" => {
+                        let foo = match _val_.get("foo") {
+                            Some(serde_json::Value::String(foo_val)) => foo_val.to_owned(),
+                            _ => "".to_string(),
+                        };
+                        let bar = match _val_.get("bar") {
+                            Some(serde_json::Value::Number(bar_val)) => {
+                                bar_val.as_f64().unwrap_or(0.0)
+                            }
+                            _ => 0.0,
+                        };
+                        let baz = match _val_.get("baz") {
+                            Some(serde_json::Value::Bool(baz_val)) => baz_val.to_owned(),
+                            _ => false,
+                        };
+                        Self::NotEmpty { foo, bar, baz }
+                    }
+                    _ => Self::new(),
+                }
+            }
+            _ => Self::new(),
+        }
+    }
+
+    fn from_json_string(input: String) -> Self {
+        match serde_json::from_str(input.as_str()) {
+            Ok(val) => Self::from_json(val),
+            _ => Self::new(),
+        }
+    }
+
+    fn to_json_string(&self) -> String {
+        let mut _json_output_ = "{".to_string();
+        match &self {
+            Self::Empty {} => {
+                _json_output_.push_str("\"type\":\"EMPTY\"");
+            }
+            Self::NotEmpty { foo, bar, baz } => {
+                _json_output_.push_str("\"type\":\"NOT_EMPTY\"");
+                _json_output_.push_str(",\"foo\":");
+                _json_output_.push_str(serialize_string(foo).as_str());
+                _json_output_.push_str(",\"bar\":");
+                _json_output_.push_str(bar.to_string().as_str());
+                _json_output_.push_str(",\"baz\":");
+                _json_output_.push_str(baz.to_string().as_str());
+            }
+        }
+        _json_output_.push('}');
+        _json_output_
+    }
+
+    fn to_query_params_string(&self) -> String {
+        let mut _query_parts_: Vec<String> = Vec::new();
+        match &self {
+            Self::Empty {} => {
+                _query_parts_.push("type=EMPTY".to_string());
+            }
+            Self::NotEmpty { foo, bar, baz } => {
+                _query_parts_.push("type=NOT_EMPTY".to_string());
+                _query_parts_.push(format!("foo={}", encode_query_component(foo)));
+                _query_parts_.push(format!("bar={}", bar));
+                _query_parts_.push(format!("baz={}", baz));
+            }
+        }
+        _query_parts_.join("&")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FooSendErrorParams {
+    pub code: String,
+    pub message: String,
+    pub data: Option<serde_json::Value>,
+}
+
+impl ArriModel for FooSendErrorParams {
+    fn new() -> Self {
+        Self {
+            code: "".to_string(),
+            message: "".to_string(),
+            data: None,
+        }
+    }
+    fn from_json(input: serde_json::Value) -> Self {
+        match input {
+            serde_json::Value::Object(_val_) => {
+                let code = match _val_.get("code") {
+                    Some(serde_json::Value::String(code_val)) => code_val.to_owned(),
+                    _ => "".to_string(),
+                };
+                let message = match _val_.get("message") {
+                    Some(serde_json::Value::String(message_val)) => message_val.to_owned(),
+                    _ => "".to_string(),
+                };
+                let data = match _val_.get("data") {
+                    Some(data_val) => Some(data_val.to_owned()),
+                    _ => None,
+                };
+                Self {
+                    code,
+                    message,
+                    data,
+                }
+            }
+            _ => Self::new(),
+        }
+    }
+    fn from_json_string(input: String) -> Self {
+        match serde_json::from_str(input.as_str()) {
+            Ok(val) => Self::from_json(val),
+            _ => Self::new(),
+        }
+    }
+    fn to_json_string(&self) -> String {
+        let mut _json_output_ = "{".to_string();
+
+        _json_output_.push_str("\"code\":");
+        _json_output_.push_str(serialize_string(&self.code).as_str());
+        _json_output_.push_str(",\"message\":");
+        _json_output_.push_str(serialize_string(&self.message).as_str());
+        match &self.data {
+            Some(data_val) => {
+                _json_output_.push_str(",\"data\":");
+                _json_output_.push_str(
+                    serde_json::to_string(data_val)
+                        .unwrap_or("null".to_string())
+                        .as_str(),
+                )
+            }
+            _ => {}
+        };
+        _json_output_.push('}');
+        _json_output_
+    }
+    fn to_query_params_string(&self) -> String {
+        let mut _query_parts_: Vec<String> = Vec::new();
+        _query_parts_.push(format!("code={}", encode_query_component(&self.code)));
+        _query_parts_.push(format!("message={}", encode_query_component(&self.message)));
+        println!("[WARNING] cannot serialize any's to query params. Skipping field at /SendErrorParams/data.");
         _query_parts_.join("&")
     }
 }
@@ -11037,203 +11396,6 @@ impl ArriModel for FooAutoReconnectResponse {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct FooStreamConnectionErrorTestParams {
-    pub status_code: i32,
-    pub status_message: String,
-}
-
-impl ArriModel for FooStreamConnectionErrorTestParams {
-    fn new() -> Self {
-        Self {
-            status_code: 0,
-            status_message: "".to_string(),
-        }
-    }
-    fn from_json(input: serde_json::Value) -> Self {
-        match input {
-            serde_json::Value::Object(_val_) => {
-                let status_code = match _val_.get("statusCode") {
-                    Some(serde_json::Value::Number(status_code_val)) => {
-                        i32::try_from(status_code_val.as_i64().unwrap_or(0)).unwrap_or(0)
-                    }
-                    _ => 0,
-                };
-                let status_message = match _val_.get("statusMessage") {
-                    Some(serde_json::Value::String(status_message_val)) => {
-                        status_message_val.to_owned()
-                    }
-                    _ => "".to_string(),
-                };
-                Self {
-                    status_code,
-                    status_message,
-                }
-            }
-            _ => Self::new(),
-        }
-    }
-    fn from_json_string(input: String) -> Self {
-        match serde_json::from_str(input.as_str()) {
-            Ok(val) => Self::from_json(val),
-            _ => Self::new(),
-        }
-    }
-    fn to_json_string(&self) -> String {
-        let mut _json_output_ = "{".to_string();
-
-        _json_output_.push_str("\"statusCode\":");
-        _json_output_.push_str(&self.status_code.to_string().as_str());
-        _json_output_.push_str(",\"statusMessage\":");
-        _json_output_.push_str(serialize_string(&self.status_message).as_str());
-        _json_output_.push('}');
-        _json_output_
-    }
-    fn to_query_params_string(&self) -> String {
-        let mut _query_parts_: Vec<String> = Vec::new();
-        _query_parts_.push(format!("statusCode={}", &self.status_code));
-        _query_parts_.push(format!(
-            "statusMessage={}",
-            encode_query_component(&self.status_message)
-        ));
-        _query_parts_.join("&")
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct FooStreamConnectionErrorTestResponse {
-    pub message: String,
-}
-
-impl ArriModel for FooStreamConnectionErrorTestResponse {
-    fn new() -> Self {
-        Self {
-            message: "".to_string(),
-        }
-    }
-    fn from_json(input: serde_json::Value) -> Self {
-        match input {
-            serde_json::Value::Object(_val_) => {
-                let message = match _val_.get("message") {
-                    Some(serde_json::Value::String(message_val)) => message_val.to_owned(),
-                    _ => "".to_string(),
-                };
-                Self { message }
-            }
-            _ => Self::new(),
-        }
-    }
-    fn from_json_string(input: String) -> Self {
-        match serde_json::from_str(input.as_str()) {
-            Ok(val) => Self::from_json(val),
-            _ => Self::new(),
-        }
-    }
-    fn to_json_string(&self) -> String {
-        let mut _json_output_ = "{".to_string();
-
-        _json_output_.push_str("\"message\":");
-        _json_output_.push_str(serialize_string(&self.message).as_str());
-        _json_output_.push('}');
-        _json_output_
-    }
-    fn to_query_params_string(&self) -> String {
-        let mut _query_parts_: Vec<String> = Vec::new();
-        _query_parts_.push(format!("message={}", encode_query_component(&self.message)));
-        _query_parts_.join("&")
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct FooStreamHeartbeatDetectionTestParams {
-    pub heartbeat_enabled: bool,
-}
-
-impl ArriModel for FooStreamHeartbeatDetectionTestParams {
-    fn new() -> Self {
-        Self {
-            heartbeat_enabled: false,
-        }
-    }
-    fn from_json(input: serde_json::Value) -> Self {
-        match input {
-            serde_json::Value::Object(_val_) => {
-                let heartbeat_enabled = match _val_.get("heartbeatEnabled") {
-                    Some(serde_json::Value::Bool(heartbeat_enabled_val)) => {
-                        heartbeat_enabled_val.to_owned()
-                    }
-                    _ => false,
-                };
-                Self { heartbeat_enabled }
-            }
-            _ => Self::new(),
-        }
-    }
-    fn from_json_string(input: String) -> Self {
-        match serde_json::from_str(input.as_str()) {
-            Ok(val) => Self::from_json(val),
-            _ => Self::new(),
-        }
-    }
-    fn to_json_string(&self) -> String {
-        let mut _json_output_ = "{".to_string();
-
-        _json_output_.push_str("\"heartbeatEnabled\":");
-        _json_output_.push_str(&self.heartbeat_enabled.to_string().as_str());
-        _json_output_.push('}');
-        _json_output_
-    }
-    fn to_query_params_string(&self) -> String {
-        let mut _query_parts_: Vec<String> = Vec::new();
-        _query_parts_.push(format!("heartbeatEnabled={}", &self.heartbeat_enabled));
-        _query_parts_.join("&")
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct FooStreamHeartbeatDetectionTestResponse {
-    pub message: String,
-}
-
-impl ArriModel for FooStreamHeartbeatDetectionTestResponse {
-    fn new() -> Self {
-        Self {
-            message: "".to_string(),
-        }
-    }
-    fn from_json(input: serde_json::Value) -> Self {
-        match input {
-            serde_json::Value::Object(_val_) => {
-                let message = match _val_.get("message") {
-                    Some(serde_json::Value::String(message_val)) => message_val.to_owned(),
-                    _ => "".to_string(),
-                };
-                Self { message }
-            }
-            _ => Self::new(),
-        }
-    }
-    fn from_json_string(input: String) -> Self {
-        match serde_json::from_str(input.as_str()) {
-            Ok(val) => Self::from_json(val),
-            _ => Self::new(),
-        }
-    }
-    fn to_json_string(&self) -> String {
-        let mut _json_output_ = "{".to_string();
-
-        _json_output_.push_str("\"message\":");
-        _json_output_.push_str(serialize_string(&self.message).as_str());
-        _json_output_.push('}');
-        _json_output_
-    }
-    fn to_query_params_string(&self) -> String {
-        let mut _query_parts_: Vec<String> = Vec::new();
-        _query_parts_.push(format!("message={}", encode_query_component(&self.message)));
-        _query_parts_.join("&")
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct FooStreamLargeObjectsResponse {
     pub numbers: Vec<f64>,
     pub objects: Vec<FooStreamLargeObjectsResponseObjectsElement>,
@@ -11722,11 +11884,115 @@ impl ArriModel for FooChatMessage {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct FooTestsStreamRetryWithNewCredentialsResponse {
+pub struct FooStreamResumableParams {
+    pub total: u16,
+    pub per_connection: u16,
+}
+
+impl ArriModel for FooStreamResumableParams {
+    fn new() -> Self {
+        Self {
+            total: 0,
+            per_connection: 0,
+        }
+    }
+    fn from_json(input: serde_json::Value) -> Self {
+        match input {
+            serde_json::Value::Object(_val_) => {
+                let total = match _val_.get("total") {
+                    Some(serde_json::Value::Number(total_val)) => {
+                        u16::try_from(total_val.as_u64().unwrap_or(0)).unwrap_or(0)
+                    }
+                    _ => 0,
+                };
+                let per_connection = match _val_.get("perConnection") {
+                    Some(serde_json::Value::Number(per_connection_val)) => {
+                        u16::try_from(per_connection_val.as_u64().unwrap_or(0)).unwrap_or(0)
+                    }
+                    _ => 0,
+                };
+                Self {
+                    total,
+                    per_connection,
+                }
+            }
+            _ => Self::new(),
+        }
+    }
+    fn from_json_string(input: String) -> Self {
+        match serde_json::from_str(input.as_str()) {
+            Ok(val) => Self::from_json(val),
+            _ => Self::new(),
+        }
+    }
+    fn to_json_string(&self) -> String {
+        let mut _json_output_ = "{".to_string();
+
+        _json_output_.push_str("\"total\":");
+        _json_output_.push_str(&self.total.to_string().as_str());
+        _json_output_.push_str(",\"perConnection\":");
+        _json_output_.push_str(&self.per_connection.to_string().as_str());
+        _json_output_.push('}');
+        _json_output_
+    }
+    fn to_query_params_string(&self) -> String {
+        let mut _query_parts_: Vec<String> = Vec::new();
+        _query_parts_.push(format!("total={}", &self.total));
+        _query_parts_.push(format!("perConnection={}", &self.per_connection));
+        _query_parts_.join("&")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FooStreamResumableResponse {
+    pub index: u16,
+}
+
+impl ArriModel for FooStreamResumableResponse {
+    fn new() -> Self {
+        Self { index: 0 }
+    }
+    fn from_json(input: serde_json::Value) -> Self {
+        match input {
+            serde_json::Value::Object(_val_) => {
+                let index = match _val_.get("index") {
+                    Some(serde_json::Value::Number(index_val)) => {
+                        u16::try_from(index_val.as_u64().unwrap_or(0)).unwrap_or(0)
+                    }
+                    _ => 0,
+                };
+                Self { index }
+            }
+            _ => Self::new(),
+        }
+    }
+    fn from_json_string(input: String) -> Self {
+        match serde_json::from_str(input.as_str()) {
+            Ok(val) => Self::from_json(val),
+            _ => Self::new(),
+        }
+    }
+    fn to_json_string(&self) -> String {
+        let mut _json_output_ = "{".to_string();
+
+        _json_output_.push_str("\"index\":");
+        _json_output_.push_str(&self.index.to_string().as_str());
+        _json_output_.push('}');
+        _json_output_
+    }
+    fn to_query_params_string(&self) -> String {
+        let mut _query_parts_: Vec<String> = Vec::new();
+        _query_parts_.push(format!("index={}", &self.index));
+        _query_parts_.join("&")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FooStreamRetryWithNewCredentialsResponse {
     pub message: String,
 }
 
-impl ArriModel for FooTestsStreamRetryWithNewCredentialsResponse {
+impl ArriModel for FooStreamRetryWithNewCredentialsResponse {
     fn new() -> Self {
         Self {
             message: "".to_string(),
@@ -11766,11 +12032,439 @@ impl ArriModel for FooTestsStreamRetryWithNewCredentialsResponse {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct FooUsersWatchUserParams {
+pub struct FooStreamThenFailParams {
+    pub item_count: u8,
+}
+
+impl ArriModel for FooStreamThenFailParams {
+    fn new() -> Self {
+        Self { item_count: 0 }
+    }
+    fn from_json(input: serde_json::Value) -> Self {
+        match input {
+            serde_json::Value::Object(_val_) => {
+                let item_count = match _val_.get("itemCount") {
+                    Some(serde_json::Value::Number(item_count_val)) => {
+                        u8::try_from(item_count_val.as_u64().unwrap_or(0)).unwrap_or(0)
+                    }
+                    _ => 0,
+                };
+                Self { item_count }
+            }
+            _ => Self::new(),
+        }
+    }
+    fn from_json_string(input: String) -> Self {
+        match serde_json::from_str(input.as_str()) {
+            Ok(val) => Self::from_json(val),
+            _ => Self::new(),
+        }
+    }
+    fn to_json_string(&self) -> String {
+        let mut _json_output_ = "{".to_string();
+
+        _json_output_.push_str("\"itemCount\":");
+        _json_output_.push_str(&self.item_count.to_string().as_str());
+        _json_output_.push('}');
+        _json_output_
+    }
+    fn to_query_params_string(&self) -> String {
+        let mut _query_parts_: Vec<String> = Vec::new();
+        _query_parts_.push(format!("itemCount={}", &self.item_count));
+        _query_parts_.join("&")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FooStreamThenFailResponse {
+    pub index: u8,
+}
+
+impl ArriModel for FooStreamThenFailResponse {
+    fn new() -> Self {
+        Self { index: 0 }
+    }
+    fn from_json(input: serde_json::Value) -> Self {
+        match input {
+            serde_json::Value::Object(_val_) => {
+                let index = match _val_.get("index") {
+                    Some(serde_json::Value::Number(index_val)) => {
+                        u8::try_from(index_val.as_u64().unwrap_or(0)).unwrap_or(0)
+                    }
+                    _ => 0,
+                };
+                Self { index }
+            }
+            _ => Self::new(),
+        }
+    }
+    fn from_json_string(input: String) -> Self {
+        match serde_json::from_str(input.as_str()) {
+            Ok(val) => Self::from_json(val),
+            _ => Self::new(),
+        }
+    }
+    fn to_json_string(&self) -> String {
+        let mut _json_output_ = "{".to_string();
+
+        _json_output_.push_str("\"index\":");
+        _json_output_.push_str(&self.index.to_string().as_str());
+        _json_output_.push('}');
+        _json_output_
+    }
+    fn to_query_params_string(&self) -> String {
+        let mut _query_parts_: Vec<String> = Vec::new();
+        _query_parts_.push(format!("index={}", &self.index));
+        _query_parts_.join("&")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FooStreamUntilCancelledResponse {
+    pub index: u32,
+}
+
+impl ArriModel for FooStreamUntilCancelledResponse {
+    fn new() -> Self {
+        Self { index: 0 }
+    }
+    fn from_json(input: serde_json::Value) -> Self {
+        match input {
+            serde_json::Value::Object(_val_) => {
+                let index = match _val_.get("index") {
+                    Some(serde_json::Value::Number(index_val)) => {
+                        u32::try_from(index_val.as_u64().unwrap_or(0)).unwrap_or(0)
+                    }
+                    _ => 0,
+                };
+                Self { index }
+            }
+            _ => Self::new(),
+        }
+    }
+    fn from_json_string(input: String) -> Self {
+        match serde_json::from_str(input.as_str()) {
+            Ok(val) => Self::from_json(val),
+            _ => Self::new(),
+        }
+    }
+    fn to_json_string(&self) -> String {
+        let mut _json_output_ = "{".to_string();
+
+        _json_output_.push_str("\"index\":");
+        _json_output_.push_str(&self.index.to_string().as_str());
+        _json_output_.push('}');
+        _json_output_
+    }
+    fn to_query_params_string(&self) -> String {
+        let mut _query_parts_: Vec<String> = Vec::new();
+        _query_parts_.push(format!("index={}", &self.index));
+        _query_parts_.join("&")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FooStreamWithPauseParams {
+    pub pause_ms: u32,
+}
+
+impl ArriModel for FooStreamWithPauseParams {
+    fn new() -> Self {
+        Self { pause_ms: 0 }
+    }
+    fn from_json(input: serde_json::Value) -> Self {
+        match input {
+            serde_json::Value::Object(_val_) => {
+                let pause_ms = match _val_.get("pauseMs") {
+                    Some(serde_json::Value::Number(pause_ms_val)) => {
+                        u32::try_from(pause_ms_val.as_u64().unwrap_or(0)).unwrap_or(0)
+                    }
+                    _ => 0,
+                };
+                Self { pause_ms }
+            }
+            _ => Self::new(),
+        }
+    }
+    fn from_json_string(input: String) -> Self {
+        match serde_json::from_str(input.as_str()) {
+            Ok(val) => Self::from_json(val),
+            _ => Self::new(),
+        }
+    }
+    fn to_json_string(&self) -> String {
+        let mut _json_output_ = "{".to_string();
+
+        _json_output_.push_str("\"pauseMs\":");
+        _json_output_.push_str(&self.pause_ms.to_string().as_str());
+        _json_output_.push('}');
+        _json_output_
+    }
+    fn to_query_params_string(&self) -> String {
+        let mut _query_parts_: Vec<String> = Vec::new();
+        _query_parts_.push(format!("pauseMs={}", &self.pause_ms));
+        _query_parts_.join("&")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FooStreamWithPauseResponse {
+    pub index: u8,
+}
+
+impl ArriModel for FooStreamWithPauseResponse {
+    fn new() -> Self {
+        Self { index: 0 }
+    }
+    fn from_json(input: serde_json::Value) -> Self {
+        match input {
+            serde_json::Value::Object(_val_) => {
+                let index = match _val_.get("index") {
+                    Some(serde_json::Value::Number(index_val)) => {
+                        u8::try_from(index_val.as_u64().unwrap_or(0)).unwrap_or(0)
+                    }
+                    _ => 0,
+                };
+                Self { index }
+            }
+            _ => Self::new(),
+        }
+    }
+    fn from_json_string(input: String) -> Self {
+        match serde_json::from_str(input.as_str()) {
+            Ok(val) => Self::from_json(val),
+            _ => Self::new(),
+        }
+    }
+    fn to_json_string(&self) -> String {
+        let mut _json_output_ = "{".to_string();
+
+        _json_output_.push_str("\"index\":");
+        _json_output_.push_str(&self.index.to_string().as_str());
+        _json_output_.push('}');
+        _json_output_
+    }
+    fn to_query_params_string(&self) -> String {
+        let mut _query_parts_: Vec<String> = Vec::new();
+        _query_parts_.push(format!("index={}", &self.index));
+        _query_parts_.join("&")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FooUploadChatMessagesResult {
+    pub count: u32,
+    pub messages: Vec<FooChatMessage>,
+}
+
+impl ArriModel for FooUploadChatMessagesResult {
+    fn new() -> Self {
+        Self {
+            count: 0,
+            messages: Vec::new(),
+        }
+    }
+    fn from_json(input: serde_json::Value) -> Self {
+        match input {
+            serde_json::Value::Object(_val_) => {
+                let count = match _val_.get("count") {
+                    Some(serde_json::Value::Number(count_val)) => {
+                        u32::try_from(count_val.as_u64().unwrap_or(0)).unwrap_or(0)
+                    }
+                    _ => 0,
+                };
+                let messages = match _val_.get("messages") {
+                    Some(serde_json::Value::Array(messages_val)) => {
+                        let mut messages_val_result: Vec<FooChatMessage> = Vec::new();
+                        for messages_val_element in messages_val {
+                            messages_val_result.push(match Some(messages_val_element) {
+                                Some(messages_val_element_val) => match messages_val_element_val {
+                                    serde_json::Value::Object(_) => FooChatMessage::from_json(
+                                        messages_val_element_val.to_owned(),
+                                    ),
+                                    _ => FooChatMessage::new(),
+                                },
+                                _ => FooChatMessage::new(),
+                            });
+                        }
+                        messages_val_result
+                    }
+                    _ => Vec::new(),
+                };
+                Self { count, messages }
+            }
+            _ => Self::new(),
+        }
+    }
+    fn from_json_string(input: String) -> Self {
+        match serde_json::from_str(input.as_str()) {
+            Ok(val) => Self::from_json(val),
+            _ => Self::new(),
+        }
+    }
+    fn to_json_string(&self) -> String {
+        let mut _json_output_ = "{".to_string();
+
+        _json_output_.push_str("\"count\":");
+        _json_output_.push_str(&self.count.to_string().as_str());
+        _json_output_.push_str(",\"messages\":");
+        _json_output_.push('[');
+        for (_index_, _element_) in self.messages.iter().enumerate() {
+            if _index_ != 0 {
+                _json_output_.push(',');
+            }
+            _json_output_.push_str(_element_.to_json_string().as_str());
+        }
+        _json_output_.push(']');
+        _json_output_.push('}');
+        _json_output_
+    }
+    fn to_query_params_string(&self) -> String {
+        let mut _query_parts_: Vec<String> = Vec::new();
+        _query_parts_.push(format!("count={}", &self.count));
+        println!("[WARNING] cannot serialize arrays to query params. Skipping field at /UploadChatMessagesResult/messages.");
+        _query_parts_.join("&")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FooUploadThenFailResponse {
+    pub count: u32,
+}
+
+impl ArriModel for FooUploadThenFailResponse {
+    fn new() -> Self {
+        Self { count: 0 }
+    }
+    fn from_json(input: serde_json::Value) -> Self {
+        match input {
+            serde_json::Value::Object(_val_) => {
+                let count = match _val_.get("count") {
+                    Some(serde_json::Value::Number(count_val)) => {
+                        u32::try_from(count_val.as_u64().unwrap_or(0)).unwrap_or(0)
+                    }
+                    _ => 0,
+                };
+                Self { count }
+            }
+            _ => Self::new(),
+        }
+    }
+    fn from_json_string(input: String) -> Self {
+        match serde_json::from_str(input.as_str()) {
+            Ok(val) => Self::from_json(val),
+            _ => Self::new(),
+        }
+    }
+    fn to_json_string(&self) -> String {
+        let mut _json_output_ = "{".to_string();
+
+        _json_output_.push_str("\"count\":");
+        _json_output_.push_str(&self.count.to_string().as_str());
+        _json_output_.push('}');
+        _json_output_
+    }
+    fn to_query_params_string(&self) -> String {
+        let mut _query_parts_: Vec<String> = Vec::new();
+        _query_parts_.push(format!("count={}", &self.count));
+        _query_parts_.join("&")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FooUploadUntilCancelledItem {
+    pub index: u32,
+}
+
+impl ArriModel for FooUploadUntilCancelledItem {
+    fn new() -> Self {
+        Self { index: 0 }
+    }
+    fn from_json(input: serde_json::Value) -> Self {
+        match input {
+            serde_json::Value::Object(_val_) => {
+                let index = match _val_.get("index") {
+                    Some(serde_json::Value::Number(index_val)) => {
+                        u32::try_from(index_val.as_u64().unwrap_or(0)).unwrap_or(0)
+                    }
+                    _ => 0,
+                };
+                Self { index }
+            }
+            _ => Self::new(),
+        }
+    }
+    fn from_json_string(input: String) -> Self {
+        match serde_json::from_str(input.as_str()) {
+            Ok(val) => Self::from_json(val),
+            _ => Self::new(),
+        }
+    }
+    fn to_json_string(&self) -> String {
+        let mut _json_output_ = "{".to_string();
+
+        _json_output_.push_str("\"index\":");
+        _json_output_.push_str(&self.index.to_string().as_str());
+        _json_output_.push('}');
+        _json_output_
+    }
+    fn to_query_params_string(&self) -> String {
+        let mut _query_parts_: Vec<String> = Vec::new();
+        _query_parts_.push(format!("index={}", &self.index));
+        _query_parts_.join("&")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FooUploadUntilCancelledResponse {
+    pub count: u32,
+}
+
+impl ArriModel for FooUploadUntilCancelledResponse {
+    fn new() -> Self {
+        Self { count: 0 }
+    }
+    fn from_json(input: serde_json::Value) -> Self {
+        match input {
+            serde_json::Value::Object(_val_) => {
+                let count = match _val_.get("count") {
+                    Some(serde_json::Value::Number(count_val)) => {
+                        u32::try_from(count_val.as_u64().unwrap_or(0)).unwrap_or(0)
+                    }
+                    _ => 0,
+                };
+                Self { count }
+            }
+            _ => Self::new(),
+        }
+    }
+    fn from_json_string(input: String) -> Self {
+        match serde_json::from_str(input.as_str()) {
+            Ok(val) => Self::from_json(val),
+            _ => Self::new(),
+        }
+    }
+    fn to_json_string(&self) -> String {
+        let mut _json_output_ = "{".to_string();
+
+        _json_output_.push_str("\"count\":");
+        _json_output_.push_str(&self.count.to_string().as_str());
+        _json_output_.push('}');
+        _json_output_
+    }
+    fn to_query_params_string(&self) -> String {
+        let mut _query_parts_: Vec<String> = Vec::new();
+        _query_parts_.push(format!("count={}", &self.count));
+        _query_parts_.join("&")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FooUsersWatchUserInput {
     pub user_id: String,
 }
 
-impl ArriModel for FooUsersWatchUserParams {
+impl ArriModel for FooUsersWatchUserInput {
     fn new() -> Self {
         Self {
             user_id: "".to_string(),
@@ -11810,26 +12504,26 @@ impl ArriModel for FooUsersWatchUserParams {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct FooUsersWatchUserResponse {
+pub struct FooUsersWatchUserOutput {
     pub id: String,
-    pub role: FooUsersWatchUserResponseRole,
+    pub role: FooUsersWatchUserOutputRole,
     /// A profile picture
     pub photo: Option<FooUserPhoto>,
     pub created_at: DateTime<FixedOffset>,
     pub num_followers: i32,
     pub settings: FooUserSettings,
-    pub recent_notifications: Vec<FooUsersWatchUserResponseRecentNotificationsElement>,
-    pub bookmarks: BTreeMap<String, FooUsersWatchUserResponseBookmarksValue>,
+    pub recent_notifications: Vec<FooUsersWatchUserOutputRecentNotificationsElement>,
+    pub bookmarks: BTreeMap<String, FooUsersWatchUserOutputBookmarksValue>,
     pub metadata: BTreeMap<String, serde_json::Value>,
     pub random_list: Vec<serde_json::Value>,
     pub bio: Option<String>,
 }
 
-impl ArriModel for FooUsersWatchUserResponse {
+impl ArriModel for FooUsersWatchUserOutput {
     fn new() -> Self {
         Self {
             id: "".to_string(),
-            role: FooUsersWatchUserResponseRole::default(),
+            role: FooUsersWatchUserOutputRole::default(),
             photo: None,
             created_at: DateTime::default(),
             num_followers: 0,
@@ -11850,9 +12544,9 @@ impl ArriModel for FooUsersWatchUserResponse {
                 };
                 let role = match _val_.get("role") {
                     Some(serde_json::Value::String(role_val)) => {
-                        FooUsersWatchUserResponseRole::from_string(role_val.to_owned())
+                        FooUsersWatchUserOutputRole::from_string(role_val.to_owned())
                     }
-                    _ => FooUsersWatchUserResponseRole::default(),
+                    _ => FooUsersWatchUserOutputRole::default(),
                 };
                 let photo = match _val_.get("photo") {
                     Some(photo_val) => match photo_val {
@@ -11883,17 +12577,17 @@ impl ArriModel for FooUsersWatchUserResponse {
                 let recent_notifications = match _val_.get("recentNotifications") {
                     Some(serde_json::Value::Array(recent_notifications_val)) => {
                         let mut recent_notifications_val_result: Vec<
-                            FooUsersWatchUserResponseRecentNotificationsElement,
+                            FooUsersWatchUserOutputRecentNotificationsElement,
                         > = Vec::new();
                         for recent_notifications_val_element in recent_notifications_val {
                             recent_notifications_val_result.push(match Some(recent_notifications_val_element) {
                 Some(recent_notifications_val_element_val) => match recent_notifications_val_element_val {
                     serde_json::Value::Object(_) => {
-                        FooUsersWatchUserResponseRecentNotificationsElement::from_json(recent_notifications_val_element_val.to_owned())
+                        FooUsersWatchUserOutputRecentNotificationsElement::from_json(recent_notifications_val_element_val.to_owned())
                     }
-                    _ => FooUsersWatchUserResponseRecentNotificationsElement::new(),
+                    _ => FooUsersWatchUserOutputRecentNotificationsElement::new(),
                 },
-                _ => FooUsersWatchUserResponseRecentNotificationsElement::new(),
+                _ => FooUsersWatchUserOutputRecentNotificationsElement::new(),
             });
                         }
                         recent_notifications_val_result
@@ -11904,18 +12598,18 @@ impl ArriModel for FooUsersWatchUserResponse {
                     Some(serde_json::Value::Object(bookmarks_val)) => {
                         let mut bookmarks_val_result: BTreeMap<
                             String,
-                            FooUsersWatchUserResponseBookmarksValue,
+                            FooUsersWatchUserOutputBookmarksValue,
                         > = BTreeMap::new();
                         for (_key_, _value_) in bookmarks_val.into_iter() {
                             bookmarks_val_result.insert(
                                 _key_.to_owned(),
                                 match Some(_value_.to_owned()) {
                                     Some(value_val) => {
-                                        FooUsersWatchUserResponseBookmarksValue::from_json(
+                                        FooUsersWatchUserOutputBookmarksValue::from_json(
                                             value_val.to_owned(),
                                         )
                                     }
-                                    _ => FooUsersWatchUserResponseBookmarksValue::new(),
+                                    _ => FooUsersWatchUserOutputBookmarksValue::new(),
                                 },
                             );
                         }
@@ -12067,17 +12761,17 @@ impl ArriModel for FooUsersWatchUserResponse {
             "role={}",
             encode_query_component(&&self.role.serial_value())
         ));
-        println!("[WARNING] cannot serialize nested objects to query params. Skipping field at /UsersWatchUserResponse/photo.");
+        println!("[WARNING] cannot serialize nested objects to query params. Skipping field at /UsersWatchUserOutput/photo.");
         _query_parts_.push(format!(
             "createdAt={}",
             encode_query_component(&serialize_date_time(&self.created_at, false))
         ));
         _query_parts_.push(format!("numFollowers={}", &self.num_followers));
-        println!("[WARNING] cannot serialize nested objects to query params. Skipping field at /UsersWatchUserResponse/settings.");
-        println!("[WARNING] cannot serialize arrays to query params. Skipping field at /UsersWatchUserResponse/recentNotifications.");
-        println!("[WARNING] cannot serialize nested objects to query params. Skipping field at /UsersWatchUserResponse/bookmarks.");
-        println!("[WARNING] cannot serialize nested objects to query params. Skipping field at /UsersWatchUserResponse/metadata.");
-        println!("[WARNING] cannot serialize arrays to query params. Skipping field at /UsersWatchUserResponse/randomList.");
+        println!("[WARNING] cannot serialize nested objects to query params. Skipping field at /UsersWatchUserOutput/settings.");
+        println!("[WARNING] cannot serialize arrays to query params. Skipping field at /UsersWatchUserOutput/recentNotifications.");
+        println!("[WARNING] cannot serialize nested objects to query params. Skipping field at /UsersWatchUserOutput/bookmarks.");
+        println!("[WARNING] cannot serialize nested objects to query params. Skipping field at /UsersWatchUserOutput/metadata.");
+        println!("[WARNING] cannot serialize arrays to query params. Skipping field at /UsersWatchUserOutput/randomList.");
         match &self.bio {
             Some(bio_val) => {
                 _query_parts_.push(format!("bio={}", encode_query_component(bio_val)));
@@ -12089,14 +12783,14 @@ impl ArriModel for FooUsersWatchUserResponse {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum FooUsersWatchUserResponseRole {
+pub enum FooUsersWatchUserOutputRole {
     Standard,
     Admin,
 }
 
-impl ArriEnum for FooUsersWatchUserResponseRole {
+impl ArriEnum for FooUsersWatchUserOutputRole {
     fn default() -> Self {
-        FooUsersWatchUserResponseRole::Standard
+        FooUsersWatchUserOutputRole::Standard
     }
     fn from_string(input: String) -> Self {
         match input.as_str() {
@@ -12107,8 +12801,8 @@ impl ArriEnum for FooUsersWatchUserResponseRole {
     }
     fn serial_value(&self) -> String {
         match &self {
-            FooUsersWatchUserResponseRole::Standard => "standard".to_string(),
-            FooUsersWatchUserResponseRole::Admin => "admin".to_string(),
+            FooUsersWatchUserOutputRole::Standard => "standard".to_string(),
+            FooUsersWatchUserOutputRole::Admin => "admin".to_string(),
         }
     }
 }
@@ -12302,7 +12996,7 @@ impl ArriEnum for FooUserSettingsPreferredTheme {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum FooUsersWatchUserResponseRecentNotificationsElement {
+pub enum FooUsersWatchUserOutputRecentNotificationsElement {
     PostLike {
         post_id: String,
         user_id: String,
@@ -12314,7 +13008,7 @@ pub enum FooUsersWatchUserResponseRecentNotificationsElement {
     },
 }
 
-impl ArriModel for FooUsersWatchUserResponseRecentNotificationsElement {
+impl ArriModel for FooUsersWatchUserOutputRecentNotificationsElement {
     fn new() -> Self {
         Self::PostLike {
             post_id: "".to_string(),
@@ -12433,12 +13127,12 @@ impl ArriModel for FooUsersWatchUserResponseRecentNotificationsElement {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct FooUsersWatchUserResponseBookmarksValue {
+pub struct FooUsersWatchUserOutputBookmarksValue {
     pub post_id: String,
     pub user_id: String,
 }
 
-impl ArriModel for FooUsersWatchUserResponseBookmarksValue {
+impl ArriModel for FooUsersWatchUserOutputBookmarksValue {
     fn new() -> Self {
         Self {
             post_id: "".to_string(),
@@ -12481,6 +13175,50 @@ impl ArriModel for FooUsersWatchUserResponseBookmarksValue {
         let mut _query_parts_: Vec<String> = Vec::new();
         _query_parts_.push(format!("postId={}", encode_query_component(&self.post_id)));
         _query_parts_.push(format!("userId={}", encode_query_component(&self.user_id)));
+        _query_parts_.join("&")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FooManuallyAddedModel {
+    pub hello: String,
+}
+
+impl ArriModel for FooManuallyAddedModel {
+    fn new() -> Self {
+        Self {
+            hello: "".to_string(),
+        }
+    }
+    fn from_json(input: serde_json::Value) -> Self {
+        match input {
+            serde_json::Value::Object(_val_) => {
+                let hello = match _val_.get("hello") {
+                    Some(serde_json::Value::String(hello_val)) => hello_val.to_owned(),
+                    _ => "".to_string(),
+                };
+                Self { hello }
+            }
+            _ => Self::new(),
+        }
+    }
+    fn from_json_string(input: String) -> Self {
+        match serde_json::from_str(input.as_str()) {
+            Ok(val) => Self::from_json(val),
+            _ => Self::new(),
+        }
+    }
+    fn to_json_string(&self) -> String {
+        let mut _json_output_ = "{".to_string();
+
+        _json_output_.push_str("\"hello\":");
+        _json_output_.push_str(serialize_string(&self.hello).as_str());
+        _json_output_.push('}');
+        _json_output_
+    }
+    fn to_query_params_string(&self) -> String {
+        let mut _query_parts_: Vec<String> = Vec::new();
+        _query_parts_.push(format!("hello={}", encode_query_component(&self.hello)));
         _query_parts_.join("&")
     }
 }
