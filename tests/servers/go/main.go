@@ -9,8 +9,9 @@ import (
 	"syscall"
 	"time"
 
-	arri "github.com/modiimedia/arri/languages/go/go-core"
 	"github.com/modiimedia/arri/languages/go/adapters/coderws"
+	"github.com/modiimedia/arri/languages/go/adapters/gorillaws"
+	arri "github.com/modiimedia/arri/languages/go/go-core"
 	arriserver "github.com/modiimedia/arri/languages/go/go-server"
 )
 
@@ -83,7 +84,12 @@ func main() {
 		w.WriteHeader(200)
 		w.Write([]byte("ok"))
 	})
-	mux.Handle(wsAdapter.Path(), coderws.Handler(wsAdapter))
+	// WS_LIBRARY=gorilla runs the WebSocket transport on gorilla/websocket instead of coder/websocket
+	wsHandler := coderws.Handler(wsAdapter)
+	if os.Getenv("WS_LIBRARY") == "gorilla" {
+		wsHandler = gorillaws.Handler(wsAdapter)
+	}
+	mux.Handle(wsAdapter.Path(), wsHandler)
 	mux.Handle("/", httpAdapter)
 
 	port := os.Getenv("PORT")

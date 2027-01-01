@@ -1,8 +1,9 @@
-go 1.26
+go 1.24.0
 
 use (
 	.
 	./languages/go/adapters/coderws
+	./languages/go/adapters/gorillaws
 	./playground/go
 	./tests/servers/go
 )
