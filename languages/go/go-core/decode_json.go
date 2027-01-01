@@ -556,13 +556,11 @@ func arrayFromJSON(data *gjson.Result, target reflect.Value, context *DecoderCon
 	for i := 0; i < numItems; i++ {
 		element := json[i]
 		subTarget := target.Index(i)
-		context.InstancePath = currCtx.InstancePath + "/" + fmt.Sprint(i)
-		success := typeFromJSON(&element, subTarget, context)
-		if !success {
+		context.InstancePath = currCtx.InstancePath + "/" + strconv.Itoa(i)
+		// decodes in place: the slice already has its final length
+		if !typeFromJSON(&element, subTarget, context) {
 			hasErr = true
-			continue
 		}
-		reflect.Append(target, subTarget)
 	}
 	context.EnumValues = currCtx.EnumValues
 	context.CurrentDepth = currCtx.CurrentDepth

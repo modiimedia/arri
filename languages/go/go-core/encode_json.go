@@ -280,7 +280,7 @@ func encodeArrayToJSON(v reflect.Value, c *EncodingContext) error {
 		if i > 0 {
 			c.Buffer = append(c.Buffer, ',')
 		}
-		c.InstancePath = instancePath + "/" + fmt.Sprint(i)
+		c.InstancePath = instancePath + "/" + strconv.Itoa(i)
 		c.SchemaPath = schemaPath + "/elements"
 		err := encodeValueToJSON(slice.Index(i), c)
 		if err != nil {
