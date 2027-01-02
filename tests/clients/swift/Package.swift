@@ -1,4 +1,4 @@
-// swift-tools-version: 5.10
+// swift-tools-version: 6.0
 
 import PackageDescription
 
@@ -16,5 +16,6 @@ let package = Package(
             dependencies: ["ArriClient"]
         ),
         .testTarget(name: "TestClientSwiftTests", dependencies: ["TestClientSwift", "ArriClient"])
-    ]
+    ],
+    swiftLanguageModes: [.v5]
 )
