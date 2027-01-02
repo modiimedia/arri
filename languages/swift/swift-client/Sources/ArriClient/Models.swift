@@ -3,9 +3,6 @@ import Foundation
 import FoundationNetworking
 #endif
 
-let jsonEncoder = JSONEncoder()
-let jsonDecoder = JSONDecoder()
-
 //// Serialize / Deserialize
 
 public protocol ArriClientModel: Equatable {
@@ -92,21 +89,9 @@ public func serializeDate(_ input: Date, withQuotes: Bool = true) -> String {
     return __dateFormatter.string(from: input)
 }
 public func serializeString(input: String) -> String {
-    do {
-        let inputValue = try jsonEncoder.encode(input)
-        return String(data: inputValue, encoding: .utf8) ?? "\"\""
-    } catch {
-        return "\"\""
-    }
-}
-
-public func serializeAny(input: JSON) -> String {
-    do {
-        let inputValue = try jsonEncoder.encode(input)
-        return String(data: inputValue, encoding: .utf8) ?? "null"
-    } catch {
-        return "null"
-    }
+    var output = ""
+    writeJSONString(input, to: &output)
+    return output
 }
 
 extension URLComponents {

@@ -30,17 +30,10 @@ export function swiftEnumFromSchema(
         canBeQueryString: true,
         hasRequiredRef: false,
         fromJsonTemplate(input, target) {
-            if (context.isOptional) {
-                return `        if ${input}.exists() {
-                    ${target} = ${prefixedTypeName}(serialValue: ${input}.string ?? "")
-                }`;
+            if (isNullable) {
+                return `        ${target} = ${input}?.string.map { ${prefixedTypeName}(serialValue: $0) }`;
             }
-            if (schema.isNullable) {
-                return `        if ${input}.string != nil {
-                    ${target} = ${prefixedTypeName}(serialValue: ${input}.string ?? "")
-                }`;
-            }
-            return `        ${target} = ${prefixedTypeName}(serialValue: ${input}.string ?? "")`;
+            return `        ${target} = ${prefixedTypeName}(serialValue: ${input}?.string ?? "")`;
         },
         toJsonTemplate(input, target) {
             if (context.isOptional) {

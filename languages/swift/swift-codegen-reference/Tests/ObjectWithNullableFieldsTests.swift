@@ -27,7 +27,7 @@ final class ObjectWithNullableFieldsTests: XCTestCase {
         unionExternal: UnionExternal.array(["hello", "world"]),
         unionInternal: UnionInternal.circle(UnionInternalCircle(radius: 2.5)),
         unionAdjacent: UnionAdjacent.boolean(true),
-        any: JSON(parseJSON: "{\"message\":\"hello world\"}")
+        any: ["message": "hello world"]
     )
     func testFromJSON() throws {
         let allNullJson = try String(contentsOfFile: allNullLocation, encoding: .utf8)

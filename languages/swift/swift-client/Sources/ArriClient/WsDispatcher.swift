@@ -314,8 +314,7 @@ final class WsSocket: @unchecked Sendable {
         }
         let closeCode = task.closeCode.rawValue
         let reason = task.closeReason.map { String(decoding: $0, as: UTF8.self) } ?? ""
-        var data: JSON = ["closeCode": JSON(closeCode)]
-        data["closeReason"] = JSON(reason)
+        let data: JSON = ["closeCode": JSON(closeCode), "closeReason": JSON(reason)]
         return ArriClientError(
             code: .connectionError,
             message: closeCode == 0

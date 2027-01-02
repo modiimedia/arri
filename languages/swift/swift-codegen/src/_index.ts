@@ -185,7 +185,7 @@ export function swiftTypeFromSchema(
                     schema,
                     context,
                     'UInt8',
-                    'uInt8',
+                    'uint8',
                     '0',
                 );
             case 'int16':
@@ -201,7 +201,7 @@ export function swiftTypeFromSchema(
                     schema,
                     context,
                     'UInt16',
-                    'uInt16',
+                    'uint16',
                     '0',
                 );
             case 'int32':
@@ -217,7 +217,7 @@ export function swiftTypeFromSchema(
                     schema,
                     context,
                     'UInt32',
-                    'uInt32',
+                    'uint32',
                     '0',
                 );
             case 'int64':

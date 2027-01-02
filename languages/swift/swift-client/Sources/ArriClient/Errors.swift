@@ -85,12 +85,12 @@ public struct ArriClientError: Error, @unchecked Sendable, CustomStringConvertib
     /// Reads an Arri error body. Returns `nil` if `body` isn't one.
     public static func fromBody(_ body: Data?, httpStatus: Int? = nil) -> ArriClientError? {
         guard let body = body, !body.isEmpty, let json = try? JSON(data: body) else { return nil }
-        guard let code = json["code"].string else { return nil }
+        guard let code = json["code"]?.string else { return nil }
         return ArriClientError(
             code: ArriErrorCode(code),
-            message: json["message"].string,
-            type: json["type"].string,
-            data: json["data"].exists() ? json["data"] : nil,
+            message: json["message"]?.string,
+            type: json["type"]?.string,
+            data: json["data"],
             httpStatus: httpStatus
         )
     }

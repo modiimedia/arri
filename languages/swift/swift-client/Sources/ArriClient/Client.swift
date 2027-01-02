@@ -261,8 +261,11 @@ public final class ArriClientContext: @unchecked Sendable {
         case 1, 2: alternatives = "It's available over \(quoted.joined(separator: " and "))."
         default: alternatives = "It's available over \(quoted.dropLast().joined(separator: ", ")) and \(quoted.last!)."
         }
-        var data: JSON = ["transport": JSON(transport), "kind": JSON(kind.rawValue)]
-        data["availableTransports"] = JSON(available)
+        let data: JSON = [
+            "transport": JSON(transport),
+            "kind": JSON(kind.rawValue),
+            "availableTransports": JSON(available.map { JSON($0) }),
+        ]
         return ArriClientError(
             code: .unimplemented,
             message: "\"\(rpcName)\" is \(kind.descriptionForErrors), which the server doesn't serve over \"\(transport)\". \(alternatives)",

@@ -1,1402 +1,851 @@
-//  SwiftyJSON.swift
-//
-//  Copyright (c) 2014 - 2017 Ruoyu Fu, Pinglin Tang
-//
-//  Permission is hereby granted, free of charge, to any person obtaining a copy
-//  of this software and associated documentation files (the "Software"), to deal
-//  in the Software without restriction, including without limitation the rights
-//  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-//  copies of the Software, and to permit persons to whom the Software is
-//  furnished to do so, subject to the following conditions:
-//
-//  The above copyright notice and this permission notice shall be included in
-//  all copies or substantial portions of the Software.
-//
-//  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-//  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-//  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-//  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-//  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-//  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-//  THE SOFTWARE.
-
 import Foundation
 
-// MARK: - Error
-// swiftlint:disable line_length
-public enum ArriJSONError: Int, Swift.Error {
-    case unsupportedType = 999
-    case indexOutOfBounds = 900
-    case elementTooDeep = 902
-    case wrongType = 901
-    case notExist = 500
-    case invalidJSON = 490
-}
-
-extension ArriJSONError: CustomNSError {
-
-    /// return the error domain of ArriJSONError
-    public static var errorDomain: String { return "com.arrijson.ArriJSON" }
-
-    /// return the error code of ArriJSONError
-    public var errorCode: Int { return self.rawValue }
-
-    /// return the userInfo of ArriJSONError
-    public var errorUserInfo: [String: Any] {
-        switch self {
-        case .unsupportedType:
-            return [NSLocalizedDescriptionKey: "It is an unsupported type."]
-        case .indexOutOfBounds:
-            return [NSLocalizedDescriptionKey: "Array Index is out of bounds."]
-        case .wrongType:
-            return [NSLocalizedDescriptionKey: "Couldn't merge, because the JSONs differ in type on top level."]
-        case .notExist:
-            return [NSLocalizedDescriptionKey: "Dictionary key does not exist."]
-        case .invalidJSON:
-            return [NSLocalizedDescriptionKey: "JSON is invalid."]
-        case .elementTooDeep:
-            return [NSLocalizedDescriptionKey: "Element too deep. Increase maxObjectDepth and make sure there is no reference loop."]
-        }
-    }
-}
-
-// MARK: - JSON Type
-
-/**
-JSON's type definitions.
-
-See http://www.json.org
-*/
-public enum Type: Int {
-	case number
-	case string
-	case bool
-	case array
-	case dictionary
-	case null
-	case unknown
-}
-
-// MARK: - JSON Base
-
-public struct JSON {
-
-	/**
-	 Creates a JSON using the data.
-	
-	 - parameter data: The NSData used to convert to json.Top level object in data is an NSArray or NSDictionary
-	 - parameter opt: The JSON serialization reading options. `[]` by default.
-	
-	 - returns: The created JSON
-	 */
-    public init(data: Data, options opt: JSONSerialization.ReadingOptions = []) throws {
-        let object: Any = try JSONSerialization.jsonObject(with: data, options: opt)
-        self.init(jsonObject: object)
-    }
-
-    /**
-	 Creates a JSON object
-	 - note: this does not parse a `String` into JSON, instead use `init(parseJSON: String)`
-	
-	 - parameter object: the object
-
-	 - returns: the created JSON object
-	 */
-    public init(_ object: Any) {
-        switch object {
-        case let object as Data:
-            do {
-                try self.init(data: object)
-            } catch {
-                self.init(jsonObject: NSNull())
-            }
-        default:
-            self.init(jsonObject: object)
-        }
-    }
-
-	/**
-	 Parses the JSON string into a JSON object
-	
-	 - parameter json: the JSON string
-	
-	 - returns: the created JSON object
-	*/
-	public init(parseJSON jsonString: String) {
-		if let data = jsonString.data(using: .utf8) {
-			self.init(data)
-		} else {
-			self.init(NSNull())
-		}
-	}
-
-	/**
-	 Creates a JSON using the object.
-	
-	 - parameter jsonObject:  The object must have the following properties: All objects are NSString/String, NSNumber/Int/Float/Double/Bool, NSArray/Array, NSDictionary/Dictionary, or NSNull; All dictionary keys are NSStrings/String; NSNumbers are not NaN or infinity.
-	
-	 - returns: The created JSON
-	 */
-    fileprivate init(jsonObject: Any) {
-        object = jsonObject
-    }
-
-	/**
-	 Merges another JSON into this JSON, whereas primitive values which are not present in this JSON are getting added,
-	 present values getting overwritten, array values getting appended and nested JSONs getting merged the same way.
- 
-	 - parameter other: The JSON which gets merged into this JSON
-	
-	 - throws `ErrorWrongType` if the other JSONs differs in type on the top level.
-	 */
-    public mutating func merge(with other: JSON) throws {
-        try self.merge(with: other, typecheck: true)
-    }
-
-	/**
-	 Merges another JSON into this JSON and returns a new JSON, whereas primitive values which are not present in this JSON are getting added,
-	 present values getting overwritten, array values getting appended and nested JSONS getting merged the same way.
-	
-	 - parameter other: The JSON which gets merged into this JSON
-	
-	 - throws `ErrorWrongType` if the other JSONs differs in type on the top level.
-	
-	 - returns: New merged JSON
-	 */
-    public func merged(with other: JSON) throws -> JSON {
-        var merged = self
-        try merged.merge(with: other, typecheck: true)
-        return merged
-    }
-
-    /**
-     Private woker function which does the actual merging
-     Typecheck is set to true for the first recursion level to prevent total override of the source JSON
- 	*/
- 	fileprivate mutating func merge(with other: JSON, typecheck: Bool) throws {
-        if type == other.type {
-            switch type {
-            case .dictionary:
-                for (key, _) in other {
-                    try self[key].merge(with: other[key], typecheck: false)
-                }
-            case .array:
-                self = JSON(arrayValue + other.arrayValue)
-            default:
-                self = other
-            }
-        } else {
-            if typecheck {
-                throw ArriJSONError.wrongType
-            } else {
-                self = other
-            }
-        }
-    }
-
-    /// Private object
-    fileprivate var rawArray: [Any] = []
-    fileprivate var rawDictionary: [String: Any] = [:]
-    fileprivate var rawString: String = ""
-    fileprivate var rawNumber: NSNumber = 0
-    fileprivate var rawNull: NSNull = NSNull()
-    fileprivate var rawBool: Bool = false
-
-    /// JSON type, fileprivate setter
-    public fileprivate(set) var type: Type = .null
-
-    /// Error in JSON, fileprivate setter
-    public fileprivate(set) var error: ArriJSONError?
-
-    /// Object in JSON
-    public var object: Any {
-        get {
-            switch type {
-            case .array:      return rawArray
-            case .dictionary: return rawDictionary
-            case .string:     return rawString
-            case .number:     return rawNumber
-            case .bool:       return rawBool
-            default:          return rawNull
-            }
-        }
-        set {
-            error = nil
-            switch unwrap(newValue) {
-            case let number as NSNumber:
-                if number.isBool {
-                    type = .bool
-                    rawBool = number.boolValue
-                } else {
-                    type = .number
-                    rawNumber = number
-                }
-            case let string as String:
-                type = .string
-                rawString = string
-            case _ as NSNull:
-                type = .null
-            case Optional<Any>.none:
-                type = .null
-            case let array as [Any]:
-                type = .array
-                rawArray = array
-            case let dictionary as [String: Any]:
-                type = .dictionary
-                rawDictionary = dictionary
-            default:
-                type = .unknown
-                error = ArriJSONError.unsupportedType
-            }
-        }
-    }
-
-    /// The static null JSON
-    @available(*, unavailable, renamed:"null")
-    public static var nullJSON: JSON { return null }
-    public static var null: JSON { return JSON(NSNull()) }
-}
-
-/// Private method to unwarp an object recursively
-private func unwrap(_ object: Any) -> Any {
-    switch object {
-    case let json as JSON:
-        return unwrap(json.object)
-    case let array as [Any]:
-        return array.map(unwrap)
-    case let dictionary as [String: Any]:
-        var d = dictionary
-        dictionary.forEach { pair in
-            d[pair.key] = unwrap(pair.value)
-        }
-        return d
-    default:
-        return object
-    }
-}
-
-public enum Index<T: Any>: Comparable {
-    case array(Int)
-    case dictionary(DictionaryIndex<String, T>)
+/// A JSON value.
+///
+/// Match on it to see what's inside, or use the accessors (`string`, `int32`, `object`…), which
+/// return `nil` when the value is something else.
+///
+/// Looking up a key or an index returns `nil` when it isn't there, so a missing key and a key
+/// set to `null` stay different:
+///
+/// ```swift
+/// let json = try JSON(parsing: #"{"name":null}"#)
+/// json["name"]          // .null
+/// json["age"]           // nil
+/// json["name"]?.string  // nil
+/// ```
+public enum JSON: Sendable, Hashable {
     case null
-
-    static public func == (lhs: Index, rhs: Index) -> Bool {
-        switch (lhs, rhs) {
-        case (.array(let left), .array(let right)):           return left == right
-        case (.dictionary(let left), .dictionary(let right)): return left == right
-        case (.null, .null):                                  return true
-        default:                                              return false
-        }
-    }
-
-    static public func < (lhs: Index, rhs: Index) -> Bool {
-        switch (lhs, rhs) {
-        case (.array(let left), .array(let right)):           return left < right
-        case (.dictionary(let left), .dictionary(let right)): return left < right
-        default:                                              return false
-        }
-    }
+    case bool(Bool)
+    case number(JSONNumber)
+    case string(String)
+    case array([JSON])
+    case object(JSONObject)
 }
 
-public typealias JSONIndex = Index<JSON>
-public typealias JSONRawIndex = Index<Any>
-
-extension JSON: Swift.Collection {
-
-    public typealias Index = JSONRawIndex
-
-    public var startIndex: Index {
-        switch type {
-        case .array:      return .array(rawArray.startIndex)
-        case .dictionary: return .dictionary(rawDictionary.startIndex)
-        default:          return .null
-        }
-    }
-
-    public var endIndex: Index {
-        switch type {
-        case .array:      return .array(rawArray.endIndex)
-        case .dictionary: return .dictionary(rawDictionary.endIndex)
-        default:          return .null
-        }
-    }
-
-    public func index(after i: Index) -> Index {
-        switch i {
-        case .array(let idx):      return .array(rawArray.index(after: idx))
-        case .dictionary(let idx): return .dictionary(rawDictionary.index(after: idx))
-        default:                   return .null
-        }
-    }
-
-    public subscript (position: Index) -> (String, JSON) {
-        switch position {
-        case .array(let idx):      return (String(idx), JSON(rawArray[idx]))
-        case .dictionary(let idx): return (rawDictionary[idx].key, JSON(rawDictionary[idx].value))
-        default:                   return ("", JSON.null)
-        }
-    }
-}
-
-// MARK: - Subscript
-
-/**
- *  To mark both String and Int can be used in subscript.
- */
-public enum JSONKey {
-    case index(Int)
-    case key(String)
-}
-
-public protocol JSONSubscriptType {
-    var jsonKey: JSONKey { get }
-}
-
-extension Int: JSONSubscriptType {
-    public var jsonKey: JSONKey {
-        return JSONKey.index(self)
-    }
-}
-
-extension String: JSONSubscriptType {
-    public var jsonKey: JSONKey {
-        return JSONKey.key(self)
-    }
-}
+// MARK: - Creating values
 
 extension JSON {
-
-    /// If `type` is `.array`, return json whose object is `array[index]`, otherwise return null json with error.
-    fileprivate subscript(index index: Int) -> JSON {
-        get {
-            if type != .array {
-                var r = JSON.null
-                r.error = self.error ?? ArriJSONError.wrongType
-                return r
-            } else if rawArray.indices.contains(index) {
-                return JSON(rawArray[index])
-            } else {
-                var r = JSON.null
-                r.error = ArriJSONError.indexOutOfBounds
-                return r
-            }
-        }
-        set {
-            if type == .array &&
-                rawArray.indices.contains(index) &&
-                newValue.error == nil {
-                rawArray[index] = newValue.object
-            }
-        }
+    public init(_ value: Bool) {
+        self = .bool(value)
     }
 
-    /// If `type` is `.dictionary`, return json whose object is `dictionary[key]` , otherwise return null json with error.
-    fileprivate subscript(key key: String) -> JSON {
-        get {
-            var r = JSON.null
-            if type == .dictionary {
-                if let o = rawDictionary[key] {
-                    r = JSON(o)
-                } else {
-                    r.error = ArriJSONError.notExist
-                }
-            } else {
-                r.error = self.error ?? ArriJSONError.wrongType
-            }
-            return r
-        }
-        set {
-            if type == .dictionary && newValue.error == nil {
-                rawDictionary[key] = newValue.object
-            }
-        }
+    public init(_ value: String) {
+        self = .string(value)
     }
 
-    /// If `sub` is `Int`, return `subscript(index:)`; If `sub` is `String`,  return `subscript(key:)`.
-    fileprivate subscript(sub sub: JSONSubscriptType) -> JSON {
-        get {
-            switch sub.jsonKey {
-            case .index(let index): return self[index: index]
-            case .key(let key):     return self[key: key]
-            }
-        }
-        set {
-            switch sub.jsonKey {
-            case .index(let index): self[index: index] = newValue
-            case .key(let key):     self[key: key] = newValue
-            }
-        }
+    public init<T: BinaryInteger>(_ value: T) {
+        self = .number(JSONNumber(value))
     }
 
-	/**
-	 Find a json in the complex data structures by using array of Int and/or String as path.
-	
-	 Example:
-	
-	 ```
-	 let json = JSON[data]
-	 let path = [9,"list","person","name"]
-	 let name = json[path]
-	 ```
-	
-	 The same as: let name = json[9]["list"]["person"]["name"]
-	
-	 - parameter path: The target json's path.
-	
-	 - returns: Return a json found by the path or a null json with error
-	 */
-    public subscript(path: [JSONSubscriptType]) -> JSON {
-        get {
-            return path.reduce(self) { $0[sub: $1] }
-        }
-        set {
-            switch path.count {
-            case 0: return
-            case 1: self[sub:path[0]].object = newValue.object
-            default:
-                var aPath = path
-                aPath.remove(at: 0)
-                var nextJSON = self[sub: path[0]]
-                nextJSON[aPath] = newValue
-                self[sub: path[0]] = nextJSON
-            }
-        }
-    }
-
-    /**
-     Find a json in the complex data structures by using array of Int and/or String as path.
-
-     - parameter path: The target json's path. Example:
-
-     let name = json[9,"list","person","name"]
-
-     The same as: let name = json[9]["list"]["person"]["name"]
-
-     - returns: Return a json found by the path or a null json with error
-     */
-    public subscript(path: JSONSubscriptType...) -> JSON {
-        get {
-            return self[path]
-        }
-        set {
-            self[path] = newValue
-        }
-    }
-}
-
-// MARK: - LiteralConvertible
-
-extension JSON: Swift.ExpressibleByStringLiteral {
-
-    public init(stringLiteral value: StringLiteralType) {
-        self.init(value)
-    }
-
-    public init(extendedGraphemeClusterLiteral value: StringLiteralType) {
-        self.init(value)
-    }
-
-    public init(unicodeScalarLiteral value: StringLiteralType) {
-        self.init(value)
-    }
-}
-
-extension JSON: Swift.ExpressibleByIntegerLiteral {
-
-    public init(integerLiteral value: IntegerLiteralType) {
-        self.init(value)
-    }
-}
-
-extension JSON: Swift.ExpressibleByBooleanLiteral {
-
-    public init(booleanLiteral value: BooleanLiteralType) {
-        self.init(value)
-    }
-}
-
-extension JSON: Swift.ExpressibleByFloatLiteral {
-
-    public init(floatLiteral value: FloatLiteralType) {
-        self.init(value)
-    }
-}
-
-extension JSON: Swift.ExpressibleByDictionaryLiteral {
-    public init(dictionaryLiteral elements: (String, Any)...) {
-        let dictionary = elements.reduce(into: [String: Any](), { $0[$1.0] = $1.1})
-        self.init(dictionary)
-    }
-}
-
-extension JSON: Swift.ExpressibleByArrayLiteral {
-
-    public init(arrayLiteral elements: Any...) {
-        self.init(elements)
-    }
-}
-
-// MARK: - Raw
-
-extension JSON: Swift.RawRepresentable {
-
-    public init?(rawValue: Any) {
-        if JSON(rawValue).type == .unknown {
-            return nil
+    /// NaN and infinity can't be written as JSON, so they become `null`
+    public init(_ value: Double) {
+        if let number = JSONNumber(value) {
+            self = .number(number)
         } else {
-            self.init(rawValue)
+            self = .null
         }
     }
 
-    public var rawValue: Any {
-        return object
-    }
-
-    public func rawData(options opt: JSONSerialization.WritingOptions = JSONSerialization.WritingOptions(rawValue: 0)) throws -> Data {
-        guard JSONSerialization.isValidJSONObject(object) else {
-            throw ArriJSONError.invalidJSON
-        }
-
-        return try JSONSerialization.data(withJSONObject: object, options: opt)
-	}
-
-	public func rawString(_ encoding: String.Encoding = .utf8, options opt: JSONSerialization.WritingOptions = .prettyPrinted) -> String? {
-		do {
-			return try _rawString(encoding, options: [.jsonSerialization: opt])
-		} catch {
-			print("Could not serialize object to JSON because:", error.localizedDescription)
-			return nil
-		}
-	}
-
-	public func rawString(_ options: [writingOptionsKeys: Any]) -> String? {
-		let encoding = options[.encoding] as? String.Encoding ?? String.Encoding.utf8
-		let maxObjectDepth = options[.maxObjextDepth] as? Int ?? 10
-		do {
-			return try _rawString(encoding, options: options, maxObjectDepth: maxObjectDepth)
-		} catch {
-			print("Could not serialize object to JSON because:", error.localizedDescription)
-			return nil
-		}
-	}
-
-	fileprivate func _rawString(_ encoding: String.Encoding = .utf8, options: [writingOptionsKeys: Any], maxObjectDepth: Int = 10) throws -> String? {
-        guard maxObjectDepth > 0 else { throw ArriJSONError.invalidJSON }
-        switch type {
-        case .dictionary:
-			do {
-				if !(options[.castNilToNSNull] as? Bool ?? false) {
-					let jsonOption = options[.jsonSerialization] as? JSONSerialization.WritingOptions ?? JSONSerialization.WritingOptions.prettyPrinted
-					let data = try rawData(options: jsonOption)
-					return String(data: data, encoding: encoding)
-				}
-
-				guard let dict = object as? [String: Any?] else {
-					return nil
-				}
-				let body = try dict.keys.map { key throws -> String in
-					guard let value = dict[key] else {
-						return "\"\(key)\": null"
-					}
-					guard let unwrappedValue = value else {
-						return "\"\(key)\": null"
-					}
-
-					let nestedValue = JSON(unwrappedValue)
-					guard let nestedString = try nestedValue._rawString(encoding, options: options, maxObjectDepth: maxObjectDepth - 1) else {
-						throw ArriJSONError.elementTooDeep
-					}
-					if nestedValue.type == .string {
-						return "\"\(key)\": \"\(nestedString.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\""
-					} else {
-						return "\"\(key)\": \(nestedString)"
-					}
-				}
-
-				return "{\(body.joined(separator: ","))}"
-			} catch _ {
-				return nil
-			}
-        case .array:
-            do {
-				if !(options[.castNilToNSNull] as? Bool ?? false) {
-					let jsonOption = options[.jsonSerialization] as? JSONSerialization.WritingOptions ?? JSONSerialization.WritingOptions.prettyPrinted
-					let data = try rawData(options: jsonOption)
-					return String(data: data, encoding: encoding)
-				}
-
-                guard let array = object as? [Any?] else {
-                    return nil
-                }
-                let body = try array.map { value throws -> String in
-                    guard let unwrappedValue = value else {
-                        return "null"
-                    }
-
-                    let nestedValue = JSON(unwrappedValue)
-                    guard let nestedString = try nestedValue._rawString(encoding, options: options, maxObjectDepth: maxObjectDepth - 1) else {
-                        throw ArriJSONError.invalidJSON
-                    }
-                    if nestedValue.type == .string {
-                        return "\"\(nestedString.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\""
-                    } else {
-                        return nestedString
-                    }
-                }
-
-                return "[\(body.joined(separator: ","))]"
-            } catch _ {
-                return nil
-            }
-        case .string: return rawString
-        case .number: return rawNumber.stringValue
-        case .bool:   return rawBool.description
-        case .null:   return "null"
-        default:      return nil
-        }
-    }
-}
-
-// MARK: - Printable, DebugPrintable
-
-extension JSON: Swift.CustomStringConvertible, Swift.CustomDebugStringConvertible {
-
-    public var description: String {
-        return rawString(options: .prettyPrinted) ?? "unknown"
-    }
-
-    public var debugDescription: String {
-        return description
-    }
-}
-
-// MARK: - Array
-
-extension JSON {
-
-    //Optional [JSON]
-    public var array: [JSON]? {
-        return type == .array ? rawArray.map { JSON($0) } : nil
-    }
-
-    //Non-optional [JSON]
-    public var arrayValue: [JSON] {
-        return self.array ?? []
-    }
-
-    //Optional [Any]
-    public var arrayObject: [Any]? {
-        get {
-            switch type {
-            case .array: return rawArray
-            default:     return nil
-            }
-        }
-        set {
-            self.object = newValue ?? NSNull()
-        }
-    }
-}
-
-// MARK: - Dictionary
-
-extension JSON {
-
-    //Optional [String : JSON]
-    public var dictionary: [String: JSON]? {
-        if type == .dictionary {
-            var d = [String: JSON](minimumCapacity: rawDictionary.count)
-            rawDictionary.forEach { pair in
-                d[pair.key] = JSON(pair.value)
-            }
-            return d
+    /// NaN and infinity can't be written as JSON, so they become `null`
+    public init(_ value: Float) {
+        if let number = JSONNumber(value) {
+            self = .number(number)
         } else {
-            return nil
+            self = .null
         }
     }
 
-    //Non-optional [String : JSON]
-    public var dictionaryValue: [String: JSON] {
-        return dictionary ?? [:]
+    public init(_ values: [JSON]) {
+        self = .array(values)
     }
 
-    //Optional [String : Any]
+    public init(_ object: JSONObject) {
+        self = .object(object)
+    }
 
-    public var dictionaryObject: [String: Any]? {
-        get {
-            switch type {
-            case .dictionary: return rawDictionary
-            default:          return nil
-            }
+    /// Parses UTF-8 JSON. Throws a `JSONParseError` if it isn't valid JSON.
+    public init(data: Data) throws {
+        self = try data.withUnsafeBytes { raw in
+            try JSONParser.parse(raw.bindMemory(to: UInt8.self))
         }
-        set {
-            object = newValue ?? NSNull()
-        }
+    }
+
+    /// Parses JSON text. Throws a `JSONParseError` if it isn't valid JSON.
+    public init(parsing text: String) throws {
+        var text = text
+        self = try text.withUTF8 { try JSONParser.parse($0) }
     }
 }
 
-// MARK: - Bool
+// MARK: - Reading values
 
-extension JSON { // : Swift.Bool
+extension JSON {
+    public var isNull: Bool {
+        if case .null = self { return true }
+        return false
+    }
 
-    //Optional bool
     public var bool: Bool? {
-        get {
-            switch type {
-            case .bool: return rawBool
-            default:    return nil
-            }
-        }
-        set {
-            object = newValue ?? NSNull()
-        }
+        if case .bool(let value) = self { return value }
+        return nil
     }
 
-    //Non-optional bool
-    public var boolValue: Bool {
-        get {
-            switch type {
-            case .bool:   return rawBool
-            case .number: return rawNumber.boolValue
-            case .string: return ["true", "y", "t", "yes", "1"].contains { rawString.caseInsensitiveCompare($0) == .orderedSame }
-            default:      return false
-            }
-        }
-        set {
-            object = newValue
-        }
-    }
-}
-
-// MARK: - String
-
-extension JSON {
-
-    //Optional string
     public var string: String? {
-        get {
-            switch type {
-            case .string: return object as? String
-            default:      return nil
-            }
-        }
-        set {
-            object = newValue ?? NSNull()
-        }
+        if case .string(let value) = self { return value }
+        return nil
     }
 
-    //Non-optional string
-    public var stringValue: String {
-        get {
-            switch type {
-            case .string: return object as? String ?? ""
-            case .number: return rawNumber.stringValue
-            case .bool:   return (object as? Bool).map { String($0) } ?? ""
-            default:      return ""
-            }
-        }
-        set {
-            object = newValue
-        }
-    }
-}
-
-// MARK: - Number
-
-extension JSON {
-
-    //Optional number
-    public var number: NSNumber? {
-        get {
-            switch type {
-            case .number: return rawNumber
-            case .bool:   return NSNumber(value: rawBool ? 1 : 0)
-            default:      return nil
-            }
-        }
-        set {
-            object = newValue ?? NSNull()
-        }
+    public var number: JSONNumber? {
+        if case .number(let value) = self { return value }
+        return nil
     }
 
-    //Non-optional number
-    public var numberValue: NSNumber {
-        get {
-            switch type {
-            case .string:
-                let decimal = NSDecimalNumber(string: object as? String)
-                return decimal == .notANumber ? .zero : decimal
-            case .number: return object as? NSNumber ?? NSNumber(value: 0)
-            case .bool: return NSNumber(value: rawBool ? 1 : 0)
-            default: return NSNumber(value: 0.0)
-            }
-        }
-        set {
-            object = newValue
-        }
+    public var array: [JSON]? {
+        if case .array(let value) = self { return value }
+        return nil
+    }
+
+    public var object: JSONObject? {
+        if case .object(let value) = self { return value }
+        return nil
+    }
+
+    public var double: Double? { number?.double }
+    public var float: Float? { number?.float }
+    /// `nil` unless the value is a number that an `Int` can hold exactly. The same goes for the other integer accessors.
+    public var int: Int? { number?.exactly(Int.self) }
+    public var int8: Int8? { number?.exactly(Int8.self) }
+    public var int16: Int16? { number?.exactly(Int16.self) }
+    public var int32: Int32? { number?.exactly(Int32.self) }
+    public var int64: Int64? { number?.exactly(Int64.self) }
+    public var uint: UInt? { number?.exactly(UInt.self) }
+    public var uint8: UInt8? { number?.exactly(UInt8.self) }
+    public var uint16: UInt16? { number?.exactly(UInt16.self) }
+    public var uint32: UInt32? { number?.exactly(UInt32.self) }
+    public var uint64: UInt64? { number?.exactly(UInt64.self) }
+
+    /// The value at `key`, or `nil` if this isn't an object or the key isn't there
+    public subscript(key: String) -> JSON? {
+        if case .object(let object) = self { return object[key] }
+        return nil
+    }
+
+    /// The element at `index`, or `nil` if this isn't an array or the index is out of range
+    public subscript(index: Int) -> JSON? {
+        if case .array(let array) = self, array.indices.contains(index) { return array[index] }
+        return nil
     }
 }
 
-// MARK: - Null
+// MARK: - Numbers
 
-extension JSON {
+/// A JSON number, kept as it was written so that no digits are lost.
+///
+/// Two numbers are equal when they're written the same way, so `1` and `1.0` are different numbers.
+public struct JSONNumber: Sendable, Hashable, CustomStringConvertible {
+    /// The number as JSON text
+    public let text: String
 
-    public var null: NSNull? {
-        set {
-            object = NSNull()
+    init(unchecked text: String) {
+        self.text = text
+    }
+
+    public init<T: BinaryInteger>(_ value: T) {
+        self.text = String(value)
+    }
+
+    /// `nil` for NaN and infinity, which JSON can't represent
+    public init?(_ value: Double) {
+        guard value.isFinite else { return nil }
+        self.text = value.description
+    }
+
+    /// `nil` for NaN and infinity, which JSON can't represent
+    public init?(_ value: Float) {
+        guard value.isFinite else { return nil }
+        self.text = value.description
+    }
+
+    /// `nil` if `text` isn't a JSON number
+    public init?(text: String) {
+        var text = text
+        let isNumber = text.withUTF8 { bytes in
+            var parser = JSONParser(bytes)
+            guard (try? parser.parseNumber()) != nil else { return false }
+            return parser.index == bytes.count
         }
+        guard isNumber else { return nil }
+        self.text = text
+    }
+
+    public var description: String { text }
+
+    public var double: Double? { Double(text) }
+    public var float: Float? { Float(text) }
+
+    /// The number as `T`, or `nil` if `T` can't hold it exactly
+    public func exactly<T: FixedWidthInteger>(_ type: T.Type) -> T? {
+        if let value = T(text) { return value }
+        guard let value = Double(text) else { return nil }
+        return T(exactly: value)
+    }
+}
+
+// MARK: - Objects
+
+/// A JSON object. Keys keep the order they were added in (for parsed JSON, the order in the text).
+///
+/// Setting a key that's already there replaces its value and keeps its place. Two objects are
+/// equal when they have the same keys and values, in any order.
+public struct JSONObject: Sendable, Hashable, Sequence {
+    public typealias Element = (key: String, value: JSON)
+
+    private var entries: [Element] = []
+    /// Positions of the keys, once there are enough of them that scanning is slower than hashing
+    private var positions: [String: Int]?
+    private static let indexedCount = 8
+
+    public init() {}
+
+    public var count: Int { entries.count }
+    public var isEmpty: Bool { entries.isEmpty }
+    public var keys: [String] { entries.map(\.key) }
+    public var values: [JSON] { entries.map(\.value) }
+
+    /// The value at `key`. Setting `nil` removes the key.
+    public subscript(key: String) -> JSON? {
         get {
-            switch type {
-            case .null: return rawNull
-            default:    return nil
+            guard let position = position(of: key) else { return nil }
+            return entries[position].value
+        }
+        set {
+            if let position = position(of: key) {
+                if let newValue {
+                    entries[position].value = newValue
+                } else {
+                    entries.remove(at: position)
+                    reindex()
+                }
+                return
+            }
+            guard let newValue else { return }
+            entries.append((key: key, value: newValue))
+            if positions != nil {
+                positions![key] = entries.count - 1
+            } else if entries.count > Self.indexedCount {
+                reindex()
             }
         }
     }
-    public func exists() -> Bool {
-        if let errorValue = error, (400...1000).contains(errorValue.errorCode) {
+
+    public func makeIterator() -> IndexingIterator<[Element]> {
+        entries.makeIterator()
+    }
+
+    private func position(of key: String) -> Int? {
+        if let positions { return positions[key] }
+        for position in entries.indices where entries[position].key == key {
+            return position
+        }
+        return nil
+    }
+
+    private mutating func reindex() {
+        guard entries.count > Self.indexedCount else {
+            positions = nil
+            return
+        }
+        var positions = [String: Int](minimumCapacity: entries.count)
+        for (position, entry) in entries.enumerated() {
+            positions[entry.key] = position
+        }
+        self.positions = positions
+    }
+
+    public static func == (lhs: JSONObject, rhs: JSONObject) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for (key, value) in lhs where rhs[key] != value {
             return false
         }
         return true
     }
+
+    public func hash(into hasher: inout Hasher) {
+        // order doesn't count for equality, so it can't count here either
+        var entriesHash = 0
+        for (key, value) in entries {
+            var entryHasher = Hasher()
+            entryHasher.combine(key)
+            entryHasher.combine(value)
+            entriesHash = entriesHash &+ entryHasher.finalize()
+        }
+        hasher.combine(entries.count)
+        hasher.combine(entriesHash)
+    }
 }
 
-// MARK: - URL
+extension JSONObject: ExpressibleByDictionaryLiteral {
+    public typealias Key = String
+    public typealias Value = JSON
 
-extension JSON {
+    public init(dictionaryLiteral elements: (String, JSON)...) {
+        for (key, value) in elements {
+            self[key] = value
+        }
+    }
+}
 
-    //Optional URL
-    public var url: URL? {
-        get {
-            switch type {
-            case .string:
-                // Check for existing percent escapes first to prevent double-escaping of % character
-                if rawString.range(of: "%[0-9A-Fa-f]{2}", options: .regularExpression, range: nil, locale: nil) != nil {
-                    return Foundation.URL(string: rawString)
-                } else if let encodedString_ = rawString.addingPercentEncoding(withAllowedCharacters: CharacterSet.urlQueryAllowed) {
-                    // We have to use `Foundation.URL` otherwise it conflicts with the variable name.
-                    return Foundation.URL(string: encodedString_)
-                } else {
-                    return nil
+// MARK: - Writing
+
+extension JSON: CustomStringConvertible {
+    /// The value as compact JSON text
+    public func toJSONString() -> String {
+        var output = ""
+        write(to: &output)
+        return output
+    }
+
+    public var description: String { toJSONString() }
+
+    private func write(to output: inout String) {
+        switch self {
+        case .null:
+            output += "null"
+        case .bool(let value):
+            output += value ? "true" : "false"
+        case .number(let value):
+            output += value.text
+        case .string(let value):
+            writeJSONString(value, to: &output)
+        case .array(let values):
+            output += "["
+            for (position, value) in values.enumerated() {
+                if position > 0 { output += "," }
+                value.write(to: &output)
+            }
+            output += "]"
+        case .object(let object):
+            output += "{"
+            var isFirst = true
+            for (key, value) in object {
+                if !isFirst { output += "," }
+                isFirst = false
+                writeJSONString(key, to: &output)
+                output += ":"
+                value.write(to: &output)
+            }
+            output += "}"
+        }
+    }
+}
+
+/// Writes `value` as a quoted JSON string, escaping quotes, backslashes and control characters
+func writeJSONString(_ value: String, to output: inout String) {
+    output += "\""
+    let utf8 = value.utf8
+    var runStart = utf8.startIndex
+    var position = runStart
+    while position != utf8.endIndex {
+        let byte = utf8[position]
+        // everything escaped is ASCII, so `position` is always on a character boundary here
+        if byte == 0x22 || byte == 0x5C || byte < 0x20 {
+            output += value[runStart..<position]
+            switch byte {
+            case 0x22: output += "\\\""
+            case 0x5C: output += "\\\\"
+            case 0x0A: output += "\\n"
+            case 0x0D: output += "\\r"
+            case 0x09: output += "\\t"
+            case 0x08: output += "\\b"
+            case 0x0C: output += "\\f"
+            default:
+                output += "\\u00"
+                output.unicodeScalars.append(hexDigit(byte >> 4))
+                output.unicodeScalars.append(hexDigit(byte & 0x0F))
+            }
+            position = utf8.index(after: position)
+            runStart = position
+        } else {
+            position = utf8.index(after: position)
+        }
+    }
+    output += value[runStart..<utf8.endIndex]
+    output += "\""
+}
+
+private func hexDigit(_ value: UInt8) -> Unicode.Scalar {
+    Unicode.Scalar(value < 10 ? 0x30 + value : 0x57 + value)
+}
+
+// MARK: - Parsing
+
+/// Why some text isn't valid JSON
+public struct JSONParseError: Error, CustomStringConvertible, Equatable {
+    public let message: String
+    /// Where in the UTF-8 input the problem is
+    public let offset: Int
+
+    public var description: String { "\(message) at byte \(offset)" }
+}
+
+struct JSONParser {
+    private let bytes: UnsafeBufferPointer<UInt8>
+    private(set) var index = 0
+    private var depth = 0
+    /// Deeper input throws instead of running out of stack
+    static let maxDepth = 512
+
+    init(_ bytes: UnsafeBufferPointer<UInt8>) {
+        self.bytes = bytes
+    }
+
+    static func parse(_ bytes: UnsafeBufferPointer<UInt8>) throws -> JSON {
+        var parser = JSONParser(bytes)
+        // a byte order mark isn't JSON, but some tools write one
+        if bytes.count >= 3, bytes[0] == 0xEF, bytes[1] == 0xBB, bytes[2] == 0xBF {
+            parser.index = 3
+        }
+        parser.skipWhitespace()
+        let value = try parser.parseValue()
+        parser.skipWhitespace()
+        guard parser.index == bytes.count else {
+            throw parser.error("Unexpected text after the JSON value")
+        }
+        return value
+    }
+
+    private func error(_ message: String) -> JSONParseError {
+        JSONParseError(message: message, offset: index)
+    }
+
+    private mutating func skipWhitespace() {
+        while index < bytes.count {
+            switch bytes[index] {
+            case 0x20, 0x0A, 0x0D, 0x09: index += 1
+            default: return
+            }
+        }
+    }
+
+    private mutating func parseValue() throws -> JSON {
+        guard index < bytes.count else { throw error("Unexpected end of input") }
+        switch bytes[index] {
+        case 0x7B: return try parseObject()
+        case 0x5B: return try parseArray()
+        case 0x22: return .string(try parseString())
+        case 0x74:
+            try parseLiteral("true")
+            return .bool(true)
+        case 0x66:
+            try parseLiteral("false")
+            return .bool(false)
+        case 0x6E:
+            try parseLiteral("null")
+            return .null
+        case 0x2D, 0x30...0x39:
+            return .number(try parseNumber())
+        default:
+            throw error("Unexpected character")
+        }
+    }
+
+    private mutating func parseLiteral(_ literal: StaticString) throws {
+        let count = literal.utf8CodeUnitCount
+        guard bytes.count - index >= count else { throw error("Unexpected end of input") }
+        let start = literal.utf8Start
+        for offset in 0..<count where bytes[index + offset] != start[offset] {
+            index += offset
+            throw error("Unexpected character")
+        }
+        index += count
+    }
+
+    private mutating func enter() throws {
+        depth += 1
+        guard depth <= Self.maxDepth else {
+            throw error("JSON is nested more than \(Self.maxDepth) levels deep")
+        }
+    }
+
+    private mutating func parseObject() throws -> JSON {
+        try enter()
+        index += 1
+        var object = JSONObject()
+        skipWhitespace()
+        if index < bytes.count, bytes[index] == 0x7D {
+            index += 1
+            depth -= 1
+            return .object(object)
+        }
+        while true {
+            guard index < bytes.count else { throw error("Unexpected end of input") }
+            guard bytes[index] == 0x22 else { throw error("Expected a key") }
+            let key = try parseString()
+            skipWhitespace()
+            guard index < bytes.count, bytes[index] == 0x3A else { throw error("Expected \":\"") }
+            index += 1
+            skipWhitespace()
+            object[key] = try parseValue()
+            skipWhitespace()
+            guard index < bytes.count else { throw error("Unexpected end of input") }
+            switch bytes[index] {
+            case 0x2C:
+                index += 1
+                skipWhitespace()
+            case 0x7D:
+                index += 1
+                depth -= 1
+                return .object(object)
+            default:
+                throw error("Expected \",\" or \"}\"")
+            }
+        }
+    }
+
+    private mutating func parseArray() throws -> JSON {
+        try enter()
+        index += 1
+        var values: [JSON] = []
+        skipWhitespace()
+        if index < bytes.count, bytes[index] == 0x5D {
+            index += 1
+            depth -= 1
+            return .array(values)
+        }
+        while true {
+            values.append(try parseValue())
+            skipWhitespace()
+            guard index < bytes.count else { throw error("Unexpected end of input") }
+            switch bytes[index] {
+            case 0x2C:
+                index += 1
+                skipWhitespace()
+            case 0x5D:
+                index += 1
+                depth -= 1
+                return .array(values)
+            default:
+                throw error("Expected \",\" or \"]\"")
+            }
+        }
+    }
+
+    mutating func parseNumber() throws -> JSONNumber {
+        let start = index
+        if index < bytes.count, bytes[index] == 0x2D { index += 1 }
+        guard index < bytes.count else { throw error("Unexpected end of input") }
+        if bytes[index] == 0x30 {
+            index += 1
+        } else if isDigit(bytes[index]) {
+            skipDigits()
+        } else {
+            throw error("Expected a digit")
+        }
+        if index < bytes.count, bytes[index] == 0x2E {
+            index += 1
+            guard index < bytes.count, isDigit(bytes[index]) else { throw error("Expected a digit") }
+            skipDigits()
+        }
+        if index < bytes.count, bytes[index] == 0x65 || bytes[index] == 0x45 {
+            index += 1
+            if index < bytes.count, bytes[index] == 0x2B || bytes[index] == 0x2D { index += 1 }
+            guard index < bytes.count, isDigit(bytes[index]) else { throw error("Expected a digit") }
+            skipDigits()
+        }
+        return JSONNumber(unchecked: String(decoding: UnsafeBufferPointer(rebasing: bytes[start..<index]), as: UTF8.self))
+    }
+
+    private func isDigit(_ byte: UInt8) -> Bool {
+        byte >= 0x30 && byte <= 0x39
+    }
+
+    private mutating func skipDigits() {
+        while index < bytes.count, isDigit(bytes[index]) { index += 1 }
+    }
+
+    /// Reads a string, starting at its opening quote
+    private mutating func parseString() throws -> String {
+        index += 1
+        let start = index
+        var highBits: UInt8 = 0
+        while index < bytes.count {
+            let byte = bytes[index]
+            if byte == 0x22 {
+                let raw = UnsafeBufferPointer(rebasing: bytes[start..<index])
+                if highBits >= 0x80, !isValidUTF8(raw) {
+                    throw JSONParseError(message: "Invalid UTF-8", offset: start)
+                }
+                index += 1
+                return String(decoding: raw, as: UTF8.self)
+            }
+            if byte == 0x5C {
+                return try parseEscapedString(start: start)
+            }
+            if byte < 0x20 {
+                throw error("Unescaped control character in string")
+            }
+            highBits |= byte
+            index += 1
+        }
+        throw error("Unterminated string")
+    }
+
+    /// The slow path of `parseString`, from the first backslash on
+    private mutating func parseEscapedString(start: Int) throws -> String {
+        var output: [UInt8] = []
+        output.reserveCapacity(index - start + 16)
+        output.append(contentsOf: UnsafeBufferPointer(rebasing: bytes[start..<index]))
+        var highBits: UInt8 = 0
+        while index < bytes.count {
+            let byte = bytes[index]
+            switch byte {
+            case 0x22:
+                if highBits >= 0x80 {
+                    let isValid = output.withUnsafeBufferPointer { isValidUTF8($0) }
+                    guard isValid else { throw JSONParseError(message: "Invalid UTF-8", offset: start) }
+                }
+                index += 1
+                return String(decoding: output, as: UTF8.self)
+            case 0x5C:
+                index += 1
+                guard index < bytes.count else { throw error("Unterminated string") }
+                let escape = bytes[index]
+                index += 1
+                switch escape {
+                case 0x22, 0x5C, 0x2F: output.append(escape)
+                case 0x62: output.append(0x08)
+                case 0x66: output.append(0x0C)
+                case 0x6E: output.append(0x0A)
+                case 0x72: output.append(0x0D)
+                case 0x74: output.append(0x09)
+                case 0x75: appendUTF8(try parseUnicodeEscape(), to: &output)
+                default:
+                    index -= 1
+                    throw error("Invalid escape")
                 }
             default:
-                return nil
+                if byte < 0x20 { throw error("Unescaped control character in string") }
+                highBits |= byte
+                output.append(byte)
+                index += 1
             }
         }
-        set {
-            object = newValue?.absoluteString ?? NSNull()
+        throw error("Unterminated string")
+    }
+
+    /// Reads the hex digits of a `\u` escape, and the low surrogate after a high one.
+    /// A surrogate without its other half becomes U+FFFD.
+    private mutating func parseUnicodeEscape() throws -> Unicode.Scalar {
+        let unit = try parseHex4()
+        if unit >= 0xD800, unit <= 0xDBFF {
+            if bytes.count - index >= 6, bytes[index] == 0x5C, bytes[index + 1] == 0x75 {
+                let checkpoint = index
+                index += 2
+                let low = try parseHex4()
+                if low >= 0xDC00, low <= 0xDFFF {
+                    let value = 0x10000 + ((UInt32(unit) - 0xD800) << 10) + (UInt32(low) - 0xDC00)
+                    return Unicode.Scalar(value)!
+                }
+                // not a pair: read the second escape on its own
+                index = checkpoint
+            }
+            return "\u{FFFD}"
         }
+        return Unicode.Scalar(UInt32(unit)) ?? "\u{FFFD}"
+    }
+
+    private mutating func parseHex4() throws -> UInt16 {
+        guard bytes.count - index >= 4 else { throw error("Unexpected end of input") }
+        var value: UInt16 = 0
+        for _ in 0..<4 {
+            let byte = bytes[index]
+            let digit: UInt8
+            switch byte {
+            case 0x30...0x39: digit = byte - 0x30
+            case 0x41...0x46: digit = byte - 0x37
+            case 0x61...0x66: digit = byte - 0x57
+            default: throw error("Invalid \\u escape")
+            }
+            value = value << 4 | UInt16(digit)
+            index += 1
+        }
+        return value
     }
 }
 
-// MARK: - Int, Double, Float, Int8, Int16, Int32, Int64
-
-extension JSON {
-
-    public var double: Double? {
-        get {
-            return number?.doubleValue
-        }
-        set {
-            if let newValue = newValue {
-                object = NSNumber(value: newValue)
-            } else {
-                object = NSNull()
-            }
-        }
-    }
-
-    public var doubleValue: Double {
-        get {
-            return numberValue.doubleValue
-        }
-        set {
-            object = NSNumber(value: newValue)
-        }
-    }
-
-    public var float: Float? {
-        get {
-            return number?.floatValue
-        }
-        set {
-            if let newValue = newValue {
-                object = NSNumber(value: newValue)
-            } else {
-                object = NSNull()
-            }
-        }
-    }
-
-    public var floatValue: Float {
-        get {
-            return numberValue.floatValue
-        }
-        set {
-            object = NSNumber(value: newValue)
-        }
-    }
-
-    public var int: Int? {
-        get {
-            return number?.intValue
-        }
-        set {
-            if let newValue = newValue {
-                object = NSNumber(value: newValue)
-            } else {
-                object = NSNull()
-            }
-        }
-    }
-
-    public var intValue: Int {
-        get {
-            return numberValue.intValue
-        }
-        set {
-            object = NSNumber(value: newValue)
-        }
-    }
-
-    public var uInt: UInt? {
-        get {
-            return number?.uintValue
-        }
-        set {
-            if let newValue = newValue {
-                object = NSNumber(value: newValue)
-            } else {
-                object = NSNull()
-            }
-        }
-    }
-
-    public var uIntValue: UInt {
-        get {
-            return numberValue.uintValue
-        }
-        set {
-            object = NSNumber(value: newValue)
-        }
-    }
-
-    public var int8: Int8? {
-        get {
-            return number?.int8Value
-        }
-        set {
-            if let newValue = newValue {
-                object = NSNumber(value: Int(newValue))
-            } else {
-                object =  NSNull()
-            }
-        }
-    }
-
-    public var int8Value: Int8 {
-        get {
-            return numberValue.int8Value
-        }
-        set {
-            object = NSNumber(value: Int(newValue))
-        }
-    }
-
-    public var uInt8: UInt8? {
-        get {
-            return number?.uint8Value
-        }
-        set {
-            if let newValue = newValue {
-                object = NSNumber(value: newValue)
-            } else {
-                object =  NSNull()
-            }
-        }
-    }
-
-    public var uInt8Value: UInt8 {
-        get {
-            return numberValue.uint8Value
-        }
-        set {
-            object = NSNumber(value: newValue)
-        }
-    }
-
-    public var int16: Int16? {
-        get {
-            return number?.int16Value
-        }
-        set {
-            if let newValue = newValue {
-                object = NSNumber(value: newValue)
-            } else {
-                object =  NSNull()
-            }
-        }
-    }
-
-    public var int16Value: Int16 {
-        get {
-            return numberValue.int16Value
-        }
-        set {
-            object = NSNumber(value: newValue)
-        }
-    }
-
-    public var uInt16: UInt16? {
-        get {
-            return number?.uint16Value
-        }
-        set {
-            if let newValue = newValue {
-                object = NSNumber(value: newValue)
-            } else {
-                object =  NSNull()
-            }
-        }
-    }
-
-    public var uInt16Value: UInt16 {
-        get {
-            return numberValue.uint16Value
-        }
-        set {
-            object = NSNumber(value: newValue)
-        }
-    }
-
-    public var int32: Int32? {
-        get {
-            return number?.int32Value
-        }
-        set {
-            if let newValue = newValue {
-                object = NSNumber(value: newValue)
-            } else {
-                object =  NSNull()
-            }
-        }
-    }
-
-    public var int32Value: Int32 {
-        get {
-            return numberValue.int32Value
-        }
-        set {
-            object = NSNumber(value: newValue)
-        }
-    }
-
-    public var uInt32: UInt32? {
-        get {
-            return number?.uint32Value
-        }
-        set {
-            if let newValue = newValue {
-                object = NSNumber(value: newValue)
-            } else {
-                object =  NSNull()
-            }
-        }
-    }
-
-    public var uInt32Value: UInt32 {
-        get {
-            return numberValue.uint32Value
-        }
-        set {
-            object = NSNumber(value: newValue)
-        }
-    }
-
-    public var int64: Int64? {
-        get {
-            return number?.int64Value
-        }
-        set {
-            if let newValue = newValue {
-                object = NSNumber(value: newValue)
-            } else {
-                object =  NSNull()
-            }
-        }
-    }
-
-    public var int64Value: Int64 {
-        get {
-            return numberValue.int64Value
-        }
-        set {
-            object = NSNumber(value: newValue)
-        }
-    }
-
-    public var uInt64: UInt64? {
-        get {
-            return number?.uint64Value
-        }
-        set {
-            if let newValue = newValue {
-                object = NSNumber(value: newValue)
-            } else {
-                object =  NSNull()
-            }
-        }
-    }
-
-    public var uInt64Value: UInt64 {
-        get {
-            return numberValue.uint64Value
-        }
-        set {
-            object = NSNumber(value: newValue)
-        }
+private func appendUTF8(_ scalar: Unicode.Scalar, to output: inout [UInt8]) {
+    let value = scalar.value
+    switch value {
+    case 0..<0x80:
+        output.append(UInt8(value))
+    case 0x80..<0x800:
+        output.append(0xC0 | UInt8(value >> 6))
+        output.append(0x80 | UInt8(value & 0x3F))
+    case 0x800..<0x10000:
+        output.append(0xE0 | UInt8(value >> 12))
+        output.append(0x80 | UInt8((value >> 6) & 0x3F))
+        output.append(0x80 | UInt8(value & 0x3F))
+    default:
+        output.append(0xF0 | UInt8(value >> 18))
+        output.append(0x80 | UInt8((value >> 12) & 0x3F))
+        output.append(0x80 | UInt8((value >> 6) & 0x3F))
+        output.append(0x80 | UInt8(value & 0x3F))
     }
 }
 
-// MARK: - Comparable
-
-extension JSON: Swift.Comparable {}
-
-public func == (lhs: JSON, rhs: JSON) -> Bool {
-
-    switch (lhs.type, rhs.type) {
-    case (.number, .number): return lhs.rawNumber == rhs.rawNumber
-    case (.string, .string): return lhs.rawString == rhs.rawString
-    case (.bool, .bool):     return lhs.rawBool == rhs.rawBool
-    case (.array, .array):   return lhs.rawArray as NSArray == rhs.rawArray as NSArray
-    case (.dictionary, .dictionary): return lhs.rawDictionary as NSDictionary == rhs.rawDictionary as NSDictionary
-    case (.null, .null):     return true
-    default:                 return false
+/// Checks for well-formed UTF-8: no overlong forms, surrogates, or values past U+10FFFF
+private func isValidUTF8(_ bytes: UnsafeBufferPointer<UInt8>) -> Bool {
+    var index = 0
+    let count = bytes.count
+    func isContinuation(_ position: Int) -> Bool {
+        position < count && bytes[position] & 0xC0 == 0x80
     }
-}
-
-public func <= (lhs: JSON, rhs: JSON) -> Bool {
-
-    switch (lhs.type, rhs.type) {
-    case (.number, .number): return lte(lhs: lhs.rawNumber, rhs: rhs.rawNumber)
-    case (.string, .string): return lhs.rawString <= rhs.rawString
-    case (.bool, .bool):     return lhs.rawBool == rhs.rawBool
-    case (.array, .array):   return lhs.rawArray as NSArray == rhs.rawArray as NSArray
-    case (.dictionary, .dictionary): return lhs.rawDictionary as NSDictionary == rhs.rawDictionary as NSDictionary
-    case (.null, .null):     return true
-    default:                 return false
-    }
-}
-
-public func >= (lhs: JSON, rhs: JSON) -> Bool {
-
-    switch (lhs.type, rhs.type) {
-    case (.number, .number): return gte(lhs: lhs.rawNumber, rhs: rhs.rawNumber)
-    case (.string, .string): return lhs.rawString >= rhs.rawString
-    case (.bool, .bool):     return lhs.rawBool == rhs.rawBool
-    case (.array, .array):   return lhs.rawArray as NSArray == rhs.rawArray as NSArray
-    case (.dictionary, .dictionary): return lhs.rawDictionary as NSDictionary == rhs.rawDictionary as NSDictionary
-    case (.null, .null):     return true
-    default:                 return false
-    }
-}
-
-public func > (lhs: JSON, rhs: JSON) -> Bool {
-
-    switch (lhs.type, rhs.type) {
-    case (.number, .number): return gt(lhs: lhs.rawNumber, rhs: rhs.rawNumber)
-    case (.string, .string): return lhs.rawString > rhs.rawString
-    default:                 return false
-    }
-}
-
-
-public func < (lhs: JSON, rhs: JSON) -> Bool {
-    switch (lhs.type, rhs.type) {
-    case (.number, .number): return lt(lhs: lhs.rawNumber, rhs: rhs.rawNumber)
-    case (.string, .string): return lhs.rawString < rhs.rawString
-    default:                 return false
-    }
-}
-
-private let trueNumber = NSNumber(value: true)
-private let falseNumber = NSNumber(value: false)
-private let trueObjCType = String(cString: trueNumber.objCType)
-private let falseObjCType = String(cString: falseNumber.objCType)
-
-// MARK: - NSNumber: Comparable
-
-extension NSNumber {
-    fileprivate var isBool: Bool {
-        let objCType = String(cString: self.objCType)
-        if (self.compare(trueNumber) == .orderedSame && objCType == trueObjCType) || (self.compare(falseNumber) == .orderedSame && objCType == falseObjCType) {
-            return true
-        } else {
+    while index < count {
+        let lead = bytes[index]
+        if lead < 0x80 {
+            index += 1
+            continue
+        }
+        switch lead {
+        case 0xC2...0xDF:
+            guard isContinuation(index + 1) else { return false }
+            index += 2
+        case 0xE0...0xEF:
+            guard index + 1 < count else { return false }
+            let second = bytes[index + 1]
+            switch lead {
+            case 0xE0: guard second >= 0xA0, second <= 0xBF else { return false }
+            case 0xED: guard second >= 0x80, second <= 0x9F else { return false }
+            default: guard second & 0xC0 == 0x80 else { return false }
+            }
+            guard isContinuation(index + 2) else { return false }
+            index += 3
+        case 0xF0...0xF4:
+            guard index + 1 < count else { return false }
+            let second = bytes[index + 1]
+            switch lead {
+            case 0xF0: guard second >= 0x90, second <= 0xBF else { return false }
+            case 0xF4: guard second >= 0x80, second <= 0x8F else { return false }
+            default: guard second & 0xC0 == 0x80 else { return false }
+            }
+            guard isContinuation(index + 2), isContinuation(index + 3) else { return false }
+            index += 4
+        default:
             return false
         }
     }
+    return true
 }
 
-func eq(lhs: NSNumber, rhs: NSNumber) -> Bool {
-    switch (lhs.isBool, rhs.isBool) {
-    case (false, true): return false
-    case (true, false): return false
-    default:            return lhs.compare(rhs) == .orderedSame
+// MARK: - Literals
+
+extension JSON: ExpressibleByStringLiteral {
+    public init(stringLiteral value: String) {
+        self = .string(value)
     }
 }
 
-func != (lhs: NSNumber, rhs: NSNumber) -> Bool {
-    return !(lhs == rhs)
-}
-
-func ne(lhs: NSNumber, rhs: NSNumber) -> Bool {
-    return !eq(lhs: lhs, rhs: rhs)
-}
-
-func lt(lhs: NSNumber, rhs: NSNumber) -> Bool {
-    switch (lhs.isBool, rhs.isBool) {
-    case (false, true): return false
-    case (true, false): return false
-    default:            return lhs.compare(rhs) == .orderedAscending
+extension JSON: ExpressibleByIntegerLiteral {
+    public init(integerLiteral value: Int) {
+        self = .number(JSONNumber(value))
     }
 }
 
-func gt(lhs: NSNumber, rhs: NSNumber) -> Bool {
-    switch (lhs.isBool, rhs.isBool) {
-    case (false, true): return false
-    case (true, false): return false
-    default:            return lhs.compare(rhs) == ComparisonResult.orderedDescending
+extension JSON: ExpressibleByFloatLiteral {
+    public init(floatLiteral value: Double) {
+        self = JSON(value)
     }
 }
 
-func lte(lhs: NSNumber, rhs: NSNumber) -> Bool {
-    switch (lhs.isBool, rhs.isBool) {
-    case (false, true): return false
-    case (true, false): return false
-    default:            return lhs.compare(rhs) != .orderedDescending
-    }
-
-}
-
-func gte(lhs: NSNumber, rhs: NSNumber) -> Bool {
-    switch (lhs.isBool, rhs.isBool) {
-    case (false, true): return false
-    case (true, false): return false
-    default:            return lhs.compare(rhs) != .orderedAscending
+extension JSON: ExpressibleByBooleanLiteral {
+    public init(booleanLiteral value: Bool) {
+        self = .bool(value)
     }
 }
 
-public enum writingOptionsKeys {
-	case jsonSerialization
-	case castNilToNSNull
-	case maxObjextDepth
-	case encoding
+extension JSON: ExpressibleByArrayLiteral {
+    public init(arrayLiteral elements: JSON...) {
+        self = .array(elements)
+    }
 }
 
-// MARK: - JSON: Codable
-extension JSON: Codable {
-    private static var codableTypes: [Codable.Type] {
-        return [
-            Bool.self,
-            Int.self,
-            Int8.self,
-            Int16.self,
-            Int32.self,
-            Int64.self,
-            UInt.self,
-            UInt8.self,
-            UInt16.self,
-            UInt32.self,
-            UInt64.self,
-            Double.self,
-            String.self,
-            [JSON].self,
-            [String: JSON].self
-        ]
-    }
-    public init(from decoder: Decoder) throws {
-        var object: Any?
-
-        if let container = try? decoder.singleValueContainer(), !container.decodeNil() {
-            for type in JSON.codableTypes {
-                if object != nil {
-                    break
-                }
-                // try to decode value
-                switch type {
-                case let boolType as Bool.Type:
-                    object = try? container.decode(boolType)
-                case let intType as Int.Type:
-                    object = try? container.decode(intType)
-                case let int8Type as Int8.Type:
-                    object = try? container.decode(int8Type)
-                case let int32Type as Int32.Type:
-                    object = try? container.decode(int32Type)
-                case let int64Type as Int64.Type:
-                    object = try? container.decode(int64Type)
-                case let uintType as UInt.Type:
-                    object = try? container.decode(uintType)
-                case let uint8Type as UInt8.Type:
-                    object = try? container.decode(uint8Type)
-                case let uint16Type as UInt16.Type:
-                    object = try? container.decode(uint16Type)
-                case let uint32Type as UInt32.Type:
-                    object = try? container.decode(uint32Type)
-                case let uint64Type as UInt64.Type:
-                    object = try? container.decode(uint64Type)
-                case let doubleType as Double.Type:
-                    object = try? container.decode(doubleType)
-                case let stringType as String.Type:
-                    object = try? container.decode(stringType)
-                case let jsonValueArrayType as [JSON].Type:
-                    object = try? container.decode(jsonValueArrayType)
-                case let jsonValueDictType as [String: JSON].Type:
-                    object = try? container.decode(jsonValueDictType)
-                default:
-                    break
-                }
-            }
+extension JSON: ExpressibleByDictionaryLiteral {
+    public init(dictionaryLiteral elements: (String, JSON)...) {
+        var object = JSONObject()
+        for (key, value) in elements {
+            object[key] = value
         }
-        self.init(object ?? NSNull())
+        self = .object(object)
     }
+}
+
+// MARK: - Codable
+
+extension JSON: Codable {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let value = try? container.decode(Bool.self) {
+            self = .bool(value)
+        } else if let value = try? container.decode(Int64.self) {
+            self = JSON(value)
+        } else if let value = try? container.decode(UInt64.self) {
+            self = JSON(value)
+        } else if let value = try? container.decode(Double.self) {
+            self = JSON(value)
+        } else if let value = try? container.decode(String.self) {
+            self = .string(value)
+        } else if let value = try? container.decode([JSON].self) {
+            self = .array(value)
+        } else if let value = try? container.decode(JSONObject.self) {
+            self = .object(value)
+        } else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Not a JSON value")
+        }
+    }
+
     public func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
-        if object is NSNull {
-            try container.encodeNil()
-            return
+        switch self {
+        case .null: try container.encodeNil()
+        case .bool(let value): try container.encode(value)
+        case .number(let value):
+            if let integer = Int64(value.text) {
+                try container.encode(integer)
+            } else if let integer = UInt64(value.text) {
+                try container.encode(integer)
+            } else {
+                try container.encode(value.double ?? 0)
+            }
+        case .string(let value): try container.encode(value)
+        case .array(let value): try container.encode(value)
+        case .object(let value): try container.encode(value)
         }
-        switch object {
-        case let intValue as Int:
-            try container.encode(intValue)
-        case let int8Value as Int8:
-            try container.encode(int8Value)
-        case let int32Value as Int32:
-            try container.encode(int32Value)
-        case let int64Value as Int64:
-            try container.encode(int64Value)
-        case let uintValue as UInt:
-            try container.encode(uintValue)
-        case let uint8Value as UInt8:
-            try container.encode(uint8Value)
-        case let uint16Value as UInt16:
-            try container.encode(uint16Value)
-        case let uint32Value as UInt32:
-            try container.encode(uint32Value)
-        case let uint64Value as UInt64:
-            try container.encode(uint64Value)
-        case let doubleValue as Double:
-            try container.encode(doubleValue)
-        case let boolValue as Bool:
-            try container.encode(boolValue)
-        case let stringValue as String:
-            try container.encode(stringValue)
-        case is [Any]:
-            let jsonValueArray = array ?? []
-            try container.encode(jsonValueArray)
-        case is [String: Any]:
-            let jsonValueDictValue = dictionary ?? [:]
-            try container.encode(jsonValueDictValue)
-        default:
-            break
+    }
+}
+
+extension JSONObject: Codable {
+    private struct ObjectKey: CodingKey {
+        let stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    /// Decoders don't say what order the keys came in, so the order is whatever the decoder gives
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: ObjectKey.self)
+        for key in container.allKeys {
+            self[key.stringValue] = try container.decode(JSON.self, forKey: key)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: ObjectKey.self)
+        for (key, value) in entries {
+            try container.encode(value, forKey: ObjectKey(stringValue: key))
         }
     }
 }

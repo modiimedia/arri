@@ -7,12 +7,7 @@ export function swiftAnyFromSchema(
     context: GeneratorContext,
 ): SwiftProperty {
     const isNullable = isNullableType(schema, context);
-    let defaultValue = 'JSON()';
-    if (schema.isNullable) {
-        defaultValue = 'JSON(parseJSON: "null")';
-    } else if (context.isOptional) {
-        defaultValue = '';
-    }
+    const defaultValue = context.isOptional ? '' : 'JSON.null';
     return {
         typeName: context.isOptional ? 'JSON?' : 'JSON',
         defaultValue: defaultValue,
@@ -20,18 +15,16 @@ export function swiftAnyFromSchema(
         canBeQueryString: false,
         hasRequiredRef: false,
         fromJsonTemplate(input, target) {
-            if (isNullable) {
-                return `        if ${input}.exists() {
-            ${target} = ${input}
-        }`;
+            if (context.isOptional) {
+                return `        ${target} = ${input}`;
             }
-            return `        ${target} = ${input}`;
+            return `        ${target} = ${input} ?? .null`;
         },
         toJsonTemplate(input, target) {
             if (context.isOptional) {
-                return `        ${target} += serializeAny(input: ${input}!)`;
+                return `        ${target} += ${input}!.toJSONString()`;
             }
-            return `        ${target} += serializeAny(input: ${input})`;
+            return `        ${target} += ${input}.toJSONString()`;
         },
         toQueryPartTemplate(_, __, ___) {
             return `        print("[WARNING] any's cannot be serialized to query params. Skipping field at ${context.instancePath}.")`;

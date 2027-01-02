@@ -53,7 +53,7 @@ class TransportTests: TransportTestCase {
     }
     func testSendObjectWithNullableFields() async throws {
         let input = ObjectWithEveryNullableType(
-            any: JSON("null"),
+            any: .null,
             boolean: nil,
             string: nil,
             timestamp: testDate,

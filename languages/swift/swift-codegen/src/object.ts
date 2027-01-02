@@ -25,17 +25,12 @@ export function swiftObjectFromSchema(
         canBeQueryString: false,
         hasRequiredRef: context.containsRequiredRef[typeName] ?? false,
         fromJsonTemplate(input, target) {
-            if (context.isOptional) {
-                return `         if ${input}.exists() {
-                    ${target} = ${prefixedTypeName}(json: ${input})
+            if (isNullable) {
+                return `        if let __json = ${input}, case .object = __json {
+                    ${target} = ${prefixedTypeName}(json: __json)
                 }`;
             }
-            if (schema.isNullable) {
-                return `        if ${input}.dictionary != nil {
-                    ${target} = ${prefixedTypeName}(json: ${input})
-                }`;
-            }
-            return `        ${target} = ${prefixedTypeName}(json: ${input})`;
+            return `        ${target} = ${prefixedTypeName}(json: ${input} ?? .null)`;
         },
         toJsonTemplate(input, target) {
             if (context.isOptional) {
@@ -259,7 +254,7 @@ ${initFromJsonParts.join('\n')}
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \\(error)")

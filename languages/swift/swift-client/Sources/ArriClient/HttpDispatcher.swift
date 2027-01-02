@@ -387,7 +387,7 @@ public final class HttpDispatcher: ArriDispatcher, @unchecked Sendable {
                     throw await readError(response)
                 }
                 let body = try await response.body.collect(upTo: 1024 * 1024)
-                guard let json = try? JSON(data: Data(buffer: body)), let id = json["connectionId"].string else {
+                guard let json = try? JSON(data: Data(buffer: body)), let id = json["connectionId"]?.string else {
                     throw ArriClientError(code: .invalidResponse, message: "connect response has no connectionId")
                 }
                 return id

@@ -42,7 +42,7 @@ public enum ArriTimeout: Sendable, Equatable {
 
 /// One entry of the app definition's `transports`: a transport the server offers, with the settings
 /// its adapter published (e.g. the WebSocket `path`).
-public struct ArriTransportDefinition: @unchecked Sendable {
+public struct ArriTransportDefinition: Sendable {
     /// Matches the server's transport adapter and the client's dispatcher (e.g. `http`, `ws`)
     public let name: String
     /// The whole entry, as the app definition has it
@@ -54,17 +54,17 @@ public struct ArriTransportDefinition: @unchecked Sendable {
     public init(name: String, entry: JSON) {
         self.name = name
         self.entry = entry
-        self.supportedKinds = (entry["supportedKinds"].array ?? []).compactMap { ArriRpcKind(rawValue: $0.string ?? "") }
+        self.supportedKinds = (entry["supportedKinds"]?.array ?? []).compactMap { ArriRpcKind(rawValue: $0.string ?? "") }
     }
 
     /// Reads the entry from a JSON string, as generated clients store it
     public init(name: String, json: String) {
-        self.init(name: name, entry: (try? JSON(data: Data(json.utf8))) ?? JSON())
+        self.init(name: name, entry: (try? JSON(parsing: json)) ?? .null)
     }
 
     /// A string setting of the entry, e.g. `string("prefix")` for HTTP
     public func string(_ key: String) -> String? {
-        return entry[key].string
+        return entry[key]?.string
     }
 }
 

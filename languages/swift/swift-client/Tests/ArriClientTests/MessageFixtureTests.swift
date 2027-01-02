@@ -20,8 +20,8 @@ final class MessageFixtureTests: XCTestCase {
         let data = try Data(contentsOf: Self.testFilesDir.appendingPathComponent("Messages.json"))
         let json = try JSON(data: data)
         func fixtures(_ key: String) -> [Fixture] {
-            return (json[key].array ?? []).map {
-                Fixture(name: $0["name"].stringValue, file: $0["file"].stringValue, canonical: $0["canonical"].boolValue, message: $0["message"], reqId: $0["reqId"].string)
+            return (json[key]?.array ?? []).map {
+                Fixture(name: ($0["name"]?.string ?? ""), file: ($0["file"]?.string ?? ""), canonical: ($0["canonical"]?.bool ?? false), message: $0["message"] ?? .null, reqId: $0["reqId"]?.string)
             }
         }
         return (fixtures("valid"), fixtures("invalid"))
@@ -34,37 +34,37 @@ final class MessageFixtureTests: XCTestCase {
     /// The message a fixture's manifest entry describes
     func message(from json: JSON) throws -> ArriMessage {
         var headers = ArriHeaders()
-        for pair in json["headers"].array ?? [] {
-            try headers.append(pair[0].stringValue, pair[1].stringValue)
+        for pair in json["headers"]?.array ?? [] {
+            try headers.append(pair[0]?.string ?? "", pair[1]?.string ?? "")
         }
         var body: Data?
-        if let text = json["body"].string, !text.isEmpty { body = Data(text.utf8) }
-        if let base64 = json["bodyBase64"].string { body = Data(base64Encoded: base64) }
-        let interval = json["heartbeatInterval"].uInt64
-        let reqId = json["reqId"].string
-        switch json["type"].stringValue {
+        if let text = json["body"]?.string, !text.isEmpty { body = Data(text.utf8) }
+        if let base64 = json["bodyBase64"]?.string { body = Data(base64Encoded: base64) }
+        let interval = json["heartbeatInterval"]?.uint64
+        let reqId = json["reqId"]?.string
+        switch (json["type"]?.string ?? "") {
         case "INVOCATION":
-            return .invocation(ArriInvocationMessage(rpcName: json["rpcName"].stringValue, reqId: reqId ?? "", contentType: json["contentType"].string, accept: json["accept"].string, clientVersion: json["clientVersion"].string, lastMsgId: json["lastMsgId"].string, headers: headers, body: body))
+            return .invocation(ArriInvocationMessage(rpcName: (json["rpcName"]?.string ?? ""), reqId: reqId ?? "", contentType: json["contentType"]?.string, accept: json["accept"]?.string, clientVersion: json["clientVersion"]?.string, lastMsgId: json["lastMsgId"]?.string, headers: headers, body: body))
         case "OK":
-            return .ok(ArriOkMessage(reqId: reqId ?? "", contentType: json["contentType"].string, headers: headers, body: body))
+            return .ok(ArriOkMessage(reqId: reqId ?? "", contentType: json["contentType"]?.string, headers: headers, body: body))
         case "ERROR":
-            return .error(ArriErrorMessage(reqId: reqId, contentType: json["contentType"].string, headers: headers, body: body))
+            return .error(ArriErrorMessage(reqId: reqId, contentType: json["contentType"]?.string, headers: headers, body: body))
         case "STREAM_START":
-            return .streamStart(ArriStreamStartMessage(reqId: reqId ?? "", contentType: json["contentType"].string, headers: headers))
+            return .streamStart(ArriStreamStartMessage(reqId: reqId ?? "", contentType: json["contentType"]?.string, headers: headers))
         case "STREAM_DATA":
-            return .streamData(ArriStreamDataMessage(reqId: reqId ?? "", msgId: json["msgId"].string, body: body))
+            return .streamData(ArriStreamDataMessage(reqId: reqId ?? "", msgId: json["msgId"]?.string, body: body))
         case "STREAM_END":
-            return .streamEnd(ArriStreamEndMessage(reqId: reqId ?? "", reason: json["reason"].string))
+            return .streamEnd(ArriStreamEndMessage(reqId: reqId ?? "", reason: json["reason"]?.string))
         case "CANCEL":
-            return .cancel(ArriCancelMessage(reqId: reqId ?? "", reason: json["reason"].string))
+            return .cancel(ArriCancelMessage(reqId: reqId ?? "", reason: json["reason"]?.string))
         case "CONNECTION_START":
             return .connectionStart(heartbeatIntervalMs: interval)
         case "HEARTBEAT":
             return .heartbeat(heartbeatIntervalMs: interval)
         case "GOAWAY":
-            return .goAway(reason: json["reason"].string)
+            return .goAway(reason: json["reason"]?.string)
         default:
-            throw NSError(domain: "unknown message type \(json["type"])", code: 0)
+            throw NSError(domain: "unknown message type \(json["type"] ?? .null)", code: 0)
         }
     }
 
@@ -80,7 +80,7 @@ final class MessageFixtureTests: XCTestCase {
 
     func testEveryMessageTypeHasACanonicalFixture() throws {
         let (valid, _) = try manifest()
-        let covered = Set(valid.filter(\.canonical).map { $0.message["type"].stringValue })
+        let covered = Set(valid.filter(\.canonical).map { ($0.message["type"]?.string ?? "") })
         for type in ArriMessageType.allCases {
             XCTAssert(covered.contains(type.rawValue), "no canonical fixture for \(type.rawValue)")
         }
@@ -118,14 +118,14 @@ final class MessageFixtureTests: XCTestCase {
             case .success: XCTAssert(isClient, "\(fixture.name): parseClientMessage accepted a server message")
             case .failure(let error):
                 XCTAssertFalse(isClient, "\(fixture.name): parseClientMessage rejected a client message")
-                XCTAssertEqual(error.reqId, fixture.message["reqId"].string, fixture.name)
+                XCTAssertEqual(error.reqId, fixture.message["reqId"]?.string, fixture.name)
             }
             let isServer = ArriMessageType.serverTypes.contains(expected.type)
             switch ArriMessage.parseServerMessage(input) {
             case .success: XCTAssert(isServer, "\(fixture.name): parseServerMessage accepted a client message")
             case .failure(let error):
                 XCTAssertFalse(isServer, "\(fixture.name): parseServerMessage rejected a server message")
-                XCTAssertEqual(error.reqId, fixture.message["reqId"].string, fixture.name)
+                XCTAssertEqual(error.reqId, fixture.message["reqId"]?.string, fixture.name)
             }
 
             let bytes = [UInt8](input)
@@ -199,7 +199,7 @@ final class ErrorTests: XCTestCase {
         XCTAssertEqual(error?.code, .notFound)
         XCTAssertEqual(error?.message, "User not found")
         XCTAssertEqual(error?.type, "USER_NOT_FOUND")
-        XCTAssertEqual(error?.data?["userId"].string, "1")
+        XCTAssertEqual(error?.data?["userId"]?.string, "1")
         XCTAssertEqual(error?.httpStatus, 404)
         XCTAssertNil(ArriClientError.fromBody(Data("<html>".utf8)))
         XCTAssertNil(ArriClientError.fromBody(Data(#"{"message":"no code"}"#.utf8)))

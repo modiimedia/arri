@@ -145,6 +145,28 @@ public protocol ArriClientEnum: Equatable {
 }
 ```
 
+### `any` fields
+
+Fields with an `any` schema are `JSON` values: an enum you can match on, with accessors that return `nil` when the value is something else. Looking up a key that isn't there returns `nil`, and a key set to `null` returns `.null`.
+
+```swift
+switch model.metadata {
+case .object(let object):
+    for (key, value) in object { print(key, value) } // keys stay in the order the server sent them
+case .string(let text):
+    print(text)
+default:
+    break
+}
+
+let count = model.metadata["count"]?.int32 // nil unless it's a number an Int32 can hold
+let value: JSON = ["name": "arri", "tags": ["rpc"], "stars": 5]
+let parsed = try JSON(parsing: #"{"ok":true}"#)
+print(value.toJSONString())
+```
+
+Numbers keep the digits they were sent with, so large integers and long decimals survive a round trip.
+
 ### Output streams
 
 Output streams are `AsyncSequence`s. Breaking out of the loop, cancelling the task, or calling `cancel()` ends the stream; the loop then ends without an error.

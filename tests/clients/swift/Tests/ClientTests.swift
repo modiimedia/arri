@@ -44,7 +44,7 @@ final class ClientTests: XCTestCase {
     func testALogicalConnectionCannotBeUsedBySomeoneElse() async throws {
         let connect = try await rawRequest("/rpcs/arri/connect", headers: defaultHeaders)
         XCTAssertEqual(connect.status, 200)
-        let connectionId = try JSON(data: connect.body)["connectionId"].string ?? ""
+        let connectionId = try JSON(data: connect.body)["connectionId"]?.string ?? ""
         func call(_ testHeader: String) async throws -> (status: Int, headers: [String: String], body: Data) {
             return try await rawRequest("/rpcs/tests/send-object", headers: [
                 "x-test-header": testHeader,
@@ -57,8 +57,8 @@ final class ClientTests: XCTestCase {
         let res = try await call("someone-else")
         XCTAssertEqual(res.status, 404)
         let body = try JSON(data: res.body)
-        XCTAssertEqual(body["code"].string, "NOT_FOUND")
-        XCTAssertEqual(body["type"].string, "UNKNOWN_CONNECTION")
+        XCTAssertEqual(body["code"]?.string, "NOT_FOUND")
+        XCTAssertEqual(body["type"]?.string, "UNKNOWN_CONNECTION")
         // the opener can still use it. The body is invalid, so it fails after the identity check
         let opener = try await call(defaultHeaders["x-test-header"]!)
         XCTAssertEqual(opener.status, 400)
@@ -98,26 +98,26 @@ final class ClientTests: XCTestCase {
         let res = try await rawRequest("/rpcs/tests/send-object", headers: defaultHeaders.merging(["content-type": "application/json"]) { $1 })
         XCTAssertEqual(res.status, 400)
         let body = try JSON(data: res.body)
-        XCTAssertEqual(body["code"].string, "INVALID_INPUT")
-        XCTAssertNotNil(body["message"].string)
+        XCTAssertEqual(body["code"]?.string, "INVALID_INPUT")
+        XCTAssertNotNil(body["message"]?.string)
     }
 
     func testArriDescribeReturnsTheAppDefinition() async throws {
         let res = try await rawRequest("/rpcs/arri/describe", headers: defaultHeaders)
         XCTAssertEqual(res.status, 200)
         let def = try JSON(data: res.body)
-        XCTAssertEqual(def["schemaVersion"].string, "0.1.0")
-        XCTAssertEqual(def["info"]["version"].string, "10")
+        XCTAssertEqual(def["schemaVersion"]?.string, "0.1.0")
+        XCTAssertEqual(def["info"]?["version"]?.string, "10")
         let everyKind: JSON = ["unary", "out_stream", "in_stream", "duplex_stream"]
         XCTAssertEqual(def["transports"], JSON([
             "http": ["prefix": "/rpcs", "supportedKinds": everyKind],
             "ws": ["path": "/rpcs/arri/ws", "supportedKinds": everyKind],
         ]))
-        XCTAssertEqual(def["procedures"]["tests.sendObject"]["httpPath"].string, "/rpcs/tests/send-object")
+        XCTAssertEqual(def["procedures"]?["tests.sendObject"]?["httpPath"]?.string, "/rpcs/tests/send-object")
         // the generated client carries the same transports, in the same order
         XCTAssertEqual(TestClient.transports.map(\.name), ["http", "ws"])
         for transport in TestClient.transports {
-            XCTAssertEqual(transport.entry, def["transports"][transport.name])
+            XCTAssertEqual(transport.entry, def["transports"]?[transport.name])
         }
     }
 }
@@ -152,7 +152,7 @@ final class BrowserOriginTests: XCTestCase {
             "content-type": "text/plain",
         ]) { $1 }, body: "{}")
         XCTAssertEqual(call.status, 403)
-        XCTAssertEqual(try JSON(data: call.body)["code"].string, "PERMISSION_DENIED")
+        XCTAssertEqual(try JSON(data: call.body)["code"]?.string, "PERMISSION_DENIED")
         XCTAssertNil(call.headers["access-control-allow-origin"])
     }
 
