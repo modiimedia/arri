@@ -74,7 +74,7 @@ To accomplish this tolerance, Arri clients should assign a fallback value for an
 | any optional type | `undefined`                                                                                                                                          |
 | string            | `""`                                                                                                                                                 |
 | boolean           | `false`                                                                                                                                              |
-| timestamp         | [Current Date and Time]                                                                                                                              |
+| timestamp         | The UTC epoch (`1970-01-01T00:00:00Z`)                                                                                                               |
 | floats            | `0.0`                                                                                                                                                |
 | integers          | `0`                                                                                                                                                  |
 | enums             | The first specified enum value                                                                                                                       |
