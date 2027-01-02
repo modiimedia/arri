@@ -170,7 +170,7 @@ export function swiftServiceFromSchema(
     }
     const rootName = context.clientName;
     const hasCloseProcedure = Object.keys(schema).includes('close');
-    return `public final class ${serviceName} {
+    return `public final class ${serviceName}: Sendable {
 ${
     isRoot
         ? `    /// The app definition's settings for each transport, in the server's order of preference

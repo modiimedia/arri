@@ -60,7 +60,7 @@ func makeClient(
     return try TestClient(ArriClientConfig(
         baseURL: baseURL,
         transport: transport,
-        headers: headers.map { value in { value } },
+        headers: headers.map { value in { @Sendable in value } },
         dispatchers: dispatchers,
         onError: onError,
         timeout: timeout

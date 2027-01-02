@@ -1,6 +1,6 @@
 # Arri Swift Codegen
 
-_Please note: The generated code does not yet support `swift-tools-version 6` or greater. Please track the status of this issue [here](https://github.com/modiimedia/arri/issues/167). In the meantime please set your `swift-tools-version` to `5.10` or lower._
+The client and generated code need Swift 6.0 or later, and work in both the Swift 5 and Swift 6 language modes. Generated models and clients are `Sendable`.
 
 ## Setup
 
@@ -125,7 +125,7 @@ try await client.users.getUser(params, options: ArriCallOptions(
 All the generated structs and tagged unions implement the `ArriClientModel` protocol, which looks like this:
 
 ```swift
-public protocol ArriClientModel: Equatable {
+public protocol ArriClientModel: Equatable, Sendable {
     init()
     init(json: JSON)
     init(JSONString: String)
@@ -138,7 +138,7 @@ public protocol ArriClientModel: Equatable {
 All generated standard enums implement the `ArriClientEnum` protocol, which looks like this:
 
 ```swift
-public protocol ArriClientEnum: Equatable {
+public protocol ArriClientEnum: Equatable, Sendable {
     init()
     init(serialValue: String)
     func serialValue() -> String

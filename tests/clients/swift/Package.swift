@@ -17,5 +17,5 @@ let package = Package(
         ),
         .testTarget(name: "TestClientSwiftTests", dependencies: ["TestClientSwift", "ArriClient"])
     ],
-    swiftLanguageModes: [.v5]
+    swiftLanguageModes: [.v6]
 )

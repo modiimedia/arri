@@ -1,7 +1,7 @@
 import Foundation
 import ArriClient
 
-public final class TestClientPrefixed {
+public final class TestClientPrefixed: Sendable {
     /// The app definition's settings for each transport, in the server's order of preference
     public static let transports: [ArriTransportDefinition] = [
         ArriTransportDefinition(name: "http", json: #"{"prefix":"/rpcs","supportedKinds":["unary","out_stream","in_stream","duplex_stream"]}"#),
@@ -289,7 +289,7 @@ public final class TestClientPrefixed {
     }
 }
 
-public final class TestClientPrefixedNestedService {
+public final class TestClientPrefixedNestedService: Sendable {
     let _ctx: ArriClientContext
 
 

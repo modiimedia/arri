@@ -42,7 +42,7 @@ public struct ArriErrorCode: RawRepresentable, Hashable, Sendable, ExpressibleBy
 /// Any error a call can fail with: one the server sent, or one of the client error codes
 /// (`CANCELLED`, `CONNECTION_ERROR`, `INVALID_RESPONSE`, `STREAM_CLOSED`). Every call throws this
 /// type.
-public struct ArriClientError: Error, @unchecked Sendable, CustomStringConvertible, LocalizedError {
+public struct ArriClientError: Error, Sendable, CustomStringConvertible, LocalizedError {
     /// Usually one of the ``ArriErrorCode`` constants. Servers may send codes this client doesn't know.
     public let code: ArriErrorCode
     public let message: String

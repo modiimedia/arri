@@ -112,6 +112,22 @@ jobs:
         run: pnpm server-output-test --configuration windows-ci
       - if: matrix.os != 'windows-latest'
         run: pnpm server-output-test
+  swift-minimum-version:
+    # the Swift packages declare swift-tools-version 6.0, so they have to build with Swift 6.0
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Swift
+        uses: swift-actions/setup-swift@364295d9c23900ce04d4e5cc708387921b4e50f9 # v3.0.0-beta.1
+        with:
+          swift-version: '6.0'
+      - name: Build Swift client
+        run: swift build --build-tests
+        working-directory: languages/swift/swift-client
+      - name: Build Swift codegen reference
+        run: swift build --build-tests
+        working-directory: languages/swift/swift-codegen-reference
   integration-tests-ts-server:
     if: github.event.pull_request.draft == false
     runs-on: ubuntu-22.04

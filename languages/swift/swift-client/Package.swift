@@ -30,5 +30,5 @@ let package = Package(
             name: "ArriClientTests",
             dependencies: ["ArriClient"]),
     ],
-    swiftLanguageModes: [.v5]
+    swiftLanguageModes: [.v6]
 )

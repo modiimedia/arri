@@ -5,7 +5,7 @@ import FoundationNetworking
 
 //// Serialize / Deserialize
 
-public protocol ArriClientModel: Equatable {
+public protocol ArriClientModel: Equatable, Sendable {
     init()
     init(json: JSON)
     init(JSONData: Data)
@@ -35,7 +35,7 @@ public struct EmptyArriModel: ArriClientModel {
     }
 
 }
-public protocol ArriClientEnum: Equatable {
+public protocol ArriClientEnum: Equatable, Sendable {
     init()
     init(serialValue: String)
     func serialValue() -> String
@@ -63,20 +63,24 @@ public enum ArriBox<T> {
 extension ArriBox: Equatable where T: Equatable {}
 extension ArriBox: Hashable where T: Hashable {}
 extension ArriBox: Sendable where T: Sendable {}
-public class ArriClientDateFormatter {
-    public let RFC3339DateFormatter: DateFormatter
+/// Reads and writes timestamps as RFC 3339 in UTC, with milliseconds
+///
+/// `@unchecked Sendable`: DateFormatter is safe to use from several threads as long as nothing
+/// changes its settings, and this class sets them once, in `init`, on a formatter no one else sees.
+public final class ArriClientDateFormatter: @unchecked Sendable {
+    private let formatter: DateFormatter
     public init() {
-        RFC3339DateFormatter   = DateFormatter()
-        RFC3339DateFormatter.locale = Locale(identifier: "en_US_POSIX")
-        RFC3339DateFormatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'"
-        RFC3339DateFormatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'"
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
     }
     public func date(from: String) -> Date? {
-        return RFC3339DateFormatter.date(from: from)
+        return formatter.date(from: from)
     }
     public func string(from: Date) -> String {
-        return RFC3339DateFormatter.string(from: from)
-    }    
+        return formatter.string(from: from)
+    }
 }
 private let __dateFormatter = ArriClientDateFormatter()
 public func parseDate(_ input: String) -> Date? {

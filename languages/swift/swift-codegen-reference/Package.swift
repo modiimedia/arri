@@ -45,5 +45,5 @@ let package = Package(
             name: "SwiftCodegenReferenceTests",
             dependencies: ["SwiftCodegenReference", "ArriClient"]),
     ],
-    swiftLanguageModes: [.v5]
+    swiftLanguageModes: [.v6]
 )

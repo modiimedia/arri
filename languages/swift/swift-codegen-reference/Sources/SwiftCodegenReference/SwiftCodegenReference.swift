@@ -1,7 +1,7 @@
 import Foundation
 import ArriClient
 
-public final class ExampleClient {
+public final class ExampleClient: Sendable {
     /// The app definition's settings for each transport, in the server's order of preference
     public static let transports: [ArriTransportDefinition] = [
         ArriTransportDefinition(name: "http", json: #"{"prefix":"/rpcs","supportedKinds":["unary","out_stream","in_stream","duplex_stream"]}"#),
@@ -40,7 +40,7 @@ public final class ExampleClient {
     }
 }
 
-public final class ExampleClientBooksService {
+public final class ExampleClientBooksService: Sendable {
     let _ctx: ArriClientContext
 
     /// Throws if a dispatcher in `config.dispatchers` can't be set up
