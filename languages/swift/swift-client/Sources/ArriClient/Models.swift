@@ -43,18 +43,29 @@ public protocol ArriClientEnum: Equatable {
     init(serialValue: String)
     func serialValue() -> String
 }
+/// Stores a field on the heap, so a generated model that contains itself (directly, or through
+/// other models) can still be a struct. Setting the field stores a new box, so copies of the model
+/// never share changes: it behaves like any other field.
 @propertyWrapper
-public enum Box<T> {
-    indirect case next(T)
-    init(_ wrappedValue: T) {
-        self = .next(wrappedValue)
+public enum ArriBox<T> {
+    indirect case value(T)
+
+    public init(wrappedValue: T) {
+        self = .value(wrappedValue)
     }
+
     public var wrappedValue: T {
-        switch self {
-            case .next(let value): return value
+        get {
+            switch self {
+            case .value(let value): return value
+            }
         }
+        set { self = .value(newValue) }
     }
 }
+extension ArriBox: Equatable where T: Equatable {}
+extension ArriBox: Hashable where T: Hashable {}
+extension ArriBox: Sendable where T: Sendable {}
 public class ArriClientDateFormatter {
     public let RFC3339DateFormatter: DateFormatter
     public init() {

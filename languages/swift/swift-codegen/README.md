@@ -122,7 +122,7 @@ try await client.users.getUser(params, options: ArriCallOptions(
 
 ### Using the Generated Types
 
-All the generated structs, classes, and tagged unions implement the `ArriClientModel` protocol, which looks like this:
+All the generated structs and tagged unions implement the `ArriClientModel` protocol, which looks like this:
 
 ```swift
 public protocol ArriClientModel: Equatable {

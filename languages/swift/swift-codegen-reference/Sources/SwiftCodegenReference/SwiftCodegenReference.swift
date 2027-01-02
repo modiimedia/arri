@@ -1868,18 +1868,18 @@ public struct ObjectWithNullableFields: ArriClientModel {
     }
 }
 
-public final class RecursiveObject: ArriClientModel {
-    public var left: RecursiveObject?
-    public var right: RecursiveObject?
-    public required init(
+public struct RecursiveObject: ArriClientModel {
+    @ArriBox public var left: RecursiveObject? = nil
+    @ArriBox public var right: RecursiveObject? = nil
+    public init(
         left: RecursiveObject?,
         right: RecursiveObject?
     ) {
         self.left = left
         self.right = right
     }
-    public required init() {}
-    public required init(json: JSON) {
+    public init() {}
+    public init(json: JSON) {
         if json["left"].dictionary != nil {
             self.left = RecursiveObject(json: json["left"])
         }
@@ -1887,7 +1887,7 @@ public final class RecursiveObject: ArriClientModel {
             self.right = RecursiveObject(json: json["right"])
         }
     }
-    public required convenience init(JSONData: Data) {
+    public init(JSONData: Data) {
         do {
             let json = try JSON(data: JSONData)
             self.init(json: json)
@@ -1896,7 +1896,7 @@ public final class RecursiveObject: ArriClientModel {
             self.init()
         }
     }
-    public required convenience init(JSONString: String) {
+    public init(JSONString: String) {
         do {
             let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
             self.init(json: json)
@@ -1932,11 +1932,6 @@ public final class RecursiveObject: ArriClientModel {
             left: self.left?.clone(),
             right: self.right?.clone()
         )
-    }
-    public static func == (lhs: RecursiveObject, rhs: RecursiveObject) -> Bool {
-        return 
-            lhs.left == rhs.left &&
-            lhs.right == rhs.right
     }
 }
 

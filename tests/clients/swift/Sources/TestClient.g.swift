@@ -427,7 +427,6 @@ public struct DefaultPayload: ArriClientModel {
             message: self.message
         )
     }
-    
 }
     
 
@@ -530,7 +529,6 @@ var __headersCloned: Dictionary<String, String> = Dictionary()
             headers: __headersCloned
         )
     }
-    
 }
     
 
@@ -584,7 +582,6 @@ public struct DeprecatedRpcParams: ArriClientModel {
             deprecatedField: self.deprecatedField
         )
     }
-    
 }
     
 
@@ -884,7 +881,6 @@ var __nestedArrayCloned: [[ObjectWithEveryTypeNestedArrayElementElement]] = []
             nestedArray: __nestedArrayCloned
         )
     }
-    
 }
     
 public enum ObjectWithEveryTypeEnumerator: ArriClientEnum {
@@ -984,7 +980,6 @@ public struct ObjectWithEveryTypeObject: ArriClientModel {
             timestamp: self.timestamp
         )
     }
-    
 }
     
 
@@ -1158,7 +1153,6 @@ public struct ObjectWithEveryTypeUnionExternalObject: ArriClientModel {
             content: self.content
         )
     }
-    
 }
     
 
@@ -1285,7 +1279,6 @@ public struct ObjectWithEveryTypeUnionInternalRectangle: ArriClientModel {
             height: self.height
         )
     }
-    
 }
     
 
@@ -1340,7 +1333,6 @@ public struct ObjectWithEveryTypeUnionInternalCircle: ArriClientModel {
             radius: self.radius
         )
     }
-    
 }
     
 
@@ -1521,7 +1513,6 @@ public struct ObjectWithEveryTypeUnionAdjacentObject: ArriClientModel {
             content: self.content
         )
     }
-    
 }
     
 
@@ -1589,7 +1580,6 @@ public struct ObjectWithEveryTypeNestedObject: ArriClientModel {
             data: self.data.clone()
         )
     }
-    
 }
     
 public struct ObjectWithEveryTypeNestedObjectData: ArriClientModel {
@@ -1656,7 +1646,6 @@ public struct ObjectWithEveryTypeNestedObjectData: ArriClientModel {
             data: self.data.clone()
         )
     }
-    
 }
     
 public struct ObjectWithEveryTypeNestedObjectDataData: ArriClientModel {
@@ -1715,7 +1704,6 @@ public struct ObjectWithEveryTypeNestedObjectDataData: ArriClientModel {
             timestamp: self.timestamp
         )
     }
-    
 }
     
 
@@ -1775,7 +1763,6 @@ public struct ObjectWithEveryTypeNestedArrayElementElement: ArriClientModel {
             timestamp: self.timestamp
         )
     }
-    
 }
     
 
@@ -1835,7 +1822,6 @@ public struct FailingStreamItem: ArriClientModel {
             fail: self.fail
         )
     }
-    
 }
     
 
@@ -1887,7 +1873,6 @@ public struct EchoUntilCancelledItem: ArriClientModel {
             index: self.index
         )
     }
-    
 }
     
 
@@ -1939,7 +1924,6 @@ public struct GetCallStatusParams: ArriClientModel {
             trackingId: self.trackingId
         )
     }
-    
 }
     
 
@@ -1991,7 +1975,6 @@ public struct GetCallStatusResponse: ArriClientModel {
             status: self.status
         )
     }
-    
 }
     
 public enum GetCallStatusResponseStatus: ArriClientEnum {
@@ -2144,7 +2127,6 @@ public struct DiscriminatorWithEmptyObjectEmpty: ArriClientModel {
 
         )
     }
-    
 }
     
 
@@ -2215,7 +2197,6 @@ public struct DiscriminatorWithEmptyObjectNotEmpty: ArriClientModel {
             baz: self.baz
         )
     }
-    
 }
     
 
@@ -2287,7 +2268,6 @@ public struct SendErrorParams: ArriClientModel {
             data: self.data
         )
     }
-    
 }
     
 
@@ -2425,7 +2405,6 @@ __json += "\(self.isAdmin!)"
             isAdmin: self.isAdmin
         )
     }
-    
 }
     
 public enum ObjectWithKebabCaseKeysExternalEvent: ArriClientModel {
@@ -2556,7 +2535,6 @@ public struct ObjectWithKebabCaseKeysExternalEventUserCreated: ArriClientModel {
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -2608,7 +2586,6 @@ public struct ObjectWithKebabCaseKeysExternalEventUserUpdated: ArriClientModel {
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -2660,7 +2637,6 @@ public struct ObjectWithKebabCaseKeysExternalEventUserDeleted: ArriClientModel {
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -2779,7 +2755,6 @@ public struct ObjectWithKebabCaseKeysInternalEventUserCreated: ArriClientModel {
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -2848,7 +2823,6 @@ public struct ObjectWithKebabCaseKeysInternalEventUserUpdated: ArriClientModel {
             updatedAt: self.updatedAt
         )
     }
-    
 }
     
 
@@ -2973,7 +2947,6 @@ public struct ObjectWithKebabCaseKeysAdjacentEventUserCreated: ArriClientModel {
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -3499,7 +3472,6 @@ var __nestedArrayCloned: [[ObjectWithEveryNullableTypeNestedArrayElementElement?
             nestedArray: __nestedArrayCloned
         )
     }
-    
 }
     
 public enum ObjectWithEveryNullableTypeEnumerator: ArriClientEnum {
@@ -3629,7 +3601,6 @@ public struct ObjectWithEveryNullableTypeObject: ArriClientModel {
             timestamp: self.timestamp
         )
     }
-    
 }
     
 
@@ -3803,7 +3774,6 @@ public struct ObjectWithEveryNullableTypeUnionExternalObject: ArriClientModel {
             content: self.content
         )
     }
-    
 }
     
 
@@ -3930,7 +3900,6 @@ public struct ObjectWithEveryNullableTypeUnionInternalRectangle: ArriClientModel
             height: self.height
         )
     }
-    
 }
     
 
@@ -3985,7 +3954,6 @@ public struct ObjectWithEveryNullableTypeUnionInternalCircle: ArriClientModel {
             radius: self.radius
         )
     }
-    
 }
     
 
@@ -4166,7 +4134,6 @@ public struct ObjectWithEveryNullableTypeUnionAdjacentObject: ArriClientModel {
             content: self.content
         )
     }
-    
 }
     
 
@@ -4260,7 +4227,6 @@ public struct ObjectWithEveryNullableTypeNestedObject: ArriClientModel {
             data: self.data?.clone()
         )
     }
-    
 }
     
 public struct ObjectWithEveryNullableTypeNestedObjectData: ArriClientModel {
@@ -4353,7 +4319,6 @@ public struct ObjectWithEveryNullableTypeNestedObjectData: ArriClientModel {
             data: self.data?.clone()
         )
     }
-    
 }
     
 public struct ObjectWithEveryNullableTypeNestedObjectDataData: ArriClientModel {
@@ -4432,7 +4397,6 @@ public struct ObjectWithEveryNullableTypeNestedObjectDataData: ArriClientModel {
             timestamp: self.timestamp
         )
     }
-    
 }
     
 
@@ -4512,7 +4476,6 @@ public struct ObjectWithEveryNullableTypeNestedArrayElementElement: ArriClientMo
             timestamp: self.timestamp
         )
     }
-    
 }
     
 
@@ -4650,7 +4613,6 @@ __json += "\(self.isAdmin!)"
             isAdmin: self.isAdmin
         )
     }
-    
 }
     
 public enum ObjectWithPascalCaseKeysExternalEvent: ArriClientModel {
@@ -4781,7 +4743,6 @@ public struct ObjectWithPascalCaseKeysExternalEventUserCreated: ArriClientModel 
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -4833,7 +4794,6 @@ public struct ObjectWithPascalCaseKeysExternalEventUserUpdated: ArriClientModel 
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -4885,7 +4845,6 @@ public struct ObjectWithPascalCaseKeysExternalEventUserDeleted: ArriClientModel 
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -5004,7 +4963,6 @@ public struct ObjectWithPascalCaseKeysInternalEventUserCreated: ArriClientModel 
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -5073,7 +5031,6 @@ public struct ObjectWithPascalCaseKeysInternalEventUserUpdated: ArriClientModel 
             updatedAt: self.updatedAt
         )
     }
-    
 }
     
 
@@ -5198,7 +5155,6 @@ public struct ObjectWithPascalCaseKeysAdjacentEventUserCreated: ArriClientModel 
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -5336,7 +5292,6 @@ __json += "\(self.isAdmin!)"
             isAdmin: self.isAdmin
         )
     }
-    
 }
     
 public enum ObjectWithSnakeCaseKeysExternalEvent: ArriClientModel {
@@ -5467,7 +5422,6 @@ public struct ObjectWithSnakeCaseKeysExternalEventUserCreated: ArriClientModel {
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -5519,7 +5473,6 @@ public struct ObjectWithSnakeCaseKeysExternalEventUserUpdated: ArriClientModel {
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -5571,7 +5524,6 @@ public struct ObjectWithSnakeCaseKeysExternalEventUserDeleted: ArriClientModel {
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -5690,7 +5642,6 @@ public struct ObjectWithSnakeCaseKeysInternalEventUserCreated: ArriClientModel {
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -5759,7 +5710,6 @@ public struct ObjectWithSnakeCaseKeysInternalEventUserUpdated: ArriClientModel {
             updatedAt: self.updatedAt
         )
     }
-    
 }
     
 
@@ -5884,7 +5834,6 @@ public struct ObjectWithSnakeCaseKeysAdjacentEventUserCreated: ArriClientModel {
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -6402,7 +6351,6 @@ var __nestedArrayCloned: [[ObjectWithEveryOptionalTypeNestedArrayElementElement]
             nestedArray: __nestedArrayCloned
         )
     }
-    
 }
     
 public enum ObjectWithEveryOptionalTypeEnumerator: ArriClientEnum {
@@ -6502,7 +6450,6 @@ public struct ObjectWithEveryOptionalTypeObject: ArriClientModel {
             timestamp: self.timestamp
         )
     }
-    
 }
     
 
@@ -6676,7 +6623,6 @@ public struct ObjectWithEveryOptionalTypeUnionExternalObject: ArriClientModel {
             content: self.content
         )
     }
-    
 }
     
 
@@ -6803,7 +6749,6 @@ public struct ObjectWithEveryOptionalTypeUnionInternalRectangle: ArriClientModel
             height: self.height
         )
     }
-    
 }
     
 
@@ -6858,7 +6803,6 @@ public struct ObjectWithEveryOptionalTypeUnionInternalCircle: ArriClientModel {
             radius: self.radius
         )
     }
-    
 }
     
 
@@ -7039,7 +6983,6 @@ public struct ObjectWithEveryOptionalTypeUnionAdjacentObject: ArriClientModel {
             content: self.content
         )
     }
-    
 }
     
 
@@ -7107,7 +7050,6 @@ public struct ObjectWithEveryOptionalTypeNestedObject: ArriClientModel {
             data: self.data.clone()
         )
     }
-    
 }
     
 public struct ObjectWithEveryOptionalTypeNestedObjectData: ArriClientModel {
@@ -7174,7 +7116,6 @@ public struct ObjectWithEveryOptionalTypeNestedObjectData: ArriClientModel {
             data: self.data.clone()
         )
     }
-    
 }
     
 public struct ObjectWithEveryOptionalTypeNestedObjectDataData: ArriClientModel {
@@ -7233,7 +7174,6 @@ public struct ObjectWithEveryOptionalTypeNestedObjectDataData: ArriClientModel {
             timestamp: self.timestamp
         )
     }
-    
 }
     
 
@@ -7293,15 +7233,14 @@ public struct ObjectWithEveryOptionalTypeNestedArrayElementElement: ArriClientMo
             timestamp: self.timestamp
         )
     }
-    
 }
     
 
-public final class RecursiveObject: ArriClientModel {
-    public var left: RecursiveObject?
-    public var right: RecursiveObject?
+public struct RecursiveObject: ArriClientModel {
+    @ArriBox public var left: RecursiveObject? = nil
+    @ArriBox public var right: RecursiveObject? = nil
     public var value: String = ""
-    public required init(
+    public init(
         left: RecursiveObject?,
         right: RecursiveObject?,
         value: String
@@ -7310,8 +7249,8 @@ public final class RecursiveObject: ArriClientModel {
             self.right = right
             self.value = value
     }
-    public required init() {}
-    public required init(json: JSON) {
+    public init() {}
+    public init(json: JSON) {
 if json["left"].dictionary != nil {
                     self.left = RecursiveObject(json: json["left"])
                 }
@@ -7320,7 +7259,7 @@ if json["right"].dictionary != nil {
                 }
         self.value = json["value"].string ?? ""
     }
-    public required convenience init(JSONData: Data) {
+    public init(JSONData: Data) {
         do {
             let json = try JSON(data: JSONData)
             self.init(json: json)
@@ -7329,7 +7268,7 @@ if json["right"].dictionary != nil {
             self.init()
         }
     }
-    public required convenience init(JSONString: String) {
+    public init(JSONString: String) {
         do {
             let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
             self.init(json: json) 
@@ -7374,12 +7313,6 @@ print("[WARNING] nested objects cannot be serialized to query params. Skipping f
             value: self.value
         )
     }
-    public static func == (lhs: RecursiveObject, rhs: RecursiveObject) -> Bool {
-            return
-               lhs.left == rhs.left &&
-               lhs.right == rhs.right &&
-               lhs.value == rhs.value
-        }
 }
     
 
@@ -7566,7 +7499,6 @@ public struct RecursiveUnionAdjacentShape: ArriClientModel {
             color: self.color
         )
     }
-    
 }
     
 
@@ -7746,7 +7678,6 @@ public struct RecursiveUnionExternalShape: ArriClientModel {
             color: self.color
         )
     }
-    
 }
     
 
@@ -7834,19 +7765,19 @@ public enum RecursiveUnionInternal: ArriClientModel {
     }
 }
 
-public final class RecursiveUnionInternalChild: ArriClientModel {
+public struct RecursiveUnionInternalChild: ArriClientModel {
     let kind: String = "child"
-    public var data: RecursiveUnionInternal = RecursiveUnionInternal()
-    public required init(
+    @ArriBox public var data: RecursiveUnionInternal = RecursiveUnionInternal()
+    public init(
         data: RecursiveUnionInternal
     ) {
             self.data = data
     }
-    public required init() {}
-    public required init(json: JSON) {
+    public init() {}
+    public init(json: JSON) {
 self.data = RecursiveUnionInternal(json: json["data"])
     }
-    public required convenience init(JSONData: Data) {
+    public init(JSONData: Data) {
         do {
             let json = try JSON(data: JSONData)
             self.init(json: json)
@@ -7855,7 +7786,7 @@ self.data = RecursiveUnionInternal(json: json["data"])
             self.init()
         }
     }
-    public required convenience init(JSONString: String) {
+    public init(JSONString: String) {
         do {
             let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
             self.init(json: json) 
@@ -7885,11 +7816,6 @@ print("[WARNING] nested objects cannot be serialized to query params. Skipping f
             data: self.data.clone()
         )
     }
-    public static func == (lhs: RecursiveUnionInternalChild, rhs: RecursiveUnionInternalChild) -> Bool {
-            return
-               lhs.kind == rhs.kind &&
-               lhs.data == rhs.data
-        }
 }
     
 
@@ -7961,7 +7887,6 @@ var __dataCloned: [RecursiveUnionInternal] = []
             data: __dataCloned
         )
     }
-    
 }
     
 
@@ -8017,7 +7942,6 @@ public struct RecursiveUnionInternalText: ArriClientModel {
             data: self.data
         )
     }
-    
 }
     
 
@@ -8073,7 +7997,6 @@ public struct RecursiveUnionInternalShape: ArriClientModel {
             data: self.data.clone()
         )
     }
-    
 }
     
 /// Shape node
@@ -8141,7 +8064,6 @@ public struct RecursiveUnionInternalShapeData: ArriClientModel {
             color: self.color
         )
     }
-    
 }
     
 
@@ -8342,7 +8264,6 @@ public struct UnionInternalGetRequestWithFields: ArriClientModel {
             optionalString: self.optionalString
         )
     }
-    
 }
     
 public enum UnionInternalGetRequestWithFieldsNullableEnum: ArriClientEnum {
@@ -8419,7 +8340,6 @@ public struct UnionInternalGetRequestEmpty: ArriClientModel {
 
         )
     }
-    
 }
     
 
@@ -8489,7 +8409,6 @@ public struct UnionVariantShapes: ArriClientModel {
             adjacent: self.adjacent.clone()
         )
     }
-    
 }
     
 public enum UnionVariantShapesInternal: ArriClientModel {
@@ -8623,7 +8542,6 @@ public struct UnionVariantShapesInternalEmpty: ArriClientModel {
 
         )
     }
-    
 }
     
 
@@ -8698,7 +8616,6 @@ public struct UnionVariantShapesInternalAllOptional: ArriClientModel {
             second: self.second
         )
     }
-    
 }
     
 
@@ -8785,7 +8702,6 @@ public struct UnionVariantShapesInternalMixed: ArriClientModel {
             optional: self.optional
         )
     }
-    
 }
     
 
@@ -8891,7 +8807,6 @@ var __recordCloned: Dictionary<String, Int64> = Dictionary()
             object: self.object.clone()
         )
     }
-    
 }
     
 public struct UnionVariantShapesInternalNestedArrayElement: ArriClientModel {
@@ -8942,7 +8857,6 @@ public struct UnionVariantShapesInternalNestedArrayElement: ArriClientModel {
             id: self.id
         )
     }
-    
 }
     
 
@@ -8994,7 +8908,6 @@ public struct UnionVariantShapesInternalNestedObject: ArriClientModel {
             timestamp: self.timestamp
         )
     }
-    
 }
     
 
@@ -9125,7 +9038,6 @@ public struct UnionVariantShapesExternalEmpty: ArriClientModel {
 
         )
     }
-    
 }
     
 
@@ -9202,7 +9114,6 @@ __numKeys += 1
             second: self.second
         )
     }
-    
 }
     
 
@@ -9286,7 +9197,6 @@ public struct UnionVariantShapesExternalMixed: ArriClientModel {
             optional: self.optional
         )
     }
-    
 }
     
 
@@ -9423,7 +9333,6 @@ public struct UnionVariantShapesAdjacentEmpty: ArriClientModel {
 
         )
     }
-    
 }
     
 
@@ -9500,7 +9409,6 @@ __numKeys += 1
             second: self.second
         )
     }
-    
 }
     
 
@@ -9584,7 +9492,6 @@ public struct UnionVariantShapesAdjacentMixed: ArriClientModel {
             optional: self.optional
         )
     }
-    
 }
     
 
@@ -9654,7 +9561,6 @@ public struct UnionVariantTypes: ArriClientModel {
             `internal`: self.`internal`.clone()
         )
     }
-    
 }
     
 public enum UnionVariantTypesExternal: ArriClientModel {
@@ -10106,7 +10012,6 @@ public struct UnionVariantTypesExternalInternalUnionCircle: ArriClientModel {
             radius: self.radius
         )
     }
-    
 }
     
 
@@ -10637,7 +10542,6 @@ public struct UnionVariantTypesAdjacentInternalUnionCircle: ArriClientModel {
             radius: self.radius
         )
     }
-    
 }
     
 
@@ -10825,7 +10729,6 @@ public struct UnionVariantTypesInternalClass: ArriClientModel {
             default: self.`default`
         )
     }
-    
 }
     
 
@@ -10906,7 +10809,6 @@ public struct UnionVariantTypesInternalDefault: ArriClientModel {
             externalUnion: self.externalUnion.clone()
         )
     }
-    
 }
     
 public enum UnionVariantTypesInternalDefaultInternalUnion: ArriClientModel {
@@ -11014,7 +10916,6 @@ public struct UnionVariantTypesInternalDefaultInternalUnionCircle: ArriClientMod
             radius: self.radius
         )
     }
-    
 }
     
 
@@ -11184,7 +11085,6 @@ public struct AutoReconnectParams: ArriClientModel {
             messageCount: self.messageCount
         )
     }
-    
 }
     
 
@@ -11244,7 +11144,6 @@ public struct AutoReconnectResponse: ArriClientModel {
             message: self.message
         )
     }
-    
 }
     
 
@@ -11337,7 +11236,6 @@ var __objectsCloned: [StreamLargeObjectsResponseObjectsElement] = []
             objects: __objectsCloned
         )
     }
-    
 }
     
 public struct StreamLargeObjectsResponseObjectsElement: ArriClientModel {
@@ -11404,7 +11302,6 @@ public struct StreamLargeObjectsResponseObjectsElement: ArriClientModel {
             email: self.email
         )
     }
-    
 }
     
 
@@ -11456,7 +11353,6 @@ public struct ChatMessageParams: ArriClientModel {
             channelId: self.channelId
         )
     }
-    
 }
     
 
@@ -11617,7 +11513,6 @@ public struct ChatMessageText: ArriClientModel {
             text: self.text
         )
     }
-    
 }
     
 
@@ -11704,7 +11599,6 @@ public struct ChatMessageImage: ArriClientModel {
             image: self.image
         )
     }
-    
 }
     
 
@@ -11791,7 +11685,6 @@ public struct ChatMessageUrl: ArriClientModel {
             url: self.url
         )
     }
-    
 }
     
 
@@ -11851,7 +11744,6 @@ public struct StreamResumableParams: ArriClientModel {
             perConnection: self.perConnection
         )
     }
-    
 }
     
 
@@ -11903,7 +11795,6 @@ public struct StreamResumableResponse: ArriClientModel {
             index: self.index
         )
     }
-    
 }
     
 
@@ -11955,7 +11846,6 @@ public struct StreamRetryWithNewCredentialsResponse: ArriClientModel {
             message: self.message
         )
     }
-    
 }
     
 
@@ -12007,7 +11897,6 @@ public struct StreamThenFailParams: ArriClientModel {
             itemCount: self.itemCount
         )
     }
-    
 }
     
 
@@ -12059,7 +11948,6 @@ public struct StreamThenFailResponse: ArriClientModel {
             index: self.index
         )
     }
-    
 }
     
 
@@ -12111,7 +11999,6 @@ public struct StreamUntilCancelledResponse: ArriClientModel {
             index: self.index
         )
     }
-    
 }
     
 
@@ -12163,7 +12050,6 @@ public struct StreamWithPauseParams: ArriClientModel {
             pauseMs: self.pauseMs
         )
     }
-    
 }
     
 
@@ -12215,7 +12101,6 @@ public struct StreamWithPauseResponse: ArriClientModel {
             index: self.index
         )
     }
-    
 }
     
 
@@ -12291,7 +12176,6 @@ var __messagesCloned: [ChatMessage] = []
             messages: __messagesCloned
         )
     }
-    
 }
     
 
@@ -12343,7 +12227,6 @@ public struct UploadThenFailResponse: ArriClientModel {
             count: self.count
         )
     }
-    
 }
     
 
@@ -12395,7 +12278,6 @@ public struct UploadUntilCancelledItem: ArriClientModel {
             index: self.index
         )
     }
-    
 }
     
 
@@ -12447,7 +12329,6 @@ public struct UploadUntilCancelledResponse: ArriClientModel {
             count: self.count
         )
     }
-    
 }
     
 
@@ -12499,7 +12380,6 @@ public struct UsersWatchUserInput: ArriClientModel {
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -12715,7 +12595,6 @@ var __randomListCloned: [JSON] = []
             bio: self.bio
         )
     }
-    
 }
     
 public enum UsersWatchUserOutputRole: ArriClientEnum {
@@ -12827,7 +12706,6 @@ public struct UserPhoto: ArriClientModel {
             nanoseconds: self.nanoseconds
         )
     }
-    
 }
     
 
@@ -12887,7 +12765,6 @@ public struct UserSettings: ArriClientModel {
             preferredTheme: self.preferredTheme
         )
     }
-    
 }
     
 public enum UserSettingsPreferredTheme: ArriClientEnum {
@@ -13046,7 +12923,6 @@ public struct UsersWatchUserOutputRecentNotificationsElementPostLike: ArriClient
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -13117,7 +12993,6 @@ public struct UsersWatchUserOutputRecentNotificationsElementPostComment: ArriCli
             commentText: self.commentText
         )
     }
-    
 }
     
 
@@ -13177,7 +13052,6 @@ public struct UsersWatchUserOutputBookmarksValue: ArriClientModel {
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -13229,6 +13103,5 @@ public struct ManuallyAddedModel: ArriClientModel {
             hello: self.hello
         )
     }
-    
 }
     
