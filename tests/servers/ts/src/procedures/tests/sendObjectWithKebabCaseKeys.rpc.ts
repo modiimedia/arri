@@ -44,9 +44,9 @@ const ObjectWithKebabCaseKeys = a.object('ObjectWithKebabCaseKeys', {
 });
 
 export default defineRpc({
-    params: ObjectWithKebabCaseKeys,
-    response: ObjectWithKebabCaseKeys,
-    handler({ params }) {
-        return params;
+    input: ObjectWithKebabCaseKeys,
+    output: ObjectWithKebabCaseKeys,
+    handler(input) {
+        return input;
     },
 });

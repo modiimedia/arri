@@ -12,6 +12,10 @@ export interface CodegenContext {
     instancePath: string;
     schemaPath: string;
     clientVersion: string;
+    /**
+     * Prepended to procedure names when generating from a `rootService`
+     */
+    rpcNamePrefix?: string;
     isOptional?: boolean;
     discriminatorParentId?: string;
     discriminatorValue?: string;

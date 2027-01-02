@@ -3,148 +3,189 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:arri_client/arri_client.dart';
-import 'package:http/http.dart' as http;
 
 class ExampleClient {
-  final http.Client? _httpClient;
-  final String _baseUrl;
-  final String _clientVersion = "20";
-  final FutureOr<Map<String, String>> Function()? _headers;
-  final Function(Object)? _onError;
-  final int? _heartbeatTimeoutMultiplier;
-  final Duration? _timeout;
-  ExampleClient({
-    http.Client? httpClient,
-    required String baseUrl,
-    FutureOr<Map<String, String>> Function()? headers,
-    Function(Object)? onError,
-    int? heartbeatTimeoutMultiplier,
-    Duration? timeout,
-  }) : _httpClient = httpClient,
-       _baseUrl = baseUrl,
-       _headers = headers,
-       _onError = onError,
-       _heartbeatTimeoutMultiplier = heartbeatTimeoutMultiplier,
-       _timeout = timeout;
+  /// The app definition's settings for each transport. Pass an entry to a custom dispatcher.
+  static const TransportDefinitions transports = {
+    "http": {
+      "prefix": "/rpcs",
+      "supportedKinds": ["unary", "out_stream", "in_stream", "duplex_stream"],
+    },
+    "ws": {
+      "path": "/rpcs/arri/ws",
+      "supportedKinds": ["unary", "out_stream", "in_stream", "duplex_stream"],
+    },
+  };
 
-  Future<NestedObject> sendObject(NestedObject params) async {
-    return parsedArriRequest(
-      "$_baseUrl/send-object",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      params: params.toJson(),
-      parser: (body) => NestedObject.fromJsonString(body),
-      onError: _onError,
-      timeout: _timeout,
+  final ArriClientContext _ctx;
+
+  /// See [ArriClientContext] for what each option does
+  ExampleClient({
+    String? baseUrl,
+    String? transport,
+    ArriHeadersFn? headers,
+    List<RpcDispatcher> dispatchers = const [],
+    void Function(ArriError error)? onError,
+    bool autoReconnect = true,
+    Duration? timeout,
+  }) : _ctx = ArriClientContext(
+         baseUrl: baseUrl,
+         transport: transport,
+         headers: headers,
+         dispatchers: dispatchers,
+         onError: onError,
+         autoReconnect: autoReconnect,
+         timeout: timeout,
+         clientVersion: "20",
+         transports: transports,
+       );
+
+  /// A client that shares [context] (and its connections) with other clients
+  ExampleClient.fromContext(ArriClientContext context) : _ctx = context;
+
+  /// Cancel every call in progress and close connections. The client can still be used afterwards.
+  Future<void> close() => _ctx.close();
+
+  Future<NestedObject> sendObject(
+    NestedObject input, {
+    Map<String, String>? headers,
+    Duration? timeout = ArriClientContext.useClientTimeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.unary(
+      ProcedureCodec<NestedObject, NestedObject>.json(
+        rpcName: "sendObject",
+        httpPath: "/rpcs/send-object",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: NestedObject.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
     );
   }
 
-  ExampleClientBooksService get books => ExampleClientBooksService(
-    baseUrl: _baseUrl,
-    headers: _headers,
-    httpClient: _httpClient,
-    onError: _onError,
-    heartbeatTimeoutMultiplier: _heartbeatTimeoutMultiplier,
-    timeout: _timeout,
-  );
+  late final ExampleClientBooksService books = ExampleClientBooksService(_ctx);
 }
 
 class ExampleClientBooksService {
-  final http.Client? _httpClient;
-  final String _baseUrl;
-  final String _clientVersion = "20";
-  final FutureOr<Map<String, String>> Function()? _headers;
-  final Function(Object)? _onError;
-  final int? _heartbeatTimeoutMultiplier;
-  final Duration? _timeout;
-  ExampleClientBooksService({
-    http.Client? httpClient,
-    required String baseUrl,
-    FutureOr<Map<String, String>> Function()? headers,
-    Function(Object)? onError,
-    int? heartbeatTimeoutMultiplier,
-    Duration? timeout,
-  }) : _httpClient = httpClient,
-       _baseUrl = baseUrl,
-       _headers = headers,
-       _onError = onError,
-       _heartbeatTimeoutMultiplier = heartbeatTimeoutMultiplier,
-       _timeout = timeout;
+  final ArriClientContext _ctx;
+  ExampleClientBooksService(this._ctx);
 
   /// Get a book
-  Future<Book> getBook(BookParams params) async {
-    return parsedArriRequest(
-      "$_baseUrl/books/get-book",
-      method: HttpMethod.get,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      params: params.toJson(),
-      parser: (body) => Book.fromJsonString(body),
-      onError: _onError,
-      timeout: _timeout,
+  Future<Book> getBook(
+    BookParams input, {
+    Map<String, String>? headers,
+    Duration? timeout = ArriClientContext.useClientTimeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.unary(
+      ProcedureCodec<BookParams, Book>.json(
+        rpcName: "books.getBook",
+        httpPath: "/rpcs/books/get-book",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: Book.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
     );
   }
 
   /// Create a book
   @deprecated
-  Future<Book> createBook(Book params) async {
-    return parsedArriRequest(
-      "$_baseUrl/books/create-book",
-      method: HttpMethod.post,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      params: params.toJson(),
-      parser: (body) => Book.fromJsonString(body),
-      onError: _onError,
-      timeout: _timeout,
+  Future<Book> createBook(
+    Book input, {
+    Map<String, String>? headers,
+    Duration? timeout = ArriClientContext.useClientTimeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.unary(
+      ProcedureCodec<Book, Book>.json(
+        rpcName: "books.createBook",
+        httpPath: "/rpcs/books/create-book",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: Book.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
     );
   }
 
   @deprecated
-  EventSource<Book> watchBook(
-    BookParams params, {
-    void Function(Book data, EventSource<Book> connection)? onMessage,
-    void Function(http.StreamedResponse response, EventSource<Book> connection)?
-    onOpen,
-    void Function(EventSource<Book> connection)? onClose,
-    void Function(ArriError error, EventSource<Book> connection)? onError,
-    Duration? retryDelay,
-    int? maxRetryCount,
-    String? lastEventId,
-    int? heartbeatTimeoutMultiplier,
+  ArriOutputStream<Book> watchBook(
+    BookParams input, {
+    Map<String, String>? headers,
+    Future<void>? abortTrigger,
+    String? transport,
+    String? lastMsgId,
+    bool? autoReconnect,
+    void Function()? onOpen,
   }) {
-    return parsedArriSseRequest(
-      "$_baseUrl/books/watch-book",
-      method: HttpMethod.get,
-      httpClient: _httpClient,
-      headers: _headers,
-      clientVersion: _clientVersion,
-      retryDelay: retryDelay,
-      maxRetryCount: maxRetryCount,
-      lastEventId: lastEventId,
-      heartbeatTimeoutMultiplier:
-          heartbeatTimeoutMultiplier ?? this._heartbeatTimeoutMultiplier,
-      timeout: _timeout,
-      params: params.toJson(),
-      parser: (body) => Book.fromJsonString(body),
-      onMessage: onMessage,
+    return _ctx.outStream(
+      ProcedureCodec<BookParams, Book>.json(
+        rpcName: "books.watchBook",
+        httpPath: "/rpcs/books/watch-book",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: Book.fromJsonString,
+      ),
+      input,
+      headers: headers,
+      abortTrigger: abortTrigger,
+      transport: transport,
+      lastMsgId: lastMsgId,
+      autoReconnect: autoReconnect,
       onOpen: onOpen,
-      onClose: onClose,
-      onError:
-          onError != null && _onError != null
-              ? (err, es) {
-                _onError.call(onError);
-                return onError(err, es);
-              }
-              : onError != null
-              ? onError
-              : _onError != null
-              ? (err, _) => _onError.call(err)
-              : null,
+    );
+  }
+
+  /// Upload books one at a time
+  ArriInputStreamCall<Book, void> uploadBooks({
+    Map<String, String>? headers,
+    Duration? timeout = ArriClientContext.useClientTimeout,
+    Future<void>? abortTrigger,
+    String? transport,
+  }) {
+    return _ctx.inStream(
+      ProcedureCodec<Book, void>.json(
+        rpcName: "books.uploadBooks",
+        httpPath: "/rpcs/books/upload-books",
+        inputToJsonString: (input) => input.toJsonString(),
+      ),
+      headers: headers,
+      timeout: timeout,
+      abortTrigger: abortTrigger,
+      transport: transport,
+    );
+  }
+
+  ArriDuplexStreamCall<BookParams, Book> createConnection({
+    Map<String, String>? headers,
+    Future<void>? abortTrigger,
+    String? transport,
+    void Function()? onOpen,
+  }) {
+    return _ctx.duplexStream(
+      ProcedureCodec<BookParams, Book>.json(
+        rpcName: "books.createConnection",
+        httpPath: "/rpcs/books/create-connection",
+        inputToJsonString: (input) => input.toJsonString(),
+        outputFromJsonString: Book.fromJsonString,
+      ),
+      headers: headers,
+      abortTrigger: abortTrigger,
+      transport: transport,
+      onOpen: onOpen,
     );
   }
 }

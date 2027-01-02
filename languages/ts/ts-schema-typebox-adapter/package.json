@@ -19,5 +19,5 @@
     "json-schema-to-atd": "workspace:*"
   },
   "devDependencies": { "@arrirpc/server": "workspace:*" },
-  "peerDependencies": { "@sinclair/typebox": "^0.32" }
+  "peerDependencies": { "@sinclair/typebox": "^0.34" }
 }

@@ -36,68 +36,52 @@ describe('unflattenObject()', () => {
     test('Complex Unflatten', () => {
         const input: Record<string, RpcDefinition> = {
             'posts.getPost': {
-                transport: 'http',
-                method: 'get',
-                path: '/posts/get-post',
-                params: 'PostsGetPostParams',
-                response: 'PostsGetPostResponse',
+                kind: 'unary',
+                input: 'PostsGetPostParams',
+                output: 'PostsGetPostResponse',
             },
             'posts.updatePost': {
-                transport: 'http',
-                method: 'post',
-                path: '/posts/update-post',
-                params: 'PostsUpdatePostParams',
-                response: 'PostsUpdatePostResponse',
+                kind: 'unary',
+                input: 'PostsUpdatePostParams',
+                output: 'PostsUpdatePostResponse',
             },
             'posts.comments.getComment': {
-                transport: 'http',
-                method: 'get',
-                path: '/posts/comments/get-comment',
-                params: 'GetCommentParams',
-                response: 'GetCommentResponse',
+                kind: 'unary',
+                input: 'GetCommentParams',
+                output: 'GetCommentResponse',
             },
             'users.getUser': {
-                transport: 'http',
-                method: 'get',
-                path: '/users/getUser',
-                params: 'UserParams',
-                response: 'User',
+                kind: 'unary',
+                input: 'UserParams',
+                output: 'User',
             },
         };
         expect(JSON.stringify(unflattenObject(input))).toEqual(
             JSON.stringify({
                 posts: {
                     getPost: {
-                        transport: 'http',
-                        method: 'get',
-                        path: '/posts/get-post',
-                        params: 'PostsGetPostParams',
-                        response: 'PostsGetPostResponse',
+                        kind: 'unary',
+                        input: 'PostsGetPostParams',
+                        output: 'PostsGetPostResponse',
                     },
                     updatePost: {
-                        transport: 'http',
-                        method: 'post',
-                        path: '/posts/update-post',
-                        params: 'PostsUpdatePostParams',
-                        response: 'PostsUpdatePostResponse',
+                        kind: 'unary',
+                        input: 'PostsUpdatePostParams',
+                        output: 'PostsUpdatePostResponse',
                     },
                     comments: {
                         getComment: {
-                            transport: 'http',
-                            method: 'get',
-                            path: '/posts/comments/get-comment',
-                            params: 'GetCommentParams',
-                            response: 'GetCommentResponse',
+                            kind: 'unary',
+                            input: 'GetCommentParams',
+                            output: 'GetCommentResponse',
                         },
                     },
                 },
                 users: {
                     getUser: {
-                        transport: 'http',
-                        method: 'get',
-                        path: '/users/getUser',
-                        params: 'UserParams',
-                        response: 'User',
+                        kind: 'unary',
+                        input: 'UserParams',
+                        output: 'User',
                     },
                 },
             }),
@@ -108,25 +92,19 @@ describe('unflattenObject()', () => {
 describe('unflatten procedures', () => {
     const procedures: AppDefinition['procedures'] = {
         'users.getUser': {
-            transport: 'http',
-            path: '/users/get-user',
-            method: 'get',
-            params: 'GetUserParams',
-            response: 'User',
+            kind: 'unary',
+            input: 'GetUserParams',
+            output: 'User',
         },
         'users.updateUser': {
-            transport: 'http',
-            path: '/users/update-user',
-            method: 'post',
-            params: 'UpdateUserParams',
-            response: 'User',
+            kind: 'unary',
+            input: 'UpdateUserParams',
+            output: 'User',
         },
         'posts.getPost': {
-            transport: 'http',
-            path: '/posts/get-posts',
-            method: 'get',
-            params: 'GetPostParams',
-            response: 'Post',
+            kind: 'unary',
+            input: 'GetPostParams',
+            output: 'Post',
         },
     };
     test('without root service', () => {
@@ -134,27 +112,21 @@ describe('unflatten procedures', () => {
         expect(result).toStrictEqual({
             users: {
                 getUser: {
-                    transport: 'http',
-                    path: '/users/get-user',
-                    method: 'get',
-                    params: 'GetUserParams',
-                    response: 'User',
+                    kind: 'unary',
+                    input: 'GetUserParams',
+                    output: 'User',
                 },
                 updateUser: {
-                    transport: 'http',
-                    path: '/users/update-user',
-                    method: 'post',
-                    params: 'UpdateUserParams',
-                    response: 'User',
+                    kind: 'unary',
+                    input: 'UpdateUserParams',
+                    output: 'User',
                 },
             },
             posts: {
                 getPost: {
-                    transport: 'http',
-                    path: '/posts/get-posts',
-                    method: 'get',
-                    params: 'GetPostParams',
-                    response: 'Post',
+                    kind: 'unary',
+                    input: 'GetPostParams',
+                    output: 'Post',
                 },
             },
         });
@@ -163,11 +135,9 @@ describe('unflatten procedures', () => {
         const result = unflattenProcedures(procedures, 'posts');
         expect(result).toStrictEqual({
             getPost: {
-                transport: 'http',
-                path: '/posts/get-posts',
-                method: 'get',
-                params: 'GetPostParams',
-                response: 'Post',
+                kind: 'unary',
+                input: 'GetPostParams',
+                output: 'Post',
             },
         });
     });

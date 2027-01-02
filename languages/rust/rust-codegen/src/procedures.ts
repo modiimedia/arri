@@ -1,10 +1,8 @@
 import {
-    HttpRpcDefinition,
     isRpcDefinition,
     isServiceDefinition,
     RpcDefinition,
     ServiceDefinition,
-    WsRpcDefinition,
 } from '@arrirpc/codegen-utils';
 import assert from 'assert';
 
@@ -19,23 +17,6 @@ export function rustRpcFromSchema(
     schema: RpcDefinition,
     context: GeneratorContext,
 ): string {
-    switch (schema.transport) {
-        case 'http':
-            return rustHttpRpcFromSchema(schema, context);
-        case 'ws':
-            return rustWsRpcFromSchema(schema, context);
-        default:
-            console.warn(
-                `[rust-codegen] Unknown transport type "${schema.transport}". Skipping ${context.instancePath}.`,
-            );
-            return '';
-    }
-}
-
-export function rustHttpRpcFromSchema(
-    schema: HttpRpcDefinition,
-    context: GeneratorContext,
-): string {
     const functionName = getFunctionName(context.instancePath);
     let leading = '';
     if (schema.description) {
@@ -43,68 +24,79 @@ export function rustHttpRpcFromSchema(
         leading += '\n';
     }
     if (schema.isDeprecated) {
-        leading += '#[deprecated]\n';
+        leading += schema.deprecatedNote
+            ? `#[deprecated(note = ${JSON.stringify(schema.deprecatedNote)})]\n`
+            : '#[deprecated]\n';
     }
-    const params = schema.params
-        ? context.typeNamePrefix + validRustName(schema.params)
+    const input = schema.input
+        ? context.typeNamePrefix + validRustName(schema.input)
         : undefined;
-    const response = schema.response
-        ? context.typeNamePrefix + validRustName(schema.response)
+    const output = schema.output
+        ? context.typeNamePrefix + validRustName(schema.output)
         : undefined;
-
-    if (schema.isEventStream) {
-        return `${leading}pub async fn ${functionName}<OnEvent>(
-            &self,
-            ${params ? `params: ${params},` : ''}
-            on_event: &mut OnEvent,
-            max_retry_count: Option<u64>,
-            max_retry_interval: Option<u64>,
-        ) where
-            OnEvent: FnMut(SseEvent<${response ? response : 'EmptyArriModel'}>, &mut SseController) + std::marker::Send + std::marker::Sync,
-        {
-            parsed_arri_sse_request(
-                ArriParsedSseRequestOptions {
-                    client: &self._config.http_client,
-                    url: format!("{}${schema.path}", &self._config.base_url),
-                    method: reqwest::Method::${schema.method.toUpperCase()},
-                    headers: self._config.headers.clone(),
-                    client_version: "${context.clientVersion}".to_string(),
-                    max_retry_count,
-                    max_retry_interval,
-                },
-                ${params ? `Some(params)` : 'None::<EmptyArriModel>'},
-                on_event,
-            )
-            .await;
+    const inputType = input ?? '()';
+    const outputType = output ?? '()';
+    const procedure = `Procedure {
+            rpc_name: ${JSON.stringify(getRpcName(context))},
+            http_path: ${schema.httpPath ? `Some(${JSON.stringify(schema.httpPath)})` : 'None'},
         }`;
-    }
-    return `${leading}pub async fn ${functionName}(
+    switch (schema.kind) {
+        case 'unary':
+            return `${leading}pub async fn ${functionName}(
         &self,
-        ${params ? `params: ${params},` : ''}
-    ) -> Result<${response ?? '()'}, ArriError> {
-        parsed_arri_request(
-            ArriParsedRequestOptions {
-                http_client: &self._config.http_client,
-                url: format!("{}${schema.path}", &self._config.base_url),
-                method: reqwest::Method::${schema.method.toUpperCase()},
-                headers: self._config.headers.clone(),
-                client_version: "${context.clientVersion}".to_string(),
-            },
-            ${params ? `Some(params)` : 'None::<EmptyArriModel>'},
-            |body| ${response ? `return ${response}::from_json_string(body)` : '{}'},
-        )
-        .await
+        ${input ? `input: ${input},` : ''}
+        options: CallOptions,
+    ) -> Result<${outputType}, ArriClientError> {
+        self._ctx
+            .unary::<${inputType}, ${outputType}>(
+                ${procedure},
+                ${input ? 'input' : '()'},
+                options,
+            )
+            .await
     }`;
+        case 'out_stream':
+            return `${leading}pub fn ${functionName}(
+        &self,
+        ${input ? `input: ${input},` : ''}
+        options: OutStreamOptions,
+    ) -> OutputStream<${outputType}> {
+        self._ctx.out_stream::<${inputType}, ${outputType}>(
+            ${procedure},
+            ${input ? 'input' : '()'},
+            options,
+        )
+    }`;
+        case 'in_stream':
+            return `${leading}pub fn ${functionName}(
+        &self,
+        options: CallOptions,
+    ) -> InputStreamCall<${inputType}, ${outputType}> {
+        self._ctx.in_stream(${procedure}, options)
+    }`;
+        case 'duplex_stream':
+            return `${leading}pub fn ${functionName}(
+        &self,
+        options: DuplexStreamOptions,
+    ) -> DuplexStreamCall<${inputType}, ${outputType}> {
+        self._ctx.duplex_stream(${procedure}, options)
+    }`;
+        default:
+            schema.kind satisfies never;
+            console.warn(
+                `[rust-codegen] Unsupported procedure kind "${(schema as RpcDefinition).kind}". Skipping ${context.instancePath}.`,
+            );
+            return '';
+    }
 }
 
-export function rustWsRpcFromSchema(
-    schema: WsRpcDefinition,
-    context: GeneratorContext,
-): string {
-    console.warn(
-        `[rust-codegen] WS RPCs are not supported at this time. Skipping ${context.instancePath}.`,
-    );
-    return '';
+/**
+ * The procedure's full name, as the server knows it
+ */
+export function getRpcName(context: GeneratorContext): string {
+    return context.rootService
+        ? `${context.rootService}.${context.instancePath}`
+        : context.instancePath;
 }
 
 export function getFunctionName(instancePath: string): string {
@@ -170,34 +162,71 @@ export function rustServiceFromSchema(
             `[rust-codegen] Invalid schema at /procedures/${context.instancePath}.`,
         );
     }
-    const paramSuffix = subServices.length > 0 ? '.clone()' : '';
     return {
         name: serviceName,
-        content: `#[derive(Clone)]
-pub struct ${serviceName} {
-    _config: InternalArriClientConfig,
+        content: rustServiceStruct({
+            name: serviceName,
+            subServices,
+            rpcParts,
+            isRoot: false,
+        }) + `\n\n${subServiceContent.join('\n\n')}\n`,
+    };
+}
+
+/**
+ * A client or one of its services. Every service shares the client's context.
+ */
+export function rustServiceStruct(options: {
+    name: string;
+    subServices: { key: string; name: string }[];
+    rpcParts: string[];
+    isRoot: boolean;
+    description?: string;
+    hasCloseRpc?: boolean;
+}): string {
+    const { name, subServices, rpcParts, isRoot } = options;
+    const rootParts = isRoot
+        ? `
+    /// The app definition's settings for each transport, in the server's order of preference.
+    /// Dispatchers read their entry from it.
+    pub fn transports() -> TransportDefinitions {
+        TransportDefinitions::from_json(ARRI_TRANSPORTS)
+            .expect("the app definition's transports are valid JSON")
+    }
+${
+    options.hasCloseRpc
+        ? ''
+        : `
+    /// Cancel every call in progress and close connections. The client can still be used
+    /// afterwards.
+    pub async fn close(&self) {
+        self._ctx.close().await
+    }
+`
+}`
+        : '';
+    return `#[derive(Clone)]
+pub struct ${name} {
+    _ctx: ArriClientContext,
 ${subServices.map((service) => `    pub ${service.key}: ${service.name},`).join('\n')}
 }
 
-impl ArriClientService for ${serviceName} {
-    fn create(config: ArriClientConfig) -> Self {
+impl ${name} {
+    /// # Panics
+    ///
+    /// If the client can't work as configured (e.g. it has no url for its transport). Use
+    /// [\`ArriClientContext::new\`] and [\`${name}::from_context\`] to handle that error instead.
+    pub fn new(config: ArriClientConfig) -> Self {
+        Self::from_context(arri_context(config))
+    }
+
+    pub fn from_context(context: ArriClientContext) -> Self {
         Self {
-            _config: InternalArriClientConfig::from(config${paramSuffix}),
-${subServices.map((service, index) => `            ${service.key}: ${service.name}::create(config${index === subServices.length - 1 ? '' : '.clone()'}),`).join('\n')}
+${subServices.map((service) => `            ${service.key}: ${service.name}::from_context(context.clone()),`).join('\n')}
+            _ctx: context,
         }
     }
-    fn update_headers(&self, headers: HashMap<&'static str, String>) {
-        let mut unwrapped_headers = self._config.headers.write().unwrap();
-        *unwrapped_headers = headers.clone();
-${subServices.map((service, index) => `        self.${service.key}.update_headers(headers${index === subServices.length - 1 ? '' : '.clone()'});`).join('\n')}
-    }
-}
-
-impl ${serviceName} {
-${rpcParts.join('\n')}
-}
-
-${subServiceContent.join('\n\n')}
-`,
-    };
+${rootParts}
+${rpcParts.join('\n\n')}
+}`;
 }

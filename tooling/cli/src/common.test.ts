@@ -22,7 +22,7 @@ describe('loadAppDefinition()', () => {
 
     it('loads a valid JSON AppDefinition', async () => {
         const appDef = {
-            schemaVersion: '0.0.9',
+            schemaVersion: '0.1.0',
             procedures: {},
             definitions: {
                 User: {
@@ -36,7 +36,7 @@ describe('loadAppDefinition()', () => {
         fs.writeFileSync(filePath, JSON.stringify(appDef));
 
         const result = await loadAppDefinition(filePath);
-        expect(result.schemaVersion).toBe('0.0.9');
+        expect(result.schemaVersion).toBe('0.1.0');
         expect(result.definitions?.User).toBeDefined();
     });
 

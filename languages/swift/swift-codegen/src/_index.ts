@@ -88,7 +88,10 @@ export function createSwiftClient(
         containsRequiredRef: {},
     };
     const services = unflattenProcedures(def.procedures, options.rootService);
-    const mainService = swiftServiceFromSchema(services, context);
+    const mainService = swiftServiceFromSchema(services, context, {
+        rpcNamePrefix: options.rootService,
+        transportsExpression: swiftTransportsExpression(def),
+    });
     const typeContent: string[] = [];
     for (const key of Object.keys(def.definitions)) {
         const subSchema = def.definitions[key]!;
@@ -110,6 +113,35 @@ import ArriClient
 
 ${mainService}
 ${typeContent.join('\n')}`;
+}
+
+/**
+ * The app definition's `transports`, copied into the client unchanged, in the server's order
+ */
+export function swiftTransportsExpression(def: AppDefinition): string {
+    const entries = Object.entries(def.transports ?? {});
+    if (entries.length === 0) {
+        return '[]';
+    }
+    return `[
+${entries
+    .map(
+        ([name, entry]) =>
+            `        ArriTransportDefinition(name: ${JSON.stringify(name)}, json: ${swiftRawString(JSON.stringify(entry))}),`,
+    )
+    .join('\n')}
+    ]`;
+}
+
+/**
+ * A Swift raw string literal for `value`, with enough `#` that nothing in it ends the literal
+ */
+function swiftRawString(value: string): string {
+    let hashes = '#';
+    while (value.includes(`"${hashes}`)) {
+        hashes += '#';
+    }
+    return `${hashes}"${value}"${hashes}`;
 }
 
 export function swiftTypeFromSchema(
@@ -153,7 +185,7 @@ export function swiftTypeFromSchema(
                     schema,
                     context,
                     'UInt8',
-                    'uInt8',
+                    'uint8',
                     '0',
                 );
             case 'int16':
@@ -169,7 +201,7 @@ export function swiftTypeFromSchema(
                     schema,
                     context,
                     'UInt16',
-                    'uInt16',
+                    'uint16',
                     '0',
                 );
             case 'int32':
@@ -185,7 +217,7 @@ export function swiftTypeFromSchema(
                     schema,
                     context,
                     'UInt32',
-                    'uInt32',
+                    'uint32',
                     '0',
                 );
             case 'int64':

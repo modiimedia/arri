@@ -22,17 +22,12 @@ export function swiftRefFromSchema(
         canBeQueryString: false,
         hasRequiredRef: !isNullable,
         fromJsonTemplate(input, target, _key) {
-            if (context.isOptional) {
-                return `if ${input}.exists() {
-                    ${target} = ${prefixedTypeName}(json: ${input})
+            if (isNullable) {
+                return `if let __json = ${input}, case .object = __json {
+                    ${target} = ${prefixedTypeName}(json: __json)
                 }`;
             }
-            if (schema.isNullable) {
-                return `if ${input}.dictionary != nil {
-                    ${target} = ${prefixedTypeName}(json: ${input})
-                }`;
-            }
-            return `${target} = ${prefixedTypeName}(json: ${input})`;
+            return `${target} = ${prefixedTypeName}(json: ${input} ?? .null)`;
         },
         toJsonTemplate(input, target) {
             const mainContent = `${target} += ${input}${isNullable ? '!' : ''}.toJSONString()`;

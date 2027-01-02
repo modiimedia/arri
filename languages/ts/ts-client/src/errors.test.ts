@@ -1,13 +1,41 @@
-import { ArriErrorInstance } from './errors';
+import { ArriClientError, toClientError } from './errors';
 
-test('Error Initialization', () => {
-    const input = JSON.stringify({
-        code: 404,
-        message: 'Not found',
-        stack: ['./src/index.ts', './src/modules/index.ts'],
+// the same module loaded again, as when two copies of @arrirpc/client are installed
+// (a variable, so TypeScript doesn't try to resolve the query string)
+const copyPath = './errors?copy';
+const copy = (await import(
+    /* @vite-ignore */ copyPath
+)) as typeof import('./errors');
+
+describe('ArriClientError from another copy of the package', () => {
+    test('is still an ArriClientError', () => {
+        expect(copy.ArriClientError).not.toBe(ArriClientError);
+        const err = new copy.ArriClientError('UNAUTHENTICATED');
+        expect(err instanceof ArriClientError).toBe(true);
+        // and isn't wrapped as a CONNECTION_ERROR
+        expect(toClientError(err)).toBe(err);
     });
-    const error = ArriErrorInstance.fromJson(input);
-    expect(error.code).toBe(404);
-    expect(error.message).toBe('Not found');
-    expect(error.serverStack).toBe(`./src/index.ts\n./src/modules/index.ts`);
+
+    test('subclasses check their own prototype', () => {
+        class CustomError extends ArriClientError {}
+        expect(new CustomError('NOT_FOUND') instanceof ArriClientError).toBe(
+            true,
+        );
+        expect(new CustomError('NOT_FOUND') instanceof CustomError).toBe(true);
+        expect(new ArriClientError('NOT_FOUND') instanceof CustomError).toBe(
+            false,
+        );
+    });
+
+    test('other values are not', () => {
+        for (const value of [
+            new Error('x'),
+            { code: 'NOT_FOUND', message: 'x' },
+            null,
+            undefined,
+            'NOT_FOUND',
+        ]) {
+            expect(value instanceof ArriClientError).toBe(false);
+        }
+    });
 });

@@ -3,3 +3,5 @@ plugins {
 }
 rootProject.name = "TestClientKotlin"
 
+// the client runtime generated clients depend on
+includeBuild("../../../languages/kotlin/kotlin-client")

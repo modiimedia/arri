@@ -25,7 +25,7 @@ final class RecursiveObjectTests: XCTestCase {
         let result = RecursiveObject(JSONString: objectJson)
         XCTAssertEqual(result, control)
         XCTAssertEqual(control.toJSONString(), objectJson)
-        let clonedControl = control.clone()
+        var clonedControl = control.clone()
         clonedControl.left?.left?.left = RecursiveObject(
             left: RecursiveObject(
                 left: nil,
@@ -37,5 +37,14 @@ final class RecursiveObjectTests: XCTestCase {
             )
         )
         XCTAssertNotEqual(clonedControl, control)
+    }
+    func testCopiesAreIndependent() {
+        var copy = control
+        copy.left?.left?.left = RecursiveObject(left: nil, right: nil)
+        copy.right = nil
+        XCTAssertNotEqual(copy, control)
+        XCTAssertNil(control.left?.left?.left)
+        XCTAssertNotNil(control.right)
+        XCTAssertNotNil(copy.left?.left?.left)
     }
 }

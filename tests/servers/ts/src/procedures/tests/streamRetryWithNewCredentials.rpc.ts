@@ -1,36 +1,27 @@
 import { a } from '@arrirpc/schema';
-import { defineError, defineEventStreamRpc, getHeader } from '@arrirpc/server';
+import { defineError, defineOutStreamRpc } from '@arrirpc/server';
 
-const usedTokens: Record<string, boolean> = {};
+const usedTokens = new Set<string>();
 
-export default defineEventStreamRpc({
-    params: undefined,
-    response: a.object({
+export default defineOutStreamRpc({
+    description:
+        'Each x-test-header value works once. Sends 10 messages, then fails with UNAVAILABLE. A client that reconnects has to send a new value, so it must resolve its headers again.',
+    input: undefined,
+    output: a.object('StreamRetryWithNewCredentialsResponse', {
         message: a.string(),
     }),
-    async handler({ stream }, event) {
-        const authToken = getHeader(event, 'x-test-header');
-        if (!authToken) {
-            throw defineError(400);
-        }
-        if (usedTokens[authToken]) {
-            throw defineError(403, {
+    async *handler(_, call) {
+        const token = call.headers.get('x-test-header');
+        if (!token) throw defineError('UNAUTHENTICATED');
+        if (usedTokens.has(token)) {
+            throw defineError('PERMISSION_DENIED', {
                 message: 'Token has expired',
             });
         }
-        usedTokens[authToken] = true;
-        stream.send();
-        await stream.push({ message: 'ok' });
-        let msgCount = 0;
-        const interval = setInterval(async () => {
-            await stream.push({ message: 'ok' });
-            msgCount++;
-            if (msgCount >= 10) {
-                event.node.res.end();
-            }
-        });
-        stream.onClosed(() => {
-            clearInterval(interval);
+        usedTokens.add(token);
+        for (let i = 0; i < 10; i++) yield { message: 'ok' };
+        throw defineError('UNAVAILABLE', {
+            message: 'the server is restarting',
         });
     },
 });

@@ -34,23 +34,18 @@ export function swiftArrayFromSchema(
         hasRequiredRef: false,
         fromJsonTemplate(input, target, key) {
             const innerKey = validSwiftKey(key);
-            const mainContent = `        ${target} = []
-            for __${innerKey}JsonElement in ${input}.array ?? [] {
+            const mainContent = (array: string) => `        ${target} = []
+            for __${innerKey}JsonElement in ${array} {
                 var __${innerKey}JsonElementValue: ${subType.typeName}
-                ${subType.fromJsonTemplate(`__${innerKey}JsonElement`, `__${innerKey}JsonElementValue`, `element`)}
+                ${subType.fromJsonTemplate(`Optional(__${innerKey}JsonElement)`, `__${innerKey}JsonElementValue`, `element`)}
                 ${target}${isNullable ? '!' : ''}.append(__${innerKey}JsonElementValue)
             }`;
-            if (context.isOptional) {
-                return `        if ${input}.exists() {
-${mainContent}
+            if (isNullable) {
+                return `        if let __${innerKey}JsonArray = ${input}?.array {
+${mainContent(`__${innerKey}JsonArray`)}
                 }`;
             }
-            if (schema.isNullable) {
-                return `        if ${input}.array != nil {
-${mainContent}
-                }`;
-            }
-            return mainContent;
+            return mainContent(`${input}?.array ?? []`);
         },
         toJsonTemplate(input, target) {
             const mainContent = `       ${target} += "["

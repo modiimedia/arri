@@ -1,6 +1,6 @@
 module arri_go_test_server
 
-go 1.23.3
+go 1.24.0
 
 require (
 	github.com/google/uuid v1.6.0

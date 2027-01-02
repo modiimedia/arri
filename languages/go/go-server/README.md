@@ -1,14 +1,31 @@
 # Arri RPC - Go Server
 
-Go implementation of [Arri RPC](/README.md). It uses the `net/http` package from the standard library, and can be used alongside other http libraries that make use of the standard `net/http` library.
+Go implementation of [Arri RPC](/README.md). The app itself doesn't depend on a transport. Transports are adapters that you register with it:
+
+- `arriserver.HttpAdapter` serves every procedure kind over HTTP. It's a plain `http.Handler`, so it works with `net/http` and anything built on it.
+- `arriserver.WebSocketAdapter` serves every procedure kind over WebSockets. It runs on top of a WebSocket library through a small shim. The first shim is for [coder/websocket](https://github.com/coder/websocket): `github.com/modiimedia/arri/languages/go/adapters/coderws`.
+
+Requires Go 1.24 or later.
 
 ## Table of Contents
 
 - [Quickstart](#quickstart)
 - [Basic Example](#basic-example)
-- [Manual Setup](#manual-setup)
-- [Creating HTTP Procedures](#creating-http-procedures)
-- [Creating Event Stream Procedures](#creating-event-stream-procedures)
+- [Procedures](#procedures)
+    - [Rpc Options](#rpc-options)
+    - [Output Streams](#output-streams)
+    - [Input Streams](#input-streams)
+    - [Duplex Streams](#duplex-streams)
+    - [Cancellation](#cancellation)
+- [Errors](#errors)
+- [Middleware](#middleware)
+- [Transports](#transports)
+    - [HTTP](#http)
+    - [WebSockets](#websockets)
+    - [Attaching and Mounting](#attaching-and-mounting)
+    - [Authentication](#authentication)
+- [The App Definition](#the-app-definition)
+- [Shutting Down](#shutting-down)
 - [Defining Messages](#defining-messages)
     - [Primitive Types](#primitive-types)
     - [Enums](#enums)
@@ -23,7 +40,7 @@ Go implementation of [Arri RPC](/README.md). It uses the `net/http` package from
 - [Helper Types](#helper-types)
     - [Pair](#pair)
     - [OrderedMap](#ordered-map)
-- [Extending the Event Type](#extending-the-event-type)
+- [Custom Call Types](#custom-call-types)
 
 ## Quickstart
 
@@ -61,197 +78,373 @@ What language do you want to use?
 package main
 
 import (
-    "github.com/modiimedia/arri"
+	"log"
+	"net/http"
+	"os"
+
+	arri "github.com/modiimedia/arri/languages/go/go-core"
+	"github.com/modiimedia/arri/languages/go/adapters/coderws"
+	arriserver "github.com/modiimedia/arri/languages/go/go-server"
 )
 
-// this is the type that will be passed around to every procedure
-// it must implement the `arri.Event` interface
-// if you don't want to define a custom event you can use `arri.DefaultEvent` and `arri.CreateDefaultEvent()` instead
-type MyCustomEvent struct {
-    r *http.Request
-    w http.ResponseWriter
-}
-func (e MyCustomEvent) Request() *http.Request {
-    return e.r
-}
-func (e MyCustomEvent) Writer() http.ResponseWriter {
-	return e.writer
+// Every handler and middleware receives a *Call. See "Custom Call Types"
+type Call struct {
+	*arriserver.RpcCall
 }
 
 func main() {
-    // creates a CLI app that accepts parameters for outputting an Arri app definition
-	app := arri.NewApp(
-		http.DefaultServeMux
-		arri.AppOptions[MyCustomEvent]{},
-        // function to create your custom Event type using the incoming request
-		func(w http.ResponseWriter, r *http.Request) (*MyCustomEvent, arri.RpcError) {
-            return &MyCustomEvent{
-                r: r,
-                w: w,
-            }, nil
-        },
-	)
+	app := arriserver.NewApp(arriserver.AppOptions[Call]{
+		// creates the call type from what the server knows about the call
+		NewCall: func(call *arriserver.RpcCall) *Call { return &Call{RpcCall: call} },
+		Info:    arriserver.AppInfo{Version: "1"},
+	})
 
-    // register procedures
-    arri.Rpc(&app, SayHello, arri.RpcOptions{})
-    arri.Rpc(&app, SayGoodbye, arri.RpcOptions{})
+	httpAdapter := arriserver.NewHttpAdapter(arriserver.HttpAdapterOptions{})
+	app.Transport(httpAdapter)
+	wsAdapter := arriserver.NewWebSocketAdapter(arriserver.WebSocketAdapterOptions{})
+	app.Transport(wsAdapter)
 
-    // run the app on port 3000
-    // It's
-	err := app.Run(arri.RunOptions{Port: 3000})
-	if err != nil {
-		log.Fatal(err)
+	// procedures are registered with their full name. Dots group them into services in the generated clients
+	arriserver.Rpc(app, "greeter.sayHello", SayHello)
+	arriserver.Rpc(app, "greeter.sayGoodbye", SayGoodbye)
+
+	// lets the arri CLI read the app definition: `server def --output __definition.json`
+	if handled, err := arriserver.HandleCli(app, os.Args[1:]); handled || err != nil {
+		if err != nil {
+			log.Fatal(err)
+		}
 		return
 	}
+
+	mux := http.NewServeMux()
+	mux.Handle(wsAdapter.Path(), coderws.Handler(wsAdapter))
+	mux.Handle("/", httpAdapter)
+	log.Fatal(http.ListenAndServe(":3000", mux))
 }
 
-// Procedure inputs and outputs must be structs
-type GreetingParams struct { Name string }
-type GreetingResponse struct { Message string }
-
-// RPCs take two inputs and have two outputs
-//
-// Inputs:
-// The first input will be registered as the RPC params. This is what clients will send to the server.
-// The second input will be whatever type you have defined to be the Event type. In this case it's "MyCustomEvent"
-//
-// Outputs:
-// The first output will be the OK response sent back to the client
-// The second output will be the Error response sent back to the client
-func SayHello(params GreetingParams, event MyCustomEvent) (GreetingResponse, arri.RpcError) {
-    return GreetingResponse{ Message: "Hello " + params.name }, nil
-}
-
-func SayGoodbye(params GreetingParams, event MyCustomEvent) (GreetingResponse, arri.RpcError) {
-    return GreetingResponse{ Message: "Goodbye " + params.name }, nil
-}
-```
-
-## Creating HTTP Procedures
-
-First create your RPC function
-
-```go
+// Procedure inputs and outputs are structs
 type GreetingParams struct {
 	Name string
 }
+
 type GreetingResponse struct {
 	Message string
 }
 
-func SayHello(
-    params GreetingParams,
-    event arri.DefaultEvent,
-) (GreetingResponse, arri.RpcError) {
-	return GreetingResponse{Message: fmt.SprintF("Hello %s", params.Name)}, nil
+func SayHello(params GreetingParams, call *Call) (GreetingResponse, error) {
+	return GreetingResponse{Message: "Hello " + params.Name}, nil
+}
+
+func SayGoodbye(params GreetingParams, call *Call) (GreetingResponse, error) {
+	return GreetingResponse{Message: "Goodbye " + params.Name}, nil
 }
 ```
 
-Then register it on the app instance
+## Procedures
+
+Arri has four kinds of procedures. Each has its own registration function:
+
+| Function                        | Kind            | Handler                                                           |
+| ------------------------------- | --------------- | ----------------------------------------------------------------- |
+| `arriserver.Rpc`                | `unary`         | `func(input In, call *T) (Out, error)`                            |
+| `arriserver.OutStreamRpc`       | `out_stream`    | `func(input In, stream *arriserver.OutStream[Out], call *T) error` |
+| `arriserver.InStreamRpc`        | `in_stream`     | `func(input iter.Seq2[In, error], call *T) (Out, error)`          |
+| `arriserver.DuplexStreamRpc`    | `duplex_stream` | `func(input iter.Seq2[In, error], stream *arriserver.OutStream[Out], call *T) error` |
+
+Use `arri.EmptyMessage` for a procedure with no input or no output.
 
 ```go
-// will create the following endpoint:
-// POST "/say-hello"
-arri.Rpc(&app, SayHello, arri.RpcOptions{})
-
-// will create the following endpoint:
-// POST "/greeter/say-hello"
-// client generators will group this rpc under the "greeter" service
-arri.ScopedRpc(&app, "greeter", SayHello, arri.RpcOptions{})
+func Ping(_ arri.EmptyMessage, _ *Call) (arri.EmptyMessage, error) {
+	return arri.EmptyMessage{}, nil
+}
 ```
+
+Names are made of letters, digits, `_` and `.`. Names that start with `arri.` are reserved. Registering an invalid or duplicate name panics.
 
 ### Rpc Options
 
-`RpcOptions` is used to customize some of the procedure behaviors.
-
 ```go
-arri.Rpc(&app, SayHello, arri.RpcOptions{
-    // specify the HTTP method (default is POST)
-    Method: arri.HttpMethodGet,
-    // manually specify the url path
-    Path: "/custom/url/path",
-    // manually specify the function name in the generated client(s)
-    // (will use a camelCase version of the go function name by default)
-    Name: "CustomFunctionName"
-    // function description that will appear in the generated client(s)
-	Description: "Some description"
-    // mark procedure as deprecated in generated client(s)
-	IsDeprecated: true
+arriserver.Rpc(app, "users.getUser", GetUser, arriserver.RpcOptions{
+	Description:     "Gets a user by id",
+	IsDeprecated:    true,
+	DeprecatedNote:  "use users.getUserV2",
+	DeprecatedSince: "2",
 })
 ```
 
-#### GET Requests
+The description and deprecation show up in the generated clients. The options are optional: leave them out for a procedure that needs none. Passing more than one panics.
 
-Procedures using the GET method receive their params through url query params instead of the request body. Because of this their params must be one of the following:
+### Output Streams
 
-- A struct where every field is a string, boolean, number, timestamp, or enum. (Fields can be optional or nullable.)
-- An internally tagged union where every variant meets the above requirement. The tag is passed as its own query param. For example: `?shape=rectangle&width=10&height=20`
-
-Arri will panic when registering a GET procedure that doesn't meet these requirements. Use a different HTTP method such as POST if you need to send nested objects, arrays, or other unions.
-
-### Creating Event Stream Procedures
-
-First create your Event Stream RPC function
+Output stream handlers send items with `stream.Send`. The stream ends when the handler returns `nil`, and fails with the handler's error otherwise, even after items were sent.
 
 ```go
-type GreetingParams struct {
-	Name string
-}
-type GreetingResponse struct {
-	Message string
-}
-
-// send an event every second
-func StreamGreeting(
-	params GreetingParams,
-	controller arri.SseController[GreetingResponse],
-	context arri.DefaultContext,
-) arri.RpcError {
-	t := time.NewTicker(time.Second)
-	msgCount = 0
-	defer t.Stop()
+func WatchPrices(params WatchPricesParams, stream *arriserver.OutStream[Price], call *Call) error {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
 	for {
 		select {
-			case <-t.C:
-				msgCount++
-				controller.Push(GreetingResponse{Message: "Hello " + params.Name + " " + fmt.Sprint(msgCount)})
-			case <-controller.Done():
-				// exit when the connection closes
-				return nil
+		case <-ticker.C:
+			if err := stream.Send(Price{Value: latestPrice(params.Symbol)}); err != nil {
+				return err
+			}
+		case <-call.Context().Done():
+			return nil
 		}
 	}
 }
+
+arriserver.OutStreamRpc(app, "prices.watch", WatchPrices)
 ```
 
-Then register it on the App instance:
+`Send` blocks while the transport is backed up, and fails once the call is over, so a handler that returns `Send`'s error stops when it should.
+
+#### Resuming streams
+
+Send items with `stream.SendWithMsgId(item, msgId)` to let clients resume the stream. A client that reconnects sends the id of the last item it received, which the handler reads from `call.LastMsgId` (empty on a fresh call).
 
 ```go
-// creates the following endpoint:
-// POST /stream-greeting
-arri.EventStreamRpc(&app, StreamGreeting, arri.RpcOptions{})
-
-// creates the following endpoint:
-// POST /greeter/stream-greeting
-// client generators will group this rpc under the "greeter" service
-arri.ScopedEventStreamRpc(&app, "greeter", StreamGreeting, arri.RpcOptions{})
-```
-
-#### The `SseController` Interface
-
-```go
-type SseController[T any] interface {
-	// Push a new event to the client
-	// Will return an RpcError if there was an issue with serializing the response
-	Push(T) RpcError
-	// Close the connection
-	// If notifyClient is set to true then a "done" event will be sent to the client.
-	// Spec compliant Arri clients will not auto-reconnect after receiving a "done" event
-	Close(notifyClient bool)
-	// Will fire when the connection has been closed either by the server or the client
-	Done() <-chan struct{}
-	// Change how often a "ping" event is sent to the client. Default is (10 seconds)
-	SetPingInterval(time.Duration)
+func StreamEvents(params EventParams, stream *arriserver.OutStream[Event], call *Call) error {
+	for _, event := range eventsAfter(call.LastMsgId) {
+		if err := stream.SendWithMsgId(event, event.Id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
+```
+
+### Input Streams
+
+Input stream handlers read their input as an `iter.Seq2[In, error]` and respond once.
+
+```go
+func UploadMessages(input iter.Seq2[Message, error], call *Call) (UploadResult, error) {
+	count := 0
+	for message, err := range input {
+		if err != nil {
+			return UploadResult{}, err
+		}
+		save(message)
+		count++
+	}
+	return UploadResult{Count: count}, nil
+}
+
+arriserver.InStreamRpc(app, "messages.upload", UploadMessages)
+```
+
+The loop ends when the client ends its input. An item that doesn't match the input type comes out as an `INVALID_INPUT` error. Returning it fails the call with it. A handler can also stop reading early and respond.
+
+### Duplex Streams
+
+Duplex stream handlers combine the two:
+
+```go
+func Echo(input iter.Seq2[Message, error], stream *arriserver.OutStream[Message], call *Call) error {
+	for message, err := range input {
+		if err != nil {
+			return err
+		}
+		if err := stream.Send(message); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+arriserver.DuplexStreamRpc(app, "chat.echo", Echo)
+```
+
+### Cancellation
+
+`call.Context()` is cancelled when a call ends before its handler does: the client cancelled it, the connection closed, or the app is shutting down. `context.Cause(call.Context())` is the `*arri.Error` it ended with. Pass the context to anything that should stop with the call.
+
+## Errors
+
+Return an `*arri.Error` to send an error to the client:
+
+```go
+return GreetingResponse{}, arri.NewError(arri.CodeNotFound, "no user with that id")
+return GreetingResponse{}, arri.Errorf(arri.CodeInvalidInput, "%s is not a valid email", params.Email)
+return GreetingResponse{}, &arri.Error{
+	Code:    arri.CodeFailedPrecondition,
+	Message: "the account is locked",
+	Data:    map[string]string{"reason": "too many attempts"},
+}
+```
+
+Error codes are strings. See [the error codes](/specifications/arri_rpc.md) for the full list and their HTTP statuses.
+
+Any other error, and any panic, is unexpected: the client gets `INTERNAL` with the message `internal server error`, and the original error goes to `AppOptions.OnError` (logged by default). Set `ExposeUnexpectedErrors: true` while developing to send the original message (and the stack, for panics) to clients instead.
+
+```go
+app := arriserver.NewApp(arriserver.AppOptions[Call]{
+	NewCall: newCall,
+	OnError: func(err error, context arriserver.ErrorContext) {
+		log.Printf("[%s] %v", context.Source, err)
+	},
+})
+```
+
+## Middleware
+
+Middleware runs before every call's handler. It receives the call and a `next` function, which runs the rest of the chain and the handler and returns the call's error, or `nil` if it succeeded.
+
+- Return an error to fail the call with it. If `next` hasn't been called, the handler never runs.
+- Return `nil` to keep the result of `next`.
+- A middleware has to call `next` or return an error.
+
+```go
+arriserver.Use(app, func(call *Call, next func() *arri.Error) error {
+	token, _ := call.Headers.Get("authorization")
+	user, err := getUser(call.Context(), token)
+	if err != nil {
+		return arri.NewError(arri.CodeUnauthenticated, "invalid token")
+	}
+	call.User = user
+	started := time.Now()
+	callErr := next()
+	log.Printf("%s took %s (error: %v)", call.RpcName, time.Since(started), callErr)
+	return nil
+})
+```
+
+Middleware runs in the order it was registered. For streams it runs once, around the whole call.
+
+## Transports
+
+### HTTP
+
+```go
+httpAdapter := arriserver.NewHttpAdapter(arriserver.HttpAdapterOptions{
+	// prepended to every procedure's path
+	Prefix: "/rpcs",
+	// origins allowed to call the server from a browser
+	AllowedOrigins: []string{"https://example.com"},
+})
+app.Transport(httpAdapter)
+http.Handle("/rpcs/", httpAdapter)
+```
+
+Every call is a `POST` to the procedure's path, e.g. `users.getUser` is served at `/rpcs/users/get-user`. Output streams respond with server sent events. Input and duplex streams are sent over several requests that share a logical connection.
+
+Options that can be turned off, such as limits and intervals, are `arri.Option[arri.Nullable[T]]`. Leave them out to keep the default, set them with `arri.Enabled`, or turn them off with `arri.Disabled`:
+
+```go
+arriserver.HttpAdapterOptions{
+	HeartbeatInterval: arri.Enabled(10 * time.Second),
+}
+arriserver.HttpAdapterOptions{
+	HeartbeatInterval: arri.Disabled[time.Duration](), // no heartbeats
+}
+```
+
+The same goes for `AppOptions.MaxConcurrentCalls` and `MaxQueuedInputItems`, and the WebSocket adapter's `HeartbeatInterval` and `MaxBufferedOutputBytes`.
+
+### WebSockets
+
+The WebSocket adapter has the protocol logic. A shim connects it to a WebSocket library. With coder/websocket:
+
+```go
+wsAdapter := arriserver.NewWebSocketAdapter(arriserver.WebSocketAdapterOptions{
+	Path:           "/rpcs/arri/ws",
+	AllowedOrigins: []string{"https://example.com"},
+	OnConnectionOpen: func(event arriserver.WebSocketConnectionOpenEvent) error {
+		// reject a connection by returning an *arri.Error
+		return nil
+	},
+})
+app.Transport(wsAdapter)
+http.Handle(wsAdapter.Path(), coderws.Handler(wsAdapter))
+```
+
+The HTTP adapter's `Prefix` doesn't apply here: the WebSocket path is set on its own, so include the prefix in it if you want one (`/rpcs/arri/ws` above). The app definition lists it, so clients find it either way.
+
+A shim for another library calls `wsAdapter.CheckUpgrade(w, r)` before it accepts the upgrade, then `wsAdapter.ServeSocket(socket, r)` with a value that implements `arriserver.WebSocket`:
+
+```go
+type WebSocket interface {
+	Read(ctx context.Context) ([]byte, error)
+	Write(ctx context.Context, data []byte) error
+	Close(code int, reason string) error
+}
+```
+
+Custom transports implement `arriserver.TransportAdapter`. See `transport.go` for what the engine expects of them.
+
+### Attaching and Mounting
+
+An adapter is an `http.Handler` and never listens on its own. Each one takes two steps, and both are needed:
+
+- `app.Transport(adapter)` attaches it to the app, so it knows the procedures and the app definition lists it.
+- `mux.Handle(path, adapter)` mounts it on your server, so requests reach it.
+
+An adapter that's mounted but not attached answers every call with UNAVAILABLE ("not attached to an app"). One that's attached but not mounted never sees a request, so your mux answers with its own 404.
+
+### Authentication
+
+Check credentials in middleware, so every transport shares one check. Middleware sees `call.Headers` and `call.Connection.Data`:
+
+```go
+arriserver.Use(app, func(call *Call, next func() *arri.Error) error {
+	token, _ := call.Headers.Get("authorization")
+	if token == "" {
+		// browsers send credentials for a WebSocket only with its upgrade request
+		token, _ = call.Connection.Data["token"].(string)
+	}
+	user, ok := getUserFromToken(token)
+	if !ok {
+		return arri.NewError(arri.CodeUnauthenticated, "sign in first")
+	}
+	call.User = arri.Some(user)
+	next()
+	return nil
+})
+```
+
+The transport hooks are for what middleware can't see:
+
+- **WebSocket `OnConnectionOpen`:** browsers can't set headers on a WebSocket, and only send cookies with the upgrade request. Copy what middleware needs into `event.Connection.Data()` here. Returning an `*arri.Error` rejects the whole socket, and the client can report why.
+- **WebSocket `OnUpgradeRequest`:** rejects the upgrade before the socket opens. Browsers don't let a page see why an upgrade failed, so clients there only get a CONNECTION_ERROR. Prefer `OnConnectionOpen` for anything a user should be told.
+- **HTTP `OnConnectionOpen`:** the same as on WebSockets, for the request that opens a connection.
+- **HTTP `GetConnectionIdentity`:** binds an input or duplex stream's logical connection to whoever opened it, so a leaked connection id can't be used by someone else. Return the user or session id.
+
+```go
+wsAdapter := arriserver.NewWebSocketAdapter(arriserver.WebSocketAdapterOptions{
+	OnConnectionOpen: func(event arriserver.WebSocketConnectionOpenEvent) error {
+		if cookie, err := event.Request.Cookie("session"); err == nil {
+			event.Connection.Data()["token"] = cookie.Value
+		}
+		return nil
+	},
+})
+```
+
+## The App Definition
+
+Clients are generated from the app definition, which lists the app's procedures, types and transports. `arriserver.HandleCli` lets the arri CLI read it:
+
+- `./server def --output __definition.json` writes it and exits.
+- `./server --def-out=__definition.json` writes it and keeps running (used by `arri dev`).
+
+You can also get it with `app.AppDefinition()`. Clients can fetch it from the built-in `arri.describe` procedure unless `DisableDiscovery` is set.
+
+Types that no procedure uses can be added with `app.RegisterDefinition(MyType{}, arriserver.DefinitionOptions{})`. Registering a procedure's input or output type replaces the definition the procedure produced, which is how to give the type itself a description or mark it deprecated:
+
+```go
+app.RegisterDefinition(GetUserParams{}, arriserver.DefinitionOptions{IsDeprecated: true})
+```
+
+## Shutting Down
+
+`app.Shutdown(ctx)` sends `GOAWAY` to every connection, so clients stop starting calls on them and reconnect, waits for in-flight calls to finish, then closes every connection. If `ctx` ends first, the remaining calls are cancelled. `app.Close()` closes everything right away.
+
+```go
+ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+defer cancel()
+app.Shutdown(ctx)
+server.Shutdown(ctx)
 ```
 
 ## Defining Messages
@@ -404,14 +597,9 @@ type Post struct {
 
 #### Inlined Structs
 
-Inline structs are supported so long as they aren't the root type in an RPC input/response
-
-##### This is okay
+Inlined (anonymous) structs are supported anywhere. An anonymous struct that is a procedure's input or output is named after the procedure, e.g. the input of `posts.getPost` becomes `PostsGetPostInput` and its output `PostsGetPostOutput`. Nested anonymous structs are inlined into their parent's definition.
 
 ```go
-type PostParams {
-    PostId string
-}
 type Post struct {
     Id string
     // nested inlined struct
@@ -421,31 +609,8 @@ type Post struct {
     }
 }
 
-func GetPost(params PostParams, c arri.DefaultContext) (Post, arri.RpcError) {
-    // rpc content
-}
-```
-
-##### This will cause a panic
-
-```go
-func GetPost(
-    // inlined structs cannot go here
-    params struct{PostId string},
-    c arri.DefaultContext,
-)
-(
-    // inlined structs cannot go here
-    struct{
-        Id string,
-        Author struct{
-            Id string,
-            Name string,
-        },
-        Content string,
-    },
-    arri.RpcError,
-) {
+// the input is named "PostsGetPostInput" in the app definition
+func GetPost(params struct{ PostId string }, call *arriserver.RpcCall) (Post, error) {
     // rpc content
 }
 ```
@@ -838,69 +1003,46 @@ m := arri.OrderedMapWithData(
 )
 ```
 
-## Extending the Event Type
+## Custom Call Types
 
-Every procedure receives an "event" that contains additional metadata about the request. You can add any fields you want to your `Event` type so long as it implements the `arri.Event` interface, which looks like this:
+Every handler and middleware receives a `*T`, where `T` is the app's call type. `AppOptions.NewCall` makes one for every call from the `*arriserver.RpcCall`, which has what the server knows about the call: its name, headers, connection, client version and context. Embed it in your own type to add fields that middleware fills in:
 
 ```go
-type Event interface {
-	Request() *http.Request
-	Writer() http.ResponseWriter
+type Call struct {
+	*arriserver.RpcCall
+	User arri.Option[User]
+	DB   *sql.DB
+}
+
+app := arriserver.NewApp(arriserver.AppOptions[Call]{
+	NewCall: func(call *arriserver.RpcCall) *Call {
+		return &Call{RpcCall: call, DB: db}
+	},
+})
+
+arriserver.Use(app, func(call *Call, next func() *arri.Error) error {
+	token, _ := call.Headers.Get("authorization")
+	if user, ok := getUserFromToken(token); ok {
+		call.User = arri.Some(user)
+	}
+	next()
+	return nil
+})
+
+func GetProfile(_ arri.EmptyMessage, call *Call) (Profile, error) {
+	if call.User.IsNone() {
+		return Profile{}, arri.NewError(arri.CodeUnauthenticated, "sign in first")
+	}
+	return loadProfile(call.DB, call.User.Unwrap().Id)
 }
 ```
 
-Let's say for example you want some user data in the Event struct. You could create your own event type like so:
+If you don't need extra fields, use `arriserver.RpcCall` itself:
 
 ```go
-type User struct {
-    Uid string
-    Name string
-    Email string
-}
-
-type MyCustomEvent struct {
-    r *http.Request
-    w httpResponseWriter
-    User arri.Option[User]
-}
-
-func (e MyCustomEvent) Request() *http.Request {
-    return e.r
-}
-func (e MyCustomEvent) Writer() http.ResponseWriter {
-	return e.w
-}
+app := arriserver.NewApp(arriserver.AppOptions[arriserver.RpcCall]{
+	NewCall: func(call *arriserver.RpcCall) *arriserver.RpcCall { return call },
+})
 ```
 
-Now we need to ensure the app is initialized using this new type and that it knows how to create `MyCustomEvent`
-
-```go
-app := arri.NewApp(
-    http.DefaultServeMux
-    arri.AppOptions[MyCustomEvent]{},
-    // this function is used to create your custom event type whenever a new request is made
-    func(w http.ResponseWriter, r *http.Request) (*MyCustomEvent, arri.RpcError) {
-        authToken := r.Header.Get("Authorization")
-        user := arri.None[User]{}
-        if len(authToken) > 0 {
-            // pseudo-code
-            user = getUserFromAuthToken(authToken)
-        }
-        return &MyCustomEvent{
-            r: r,
-            w: w,
-            User: user,
-        }, nil
-    },
-)
-```
-
-Lastly whenever you create a new procedure make sure to use your custom event type:
-
-```go
-func DoSomething(params SomeParamStruct, event MyCustomEvent) (SomeResponseStruct, arri.Error) {
-    return SomeResponseStruct{}, nil
-}
-```
-
-That's all! You can use this "event" paradigm to pass around all kinds of information to your procedures such as user metadata and database connections.
+`call.Connection.Data` is a map that lives as long as the connection, for state that several calls on it share, like a session a middleware looked up once.

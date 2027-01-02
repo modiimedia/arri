@@ -50,7 +50,32 @@ export function errorMessageFromErrors(errors: ValueError[]) {
     return `Invalid input. Affected properties ${propStr}.`;
 }
 
+/**
+ * Marks every ValidationException, from any copy of `@arrirpc/schema` (e.g. when two versions are
+ * installed), so `instanceof ValidationException` holds across copies where a prototype check alone
+ * wouldn't.
+ */
+const VALIDATION_EXCEPTION_BRAND = Symbol.for(
+    '@arrirpc/schema.ValidationException',
+);
+
 export class ValidationException extends Error {
+    /**
+     * True for a ValidationException from any copy of `@arrirpc/schema`. Subclasses check their own
+     * prototype as usual.
+     */
+    static override [Symbol.hasInstance](value: unknown): boolean {
+        if (this !== ValidationException) {
+            return Function.prototype[Symbol.hasInstance].call(this, value);
+        }
+        return (
+            typeof value === 'object' &&
+            value !== null &&
+            (value as Record<symbol, unknown>)[VALIDATION_EXCEPTION_BRAND] ===
+                true
+        );
+    }
+
     errors: ValueError[];
 
     constructor(options: { message?: string; errors: ValueError[] }) {
@@ -59,12 +84,14 @@ export class ValidationException extends Error {
     }
 }
 
+Object.defineProperty(
+    ValidationException.prototype,
+    VALIDATION_EXCEPTION_BRAND,
+    { value: true },
+);
+
 export function isValidationException(
     input: unknown,
 ): input is ValidationException {
     return input instanceof ValidationException;
 }
-
-export type Result<T> = ResultSuccess<T> | ResultFailure;
-export type ResultSuccess<T> = { success: true; value: T };
-export type ResultFailure = { success: false; errors: ValueError[] };

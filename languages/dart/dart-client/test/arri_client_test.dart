@@ -1,383 +1,639 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:arri_client/arri_client.dart';
-import 'package:http/testing.dart';
-import 'package:http/http.dart' as http;
 import 'package:test/test.dart';
 
-main() {
-  final nonExistentUrl = "http://thisurldoesntexist.blah";
+/// A dispatcher whose calls are driven by the test
+class FakeDispatcher extends RpcDispatcher {
+  @override
+  final String transport;
+  final requests = <CallRequest>[];
+  final calls = <FakeCall>[];
+  DispatcherSetup? lastSetup;
 
-  test("encodeQueryParams() encodes keys and values", () {
-    expect(
-      encodeQueryParams({
-        "id": 1,
-        "my key": "a b&c=d/\u00e9?#+",
-        "nullable": null,
-        "isAdmin": false,
-      }),
-      equals(
-        "id=1&my+key=a+b%26c%3Dd%2F%C3%A9%3F%23%2B&nullable=null&isAdmin=false",
-      ),
+  FakeDispatcher([this.transport = 'fake']);
+
+  @override
+  void setup(DispatcherSetup setup) => lastSetup = setup;
+
+  @override
+  DispatchedCall dispatch(CallRequest request) {
+    requests.add(request);
+    final call = FakeCall();
+    calls.add(call);
+    return call;
+  }
+
+  @override
+  Future<void> close() async {
+    for (final call in calls) {
+      call.cancel('dispatcher closed');
+    }
+  }
+}
+
+class FakeCall implements DispatchedCall {
+  final controller = StreamController<CallResponse>();
+  final sent = <String>[];
+  bool isEnded = false;
+  String? cancelReason;
+  bool isCancelled = false;
+
+  @override
+  Stream<CallResponse> get responses => controller.stream;
+
+  void ok([String? body]) {
+    controller.add(
+      OkMessage(reqId: '1', body: body == null ? null : utf8.encode(body)),
     );
-    expect(encodeQueryParams({}), equals(""));
-  });
+    controller.close();
+  }
 
-  group("dateTimeFromDynamic()", () {
+  void start() => controller.add(StreamStartMessage(reqId: '1'));
+
+  void data(String body, {String? msgId}) => controller.add(
+        StreamDataMessage(reqId: '1', msgId: msgId, body: utf8.encode(body)),
+      );
+
+  void fail(ArriError error) {
+    controller.addError(error);
+    controller.close();
+  }
+
+  @override
+  Future<void> send(Uint8List body) async => sent.add(utf8.decode(body));
+
+  @override
+  Future<void> end() async => isEnded = true;
+
+  @override
+  void cancel([String? reason]) {
+    if (isCancelled) return;
+    isCancelled = true;
+    cancelReason = reason;
+    if (!controller.isClosed) fail(cancelledError(reason));
+  }
+}
+
+const everyKind = ['unary', 'out_stream', 'in_stream', 'duplex_stream'];
+
+final stringCodec = ProcedureCodec<String, String>.json(
+  rpcName: 'tests.echo',
+  httpPath: '/rpcs/tests/echo',
+  inputToJsonString: (input) => json.encode(input),
+  outputFromJsonString: (input) => json.decode(input) as String,
+);
+
+ArriClientContext fakeContext(
+  FakeDispatcher dispatcher, {
+  ArriHeadersFn? headers,
+  Duration? timeout,
+  void Function(ArriError)? onError,
+  bool autoReconnect = true,
+}) {
+  return ArriClientContext(
+    dispatchers: [dispatcher],
+    headers: headers,
+    timeout: timeout,
+    onError: onError,
+    autoReconnect: autoReconnect,
+    clientVersion: '1',
+    transports: {
+      'fake': {'supportedKinds': everyKind},
+    },
+  );
+}
+
+Future<void> tick() => Future.delayed(Duration.zero);
+
+void main() {
+  group('dateTimeFromDynamic()', () {
     final fallback = DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
-    test("parses valid values", () {
-      final expected = DateTime.parse("2001-01-01T16:00:00.000Z");
+    test('parses valid values', () {
+      final expected = DateTime.parse('2001-01-01T16:00:00.000Z');
       expect(
-        dateTimeFromDynamic("2001-01-01T16:00:00.000Z", fallback),
+        dateTimeFromDynamic('2001-01-01T16:00:00.000Z', fallback),
         equals(expected),
       );
       expect(dateTimeFromDynamic(expected, fallback), equals(expected));
       expect(
-        nullableDateTimeFromDynamic("2001-01-01T16:00:00.000Z"),
+        nullableDateTimeFromDynamic('2001-01-01T16:00:00.000Z'),
         equals(expected),
       );
     });
-    test("falls back for invalid strings", () {
-      expect(dateTimeFromDynamic("hello world", fallback), equals(fallback));
-      expect(dateTimeFromDynamic("", fallback), equals(fallback));
-      expect(nullableDateTimeFromDynamic("hello world"), equals(null));
-      expect(dateTimeListFromDynamic(["hello world"]), equals([fallback]));
-      expect(nullableDateTimeListFromDynamic(["hello world"]), equals([null]));
+    test('falls back for invalid strings', () {
+      expect(dateTimeFromDynamic('hello world', fallback), equals(fallback));
+      expect(dateTimeFromDynamic('', fallback), equals(fallback));
+      expect(nullableDateTimeFromDynamic('hello world'), equals(null));
+      expect(dateTimeListFromDynamic(['hello world']), equals([fallback]));
+      expect(nullableDateTimeListFromDynamic(['hello world']), equals([null]));
     });
   });
 
-  group("request timeouts", () {
-    final slowClient = MockClient((_) async {
-      await Future.delayed(Duration(milliseconds: 200));
-      return http.Response("ok", 200);
+  group('ArriHeaders', () {
+    test('keys are case-insensitive and values are trimmed', () {
+      final headers = ArriHeaders()..['X-Foo'] = ' bar\t';
+      expect(headers['x-foo'], equals('bar'));
+      expect(headers.keys, equals(['x-foo']));
+      headers.append('x-FOO', 'baz');
+      expect(headers['X-Foo'], equals('bar, baz'));
     });
-    for (final params in [
-      null,
-      {"id": "1"},
-    ]) {
-      test("GET ${params == null ? "without" : "with"} params", () async {
-        await expectLater(
-          arriRequest(
-            "http://localhost",
-            httpClient: slowClient,
-            method: HttpMethod.get,
-            params: params,
-            timeout: Duration(milliseconds: 10),
-          ),
-          throwsA(isA<TimeoutException>()),
-        );
-      });
-    }
+    test('reserved, binding and invalid headers are rejected', () {
+      expect(() => ArriHeaders()['req-id'] = '1', throwsArgumentError);
+      expect(() => ArriHeaders()['Arri-Seq'] = '1', throwsArgumentError);
+      expect(() => ArriHeaders()['x foo'] = '1', throwsArgumentError);
+      expect(() => ArriHeaders()['x-foo'] = 'café', throwsArgumentError);
+    });
   });
 
-  test("invalid url", () async {
-    final response =
-        await parsedArriRequestSafe(nonExistentUrl, parser: (data) {});
-    expect(response.unwrapErr?.code, equals(0));
-  });
+  group('readSse()', () {
+    Future<List<SseEvent>> parse(List<String> chunks) =>
+        readSse(Stream.fromIterable(chunks.map(utf8.encode))).toList();
 
-  test('auto retry sse', () async {
-    int errCount = 0;
-    int closeCount = 0;
-    parsedArriSseRequest(nonExistentUrl,
-        method: HttpMethod.get,
-        parser: (input) => input,
-        onError: (err, event) {
-          errCount++;
-          if (errCount >= 5) {
-            event.close();
-          }
-        },
-        onClose: (_) {
-          closeCount++;
-        });
-    await Future.delayed(Duration(seconds: 5));
-    expect(errCount, equals(5));
-    expect(closeCount, equals(1));
-  });
-
-  test("SSE Line Result", () {
-    final idInputs = ["id:1", "id: 1"];
-    for (final input in idInputs) {
-      final result = SseLineResult.fromString(input);
-      expect(result.type, equals(SseLineResultType.id));
-      expect(result.value, equals("1"));
-    }
-    final eventInputs = ["event:foo", "event: foo"];
-    for (final input in eventInputs) {
-      final result = SseLineResult.fromString(input);
-      expect(result.type, equals(SseLineResultType.event));
-      expect(result.value, "foo");
-    }
-    final dataResults = ["data:foo", "data: foo"];
-    for (final input in dataResults) {
-      final result = SseLineResult.fromString(input);
-      expect(result.type, equals(SseLineResultType.data));
-      expect(result.value, "foo");
-    }
-    final retryResults = ["retry:150", "retry: 150"];
-    for (final input in retryResults) {
-      final result = SseLineResult.fromString(input);
-      expect(result.type, equals(SseLineResultType.retry));
-      expect(result.value, '150');
-    }
-  });
-
-  group("Parsing SSE Messages", () {
-    group("Standard SSE messages", () {
-      final standardSsePayload = [
-        "id: 1",
-        "data: hello world",
-        "",
-        "id: 2",
-        "data: hello world",
-        "",
-        ""
+    test('every line ending, comments, and events without data', () async {
+      final events = await parse([
+        ': comment\nid: 1\ndata: a\r\n\r\nevent: HEARTBEAT\ndata:\r\revent: none\n\n',
+        'data: b\ndata: c\n\n',
+      ]);
+      expect(events.map((e) => e.dataString), equals(['a', '', 'b\nc']));
+      expect(events.map((e) => e.event), equals([null, 'HEARTBEAT', null]));
+      // the id carries over to later events, as in EventSource
+      expect(events.map((e) => e.id), equals(['1', '1', '1']));
+    });
+    test(
+        'events split across chunks, including \\r\\n and multibyte characters',
+        () async {
+      final bytes = utf8.encode('data: héllo wörld\r\n\r\n');
+      final chunks = [
+        for (final byte in bytes) [byte]
       ];
-      test("with \\n separator", () {
-        final result = parseSseEvents(standardSsePayload.join("\n"), (input) {
-          return input;
-        });
-        expect(result.events.length, equals(2));
-        expect(result.events[0].id, equals("1"));
-        expect(result.events[1].id, equals("2"));
-        expect(
-          result.events.every((el) =>
-              el is SseMessageEvent<String> && el.data == "hello world"),
-          equals(true),
+      final events = await readSse(Stream.fromIterable(chunks)).toList();
+      expect(events.single.dataString, equals('héllo wörld'));
+    });
+    test('an unfinished event is not dispatched', () async {
+      expect(await parse(['data: a\n\ndata: b']), hasLength(1));
+    });
+  });
+
+  group('ArriError', () {
+    test('reads error bodies', () {
+      final err = ArriError.fromBodyString(
+        '{"code":"NOT_FOUND","message":"no","type":"BOOK","data":{"id":"1"}}',
+        httpStatus: 404,
+      )!;
+      expect(err.code, equals('NOT_FOUND'));
+      expect(err.message, equals('no'));
+      expect(err.type, equals('BOOK'));
+      expect(err.data, equals({'id': '1'}));
+      expect(err.httpStatus, equals(404));
+      expect(ArriError.fromBodyString('<html>'), isNull);
+      expect(ArriError.fromBodyString('{"message":"no"}'), isNull);
+    });
+    test('codes the client does not know are kept', () {
+      expect(
+        ArriError.fromBodyString('{"code":"MY_CODE","message":"x"}')!.code,
+        equals('MY_CODE'),
+      );
+    });
+    test('HTTP statuses map to codes', () {
+      expect(errorCodeFromHttpStatus(502), equals('UNAVAILABLE'));
+      expect(errorCodeFromHttpStatus(418), equals('UNKNOWN'));
+    });
+  });
+
+  test('defaultRpcPath()', () {
+    expect(defaultRpcPath('users.getUser'), equals('/users/get-user'));
+    expect(defaultRpcPath('tests.sendObjectWithSnakeCaseKeys'),
+        equals('/tests/send-object-with-snake-case-keys'));
+  });
+
+  group('choosing a transport', () {
+    ArriClientContext context(
+      TransportDefinitions transports, {
+      String? transport,
+      String? baseUrl = 'http://localhost:1',
+      List<RpcDispatcher> dispatchers = const [],
+    }) =>
+        ArriClientContext(
+          baseUrl: baseUrl,
+          transport: transport,
+          dispatchers: dispatchers,
+          transports: transports,
         );
-        expect(result.leftoverData, equals(""));
+
+    test("calls use the definition's first transport that carries their kind",
+        () {
+      final ctx = context({
+        'http': {
+          'supportedKinds': ['unary', 'out_stream'],
+        },
+        'ws': {'supportedKinds': everyKind},
       });
-      test("with \r\n separator", () {
-        final result =
-            parseSseEvents(standardSsePayload.join("\r\n"), (input) => input);
-        expect(result.events.length, equals(2));
-        expect(result.events[0].id, equals("1"));
-        expect(result.events[1].id, equals("2"));
-        expect(
-          result.events.every((el) =>
-              el is SseMessageEvent<String> && el.data == "hello world"),
-          equals(true),
+      expect(ctx.chooseTransport(RpcKind.unary, 'a'), equals('http'));
+      expect(ctx.chooseTransport(RpcKind.outStream, 'a'), equals('http'));
+      expect(ctx.chooseTransport(RpcKind.inStream, 'a'), equals('ws'));
+      expect(ctx.chooseTransport(RpcKind.duplexStream, 'a'), equals('ws'));
+    });
+    test("transports the client can't use are skipped", () {
+      final ctx = context({
+        'custom': {'supportedKinds': everyKind},
+        'ws': {'supportedKinds': everyKind},
+      });
+      expect(ctx.chooseTransport(RpcKind.unary, 'a'), equals('ws'));
+    });
+    test('a transport the caller asks for is never swapped for another', () {
+      final ctx = context(
+        {
+          'http': {
+            'supportedKinds': ['unary'],
+          },
+          'ws': {'supportedKinds': everyKind},
+        },
+        transport: 'http',
+      );
+      expect(
+        () => ctx.chooseTransport(RpcKind.inStream, 'chat.send'),
+        throwsA(
+          isA<ArriError>()
+              .having((e) => e.code, 'code', 'UNIMPLEMENTED')
+              .having(
+                (e) => e.message,
+                'message',
+                '"chat.send" is an input stream, which the server doesn\'t serve over "http". It\'s available over "ws".',
+              )
+              .having((e) => e.data, 'data', {
+            'transport': 'http',
+            'kind': 'in_stream',
+            'availableTransports': ['ws'],
+          }),
+        ),
+      );
+      expect(ctx.chooseTransport(RpcKind.inStream, 'a', 'ws'), equals('ws'));
+    });
+    test('an entry without supportedKinds is taken to carry nothing', () {
+      final ctx = context({'http': {}});
+      expect(
+        () => ctx.chooseTransport(RpcKind.unary, 'a'),
+        throwsA(
+            isA<ArriError>().having((e) => e.code, 'code', 'UNIMPLEMENTED')),
+      );
+    });
+    test("a client that can't use any transport fails when it's created", () {
+      void expectArgumentError(void Function() create, String message) =>
+          expect(
+            create,
+            throwsA(isA<ArgumentError>()
+                .having((e) => e.message, 'message', equals(message))),
+          );
+      expectArgumentError(
+        () => context({
+          'http': {'supportedKinds': everyKind},
+        }, baseUrl: null),
+        'This client can\'t use any of the server\'s transports ("http"). Set baseUrl, or pass a dispatcher for one of them in the dispatchers option.',
+      );
+      expectArgumentError(
+        () => context({}),
+        "The server's app definition lists no transports",
+      );
+      expectArgumentError(
+        () => context({
+          'http': {'supportedKinds': everyKind},
+        }, transport: 'http', baseUrl: null),
+        'The "http" transport needs a baseUrl. Set baseUrl, or pass a dispatcher for it in the dispatchers option.',
+      );
+      expectArgumentError(
+        () => context({
+          'http': {'supportedKinds': everyKind},
+        }, transport: 'ws'),
+        'The server doesn\'t offer the "ws" transport. Its app definition lists "http".',
+      );
+      expectArgumentError(
+        () => context({
+          'http': {'supportedKinds': everyKind},
+        }, transport: 'tcp'),
+        'No dispatcher for transport "tcp". Pass one in the dispatchers option.',
+      );
+    });
+    test("a call on a transport this client can't use fails with UNIMPLEMENTED",
+        () async {
+      final ctx = context({
+        'http': {'supportedKinds': everyKind},
+      });
+      await expectLater(
+        ctx.unary(stringCodec, 'a', transport: 'tcp'),
+        throwsA(isA<ArriError>()
+            .having((e) => e.code, 'code', 'UNIMPLEMENTED')
+            .having((e) => e.message, 'message',
+                'No dispatcher for transport "tcp". Pass one in the dispatchers option.')),
+      );
+    });
+    test("built-in transports the server doesn't list fail without connecting",
+        () async {
+      final ctx = context({
+        'http': {'supportedKinds': everyKind},
+      });
+      await expectLater(
+        ctx.unary(stringCodec, 'a', transport: 'ws'),
+        throwsA(
+            isA<ArriError>().having((e) => e.code, 'code', 'UNIMPLEMENTED')),
+      );
+    });
+  });
+
+  group('dispatcher setup', () {
+    test('each dispatcher gets its entry and the baseUrl', () {
+      final dispatcher = FakeDispatcher();
+      ArriClientContext(
+        baseUrl: 'http://localhost:1',
+        dispatchers: [dispatcher],
+        transports: {
+          'fake': {'supportedKinds': everyKind, 'foo': 'bar'},
+        },
+      );
+      expect(dispatcher.lastSetup!.entry!['foo'], equals('bar'));
+      expect(dispatcher.lastSetup!.baseUrl, equals('http://localhost:1'));
+    });
+    test('built-in dispatchers need an address', () {
+      expect(
+        () => ArriClientContext(
+          dispatchers: [HttpDispatcher()],
+          transports: {},
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => ArriClientContext(dispatchers: [WsDispatcher()], transports: {}),
+        throwsArgumentError,
+      );
+    });
+    test('a dispatcher can be shared by clients of the same server only', () {
+      final dispatcher = WsDispatcher();
+      ArriClientContext(
+        baseUrl: 'http://a',
+        dispatchers: [dispatcher],
+        transports: {
+          'ws': {'supportedKinds': everyKind},
+        },
+      );
+      ArriClientContext(
+        baseUrl: 'http://a',
+        dispatchers: [dispatcher],
+        transports: {
+          'ws': {'supportedKinds': everyKind},
+        },
+      );
+      expect(
+        () => ArriClientContext(
+          baseUrl: 'http://b',
+          dispatchers: [dispatcher],
+          transports: {
+          'ws': {'supportedKinds': everyKind},
+        },
+        ),
+        throwsStateError,
+      );
+    });
+    test('idleTimeout must be zero or more, or null', () {
+      expect(() => WsDispatcher(idleTimeout: Duration(seconds: -1)),
+          throwsArgumentError);
+      expect(() => HttpDispatcher(idleTimeout: Duration(seconds: -1)),
+          throwsArgumentError);
+      WsDispatcher(idleTimeout: null);
+      WsDispatcher(idleTimeout: Duration.zero);
+    });
+  });
+
+  group('unary', () {
+    test('encodes the input, decodes the output, and sends headers', () async {
+      final dispatcher = FakeDispatcher();
+      final ctx = fakeContext(
+        dispatcher,
+        headers: () async => {'x-a': '1', 'x-b': '1'},
+      );
+      final result = ctx.unary(stringCodec, 'hi', headers: {'X-B': '2'});
+      await tick();
+      final request = dispatcher.requests.single;
+      expect(utf8.decode(request.body!), equals('"hi"'));
+      expect(request.headers.toMap(), equals({'x-a': '1', 'x-b': '2'}));
+      expect(request.clientVersion, equals('1'));
+      expect(request.httpPath, equals('/rpcs/tests/echo'));
+      dispatcher.calls.single.ok('"bye"');
+      expect(await result, equals('bye'));
+    });
+    test('an output that fails to decode is INVALID_RESPONSE', () async {
+      final dispatcher = FakeDispatcher();
+      final result = fakeContext(dispatcher).unary(stringCodec, 'hi');
+      dispatcher.calls.single.ok('not json');
+      await expectLater(
+        result,
+        throwsA(
+            isA<ArriError>().having((e) => e.code, 'code', 'INVALID_RESPONSE')),
+      );
+    });
+    test('timeouts cancel the call, and a call can turn the client timeout off',
+        () async {
+      final dispatcher = FakeDispatcher();
+      final ctx = fakeContext(dispatcher, timeout: Duration(milliseconds: 20));
+      await expectLater(
+        ctx.unary(stringCodec, 'a'),
+        throwsA(isA<ArriError>().having((e) => e.code, 'code', 'TIMEOUT')),
+      );
+      expect(dispatcher.calls.single.isCancelled, isTrue);
+      final untimed = ctx.unary(stringCodec, 'a', timeout: null);
+      await Future.delayed(Duration(milliseconds: 50));
+      expect(dispatcher.calls.last.isCancelled, isFalse);
+      dispatcher.calls.last.ok('"ok"');
+      expect(await untimed, equals('ok'));
+    });
+    test('abortTrigger cancels the call and onError is not called', () async {
+      final errors = <ArriError>[];
+      final dispatcher = FakeDispatcher();
+      final ctx = fakeContext(dispatcher, onError: errors.add);
+      final abort = Completer<void>();
+      final result = ctx.unary(stringCodec, 'a', abortTrigger: abort.future);
+      abort.complete();
+      await expectLater(
+        result,
+        throwsA(isA<ArriError>().having((e) => e.code, 'code', 'CANCELLED')),
+      );
+      expect(errors, isEmpty);
+      final failing = ctx.unary(stringCodec, 'a');
+      dispatcher.calls.last.fail(const ArriError('NOT_FOUND'));
+      await expectLater(failing, throwsA(isA<ArriError>()));
+      expect(errors.map((e) => e.code), equals(['NOT_FOUND']));
+    });
+    test('CANCELLED never reaches onError, e.g. when the client is closed',
+        () async {
+      final errors = <ArriError>[];
+      final dispatcher = FakeDispatcher();
+      final ctx = fakeContext(dispatcher, onError: errors.add);
+      final unary = ctx.unary(stringCodec, 'a');
+      final input = ctx.inStream(stringCodec);
+      final output = ctx.outStream(stringCodec, 'a');
+      for (final call in dispatcher.calls) {
+        call.fail(const ArriError('CANCELLED'));
+      }
+      final isCancelled =
+          throwsA(isA<ArriError>().having((e) => e.code, 'code', 'CANCELLED'));
+      await expectLater(unary, isCancelled);
+      await expectLater(input.result, isCancelled);
+      await expectLater(output.toList(), isCancelled);
+      expect(errors, isEmpty);
+    });
+    test('a headers function that throws fails the call with CONNECTION_ERROR',
+        () async {
+      final cause = StateError('no token');
+      for (final headers in <ArriHeadersFn>[
+        () => throw cause,
+        () async => throw cause,
+      ]) {
+        final errors = <ArriError>[];
+        final dispatcher = FakeDispatcher();
+        final ctx =
+            fakeContext(dispatcher, headers: headers, onError: errors.add);
+        await expectLater(
+          ctx.unary(stringCodec, 'a'),
+          throwsA(isA<ArriError>()
+              .having((e) => e.code, 'code', 'CONNECTION_ERROR')
+              .having((e) => e.cause, 'cause', same(cause))),
         );
-        expect(result.leftoverData, equals(""));
-      });
-      test("with \r separator", () {
-        final result =
-            parseSseEvents(standardSsePayload.join("\r"), (input) => input);
-        expect(result.events.length, equals(2));
-        expect(result.events[0].id, equals("1"));
-        expect(result.events[1].id, equals("2"));
-        expect(
-          result.events.every((el) =>
-              el is SseMessageEvent<String> && el.data == "hello world"),
-          equals(true),
-        );
-        expect(result.leftoverData, equals(""));
-      });
+        expect(dispatcher.calls, isEmpty);
+        expect(errors.map((e) => e.code), equals(['CONNECTION_ERROR']));
+      }
+      // An ArriError picks its own code
+      final ctx = fakeContext(
+        FakeDispatcher(),
+        headers: () => throw const ArriError('UNAUTHENTICATED'),
+      );
+      await expectLater(
+        ctx.unary(stringCodec, 'a'),
+        throwsA(isA<ArriError>().having((e) => e.code, 'code', 'UNAUTHENTICATED')),
+      );
     });
   });
 
-  test("parsing sse messages", () {
-    final streamedTxt = """id: 1
-data: hello world
-
-id: 2
-data: hello world
-
-""";
-
-    final result = parseSseEvents(streamedTxt, (input) {
-      return input;
+  group('output streams', () {
+    test('items, lastMsgId, onOpen, then done', () async {
+      final dispatcher = FakeDispatcher();
+      var opens = 0;
+      final stream = fakeContext(dispatcher)
+          .outStream(stringCodec, 'a', onOpen: () => opens++);
+      final call = dispatcher.calls.single;
+      call.start();
+      call.data('"1"', msgId: 'a');
+      call.data('"2"', msgId: 'b');
+      call.controller.close();
+      expect(await stream.toList(), equals(['1', '2']));
+      expect(stream.lastMsgId, equals('b'));
+      expect(opens, equals(1));
     });
-
-    expect(result.events.length, equals(2));
-    expect(result.leftoverData, equals(""));
-    expect(
-      result.events.every((element) =>
-          element is SseMessageEvent<String> && element.data == "hello world"),
-      equals(true),
-    );
-  });
-
-  test("partial sse message", () {
-    final streamedTxt = """id: 1
-data: {"hello":"wo""";
-    final result = parseSseEvents(streamedTxt, (input) {
-      final data = json.decode(input);
-      if (data is Map<String, dynamic>) {
-        return data;
+    test('reconnects after UNAVAILABLE with the last msg id', () async {
+      final dispatcher = FakeDispatcher();
+      final stream = fakeContext(dispatcher).outStream(stringCodec, 'a');
+      final items = <String>[];
+      final done = Completer<void>();
+      stream.listen(items.add, onDone: done.complete);
+      dispatcher.calls.single
+        ..start()
+        ..data('"1"', msgId: '1')
+        ..fail(const ArriError('UNAVAILABLE'));
+      while (dispatcher.calls.length < 2) {
+        await Future.delayed(Duration(milliseconds: 10));
       }
-      throw Exception("Error parsing input");
+      expect(dispatcher.requests.last.lastMsgId, equals('1'));
+      dispatcher.calls.last
+        ..start()
+        ..data('"2"')
+        ..controller.close();
+      await done.future;
+      expect(items, equals(['1', '2']));
     });
-    expect(result.events.isEmpty, equals(true));
-    expect(result.leftoverData, equals("id: 1\ndata: {\"hello\":\"wo"));
-  });
-
-  test(
-    "parsing partial sse messages",
-    () {
-      var streamedTxt = """data: hello world
-
-event: message
-data: {"hello": "world"}
-
-event: ping
-data:
-
-data: {"hello":""";
-      final result = parseSseEvents(streamedTxt, (input) {
-        final data = json.decode(input);
-        if (data is Map<String, dynamic>) {
-          return data;
-        }
-        throw Exception("Unable to parse data");
-      });
-      expect(result.events.length, equals(3));
-      expect(result.leftoverData, equals("data: {\"hello\":"));
-      final msg1 = result.events[0];
-      switch (msg1) {
-        case SseRawEvent<Map<String, dynamic>>():
-          expect(msg1.data, equals("hello world"));
-          expect(msg1.id, equals(null));
-          break;
-        default:
-          throw Exception("Expected a SseRawEvent");
-      }
-      final msg2 = result.events[1];
-      switch (msg2) {
-        case SseMessageEvent<Map<String, dynamic>>():
-          expect(msg2.data["hello"], equals("world"));
-          break;
-        default:
-          throw Exception("Expected SseMessageEvent.");
-      }
-      final msg3 = result.events[2];
-      switch (msg3) {
-        case SseRawEvent<Map<String, dynamic>>():
-          expect(msg3.data, equals(""));
-          expect(msg3.event, equals("ping"));
-          break;
-        default:
-          throw Exception("Expected SseRawEvent");
-      }
-    },
-  );
-
-  // test("[ws] parsing message", () {
-  //   final input = "event: message\ndata: {\"message\": \"hello world\"}";
-  //   final message = WsEvent<ExampleMessage>.fromString(
-  //     input,
-  //     (data) => ExampleMessage.fromJson(json.decode(data)),
-  //   );
-  //   switch (message) {
-  //     case WsMessageEvent<ExampleMessage>():
-  //       expect(message.data.message, equals("hello world"));
-  //       break;
-  //     case WsErrorEvent<ExampleMessage>():
-  //       throw Exception("Should be WsMessageEvent not WsErrorEvent");
-  //     case WsRawEvent<ExampleMessage>():
-  //       throw Exception("Should be WsMessageEvent not WsRawEvent");
-  //   }
-  // });
-
-//   test("[ws] parsing error message", () {
-//     final input =
-//         "event: error\ndata: {\"code\": 1, \"message\": \"there was an error\"}";
-//     final message = WsEvent.fromString(
-//       input,
-//       (data) => null,
-//     );
-//     switch (message) {
-//       case WsMessageEvent<Null>():
-//         throw Exception("Should be WsErrorEvent not WsMessageEvent");
-//       case WsErrorEvent<Null>():
-//         expect(message.data.code, equals(1));
-//         expect(message.data.message, equals("there was an error"));
-//         break;
-//       case WsRawEvent<Null>():
-//         throw Exception("Should be WsErrorEvent not WsRawEvent");
-//     }
-//   });
-
-//   test("[ws] parsing unknown event", () {
-//     final input = "";
-//     final message = WsEvent.fromString(input, (data) => null);
-//     expect(message is WsRawEvent, equals(true));
-//   });
-
-  test("EventSource handles partial UTF-8 sequences without data loss or delays", () async {
-    final controller = StreamController<List<int>>();
-    final client = MockClient.streaming((request, bodyStream) async {
-      return http.StreamedResponse(controller.stream, 200);
+    test('other errors, or autoReconnect: false, end the stream with the error',
+        () async {
+      final dispatcher = FakeDispatcher();
+      final errors = <ArriError>[];
+      final ctx = fakeContext(dispatcher, onError: errors.add);
+      final stream = ctx.outStream(stringCodec, 'a', autoReconnect: false);
+      dispatcher.calls.single.fail(const ArriError('UNAVAILABLE'));
+      await expectLater(
+        stream.toList(),
+        throwsA(isA<ArriError>().having((e) => e.code, 'code', 'UNAVAILABLE')),
+      );
+      final other = ctx.outStream(stringCodec, 'a');
+      dispatcher.calls.last.fail(const ArriError('PERMISSION_DENIED'));
+      await expectLater(other.toList(), throwsA(isA<ArriError>()));
+      expect(dispatcher.calls, hasLength(2));
+      expect(errors.map((e) => e.code),
+          equals(['UNAVAILABLE', 'PERMISSION_DENIED']));
     });
+    test('cancel() ends the stream quietly, and breaking out cancels the call',
+        () async {
+      final dispatcher = FakeDispatcher();
+      final ctx = fakeContext(dispatcher);
+      final stream = ctx.outStream(stringCodec, 'a');
+      final items = <String>[];
+      final done = Completer<void>();
+      stream.listen((item) {
+        items.add(item);
+        stream.cancel();
+      }, onDone: done.complete);
+      dispatcher.calls.single
+        ..start()
+        ..data('"1"')
+        ..data('"2"');
+      await done.future;
+      expect(items, equals(['1']));
+      expect(dispatcher.calls.single.isCancelled, isTrue);
 
-    final messages = <String>[];
-    final errors = <ArriError>[];
-
-    final eventSource = EventSource<String>(
-      url: "http://example.com/sse",
-      httpClient: client,
-      parser: (input) => input,
-      onMessage: (msg, _) {
-        messages.add(msg);
-      },
-      onError: (err, _) {
-        errors.add(err);
-      },
-    );
-
-    // Let's send three chunks.
-    // Chunk 1 has a complete message 1, followed by a partial emoji.
-    // "id: 1\ndata: msg1\n\nid: 2\ndata: 🚀" (where the rocket emoji is split)
-    // 🚀 UTF-8 bytes: F0 9F 9A 80.
-    // Chunk 1 ends with F0 9F.
-    final chunk1Str = "id: 1\ndata: msg1\n\nid: 2\ndata: ";
-    final chunk1Bytes = [...utf8.encode(chunk1Str), 0xF0, 0x9F];
-
-    // Chunk 2 starts with 9A 80 (rest of rocket), ends the message, and then has message 3, followed by another partial emoji:
-    // "\n\nid: 3\ndata: msg2\n\nid: 4\ndata: 🚀" (where rocket is split, ending with F0 9F)
-    final chunk2StrStart = "\n\nid: 3\ndata: msg2\n\nid: 4\ndata: ";
-    final chunk2Bytes = [0x9A, 0x80, ...utf8.encode(chunk2StrStart), 0xF0, 0x9F];
-
-    // Chunk 3 has the rest of the second rocket:
-    // "\n\n"
-    final chunk3Bytes = [0x9A, 0x80, ...utf8.encode("\n\n")];
-
-    controller.add(chunk1Bytes);
-    await Future.delayed(Duration(milliseconds: 100));
-    // Without the bug, message 1 ("msg1") should be received immediately!
-    // But with the bug, it is NOT received because Chunk 1 threw a FormatException, so pendingBytes was set and it returned early.
-    expect(messages, contains("msg1"));
-
-    controller.add(chunk2Bytes);
-    await Future.delayed(Duration(milliseconds: 100));
-
-    controller.add(chunk3Bytes);
-    await Future.delayed(Duration(milliseconds: 100));
-
-    // Under the fixed code, all messages should be received successfully:
-    // 1. "msg1"
-    // 2. "🚀"
-    // 3. "msg2"
-    // 4. "🚀"
-    expect(messages, equals(["msg1", "🚀", "msg2", "🚀"]));
-    expect(errors, isEmpty);
-
-    eventSource.close();
-    await controller.close();
-  });
-}
-
-class ExampleMessage {
-  final String message;
-  const ExampleMessage({
-    required this.message,
+      final second = ctx.outStream(stringCodec, 'a');
+      dispatcher.calls.last
+        ..start()
+        ..data('"1"');
+      await for (final _ in second) {
+        break;
+      }
+      expect(dispatcher.calls.last.isCancelled, isTrue);
+    });
   });
 
-  factory ExampleMessage.fromJson(Map<String, dynamic> json) {
-    return ExampleMessage(
-      message: json["message"] is String ? json["message"] : "",
-    );
-  }
+  group('input streams', () {
+    test('send, end, result', () async {
+      final dispatcher = FakeDispatcher();
+      final call = fakeContext(dispatcher).inStream(stringCodec);
+      await call.send('a');
+      await call.send('b');
+      final result = call.end();
+      final fake = dispatcher.calls.single;
+      expect(fake.sent, equals(['"a"', '"b"']));
+      expect(fake.isEnded, isTrue);
+      fake.ok('"done"');
+      expect(await result, equals('done'));
+    });
+    test(
+        'times out if its result has not arrived, and send then fails with TIMEOUT',
+        () async {
+      final dispatcher = FakeDispatcher();
+      final call = fakeContext(dispatcher)
+          .inStream(stringCodec, timeout: Duration(milliseconds: 20));
+      await expectLater(
+        call.result,
+        throwsA(isA<ArriError>().having((e) => e.code, 'code', 'TIMEOUT')),
+      );
+    });
+  });
+
+  test('duplex streams send and receive', () async {
+    final dispatcher = FakeDispatcher();
+    final call = fakeContext(dispatcher).duplexStream(stringCodec);
+    await call.send('a');
+    final fake = dispatcher.calls.single;
+    fake
+      ..start()
+      ..data('"A"')
+      ..controller.close();
+    expect(await call.toList(), equals(['A']));
+    expect(fake.sent, equals(['"a"']));
+  });
 }

@@ -43,9 +43,9 @@ const RecursiveUnionInternal = a.recursive<RecursiveUnionInternal>(
 );
 
 export default defineRpc({
-    params: RecursiveUnionInternal,
-    response: RecursiveUnionInternal,
-    async handler({ params }) {
-        return params;
+    input: RecursiveUnionInternal,
+    output: RecursiveUnionInternal,
+    async handler(input) {
+        return input;
     },
 });

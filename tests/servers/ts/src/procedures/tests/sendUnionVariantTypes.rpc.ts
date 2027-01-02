@@ -75,9 +75,9 @@ const UnionVariantTypes = a.object('UnionVariantTypes', {
 export default defineRpc({
     description:
         'Union variants of every value type, nested unions, and names that are reserved words in many languages.',
-    params: UnionVariantTypes,
-    response: UnionVariantTypes,
-    handler({ params }) {
-        return params;
+    input: UnionVariantTypes,
+    output: UnionVariantTypes,
+    handler(input) {
+        return input;
     },
 });

@@ -2,16 +2,15 @@ import { a } from '@arrirpc/schema';
 import { defineRpc } from '@arrirpc/server';
 
 export default defineRpc({
-    method: 'post',
-    params: a.object({
+    input: a.object('SayHelloParams', {
         name: a.string(),
     }),
-    response: a.object({
+    output: a.object('SayHelloResponse', {
         message: a.string(),
     }),
-    handler({ params }) {
+    handler(input) {
         return {
-            message: `Hello ${params.name}`,
+            message: `Hello ${input.name}`,
         };
     },
 });

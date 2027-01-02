@@ -29,129 +29,68 @@ export default defineConfig({
 
 ### 2) Install dependencies
 
-The generated code relies on the following dependencies:
-
-- [kotlinx.serialization](https://github.com/Kotlin/kotlinx.serialization)
-- [ktor client](https://ktor.io/docs/client-dependencies.html)
+The generated code depends on the Arri client runtime (`com.arrirpc:arri-client`, in [languages/kotlin/kotlin-client](../kotlin-client)), which brings in [ktor client](https://ktor.io/docs/client-dependencies.html) and [kotlinx.serialization](https://github.com/Kotlin/kotlinx.serialization). You also need a ktor engine, for example `io.ktor:ktor-client-cio`.
 
 ## Using the Generated Code
 
 ### Initialize the client
 
 ```kotlin
-fun main() {
-    // create a Ktor HTTP client
-    val httpClient = HttpClient() {
-        install(HttpTimeout)
-    }
-    // initialize your generated client and pass it the httpClient
+fun main() = runBlocking {
     // the client name will match whatever options you passed into your arri config
     val client = MyClient(
-        httpClient = httpClient,
-        baseUrl = "https://example.com",
-        // a function that returns a mutable map of headers
-        // this function will run before every request. Or before every reconnection in the case of SSE
-        headers = {
-            mutableMapOf(Pair("x-example-header", "<some-header-value>"))
-        }
+        ArriClientConfig(
+            baseUrl = "https://example.com",
+            // called before every call, and again before every reconnect
+            headers = { mapOf("Authorization" to "Bearer ${getToken()}") },
+        ),
     )
-    runBlocking {
-        client.someProcedure()
-    }
+    val result = client.users.getUser(GetUserParams(userId = "1"))
+    client.close()
 }
 ```
 
-The root client will be a class containing all of the services and procedures in a single class. If you only need a particular service, you can initialize just that service.
+#### Client options
+
+| Name          | Type                                   | Description                                                                                                       |
+| ------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| baseUrl       | `String`                               | Where the server is. Used by the first-party transports the app definition lists                                  |
+| transport     | `String?`                              | The transport calls use. Defaults to the first first-party transport in the app definition                        |
+| headers       | `(suspend () -> Map<String, String>)?` | Headers sent with every call. If it throws, the call fails with `CONNECTION_ERROR` (or the `ArriClientError` it threw) |
+| timeout       | `Duration?`                            | How long unary and input stream calls may take. Defaults to no timeout                                            |
+| idleTimeout   | `Duration?`                            | How long an unused connection stays open. Defaults to 60 seconds. `null` keeps it open                            |
+| autoReconnect | `Boolean`                              | Whether output streams reconnect when they drop. Defaults to `true`                                               |
+| dispatchers   | `List<RpcDispatcher>`                  | Dispatchers to use instead of the default ones, e.g. an `HttpDispatcher(httpClient = ...)`, or a custom transport |
+| onError       | `((ArriClientError) -> Unit)?`         | Called with every error a call fails with, except `CANCELLED` (which only comes from the client)                 |
+
+### Calling procedures
+
+Every procedure takes these named arguments after its input. Each defaults to the client's option of the same name:
+
+- `headers: Map<String, String>`: merged over the client's headers
+- `timeout: Duration?`: `null` turns the timeout off for this call (unary and input streams)
+- `transport: String?`: the transport to use for this call
+
+Failed calls throw an `ArriClientError`, with the error's `code`, `message` and `data`. Cancelling the calling coroutine cancels the call.
 
 ```kotlin
-val service = MyClientUsersService(
-        httpClient = httpClient,
-        baseUrl = "https://example.com",
-        headers = {
-            mutableMapOf(Pair("x-example-header", "<some-header-value>"))
-        }
-    )
+// unary
+val user = client.users.getUser(GetUserParams(userId = "1"), timeout = 5.seconds)
+
+// output stream: a cold Flow. Collecting it opens the stream, and stopping collection closes it
+client.users.watchUser(WatchUserParams(userId = "1"), onOpen = { println("open") })
+    .take(10)
+    .collect { println(it) }
+
+// input stream: sends every item of the Flow, then returns the result
+val result = client.chat.uploadMessages(messages.asFlow())
+
+// duplex stream: sends the input Flow while collecting the outputs
+val input = Channel<ChatMessage>()
+client.chat.chat(input.consumeAsFlow()).collect { println(it) }
 ```
 
-#### Client / Service Options
-
-| Name               | Type                                   | Description                                                      |
-| ------------------ | -------------------------------------- | ---------------------------------------------------------------- |
-| httpClient         | `HttpClient`                           | An instance of ktor HttpClient                                   |
-| baseUrl            | `String`                               | The base URL of the API server                                   |
-| headers            | `(() -> MutableMap<String, String>?)?` | A function that returns a map of http headers                    |
-| onError (Optional) | `((err: Exception) -> Unit)`           | A hook that fires whenever any exception is thrown by the client |
-
-### Calling Procedures
-
-#### Standard HTTP Procedures
-
-```kotlin
-runBlocking {
-    // procedure with no parameters
-    val getUsersResponse = myClient.users.getUsers()
-
-    // procedure with parameters
-    val getUserResponse = myClient.users.getUser(GetUserParams(userId = "12345"))
-}
-```
-
-#### Event Stream Procedures
-
-##### Basic Usage
-
-```kotlin
-runBlocking {
-    myClient.users.watchUserChanges(
-        onData { message ->
-            println("New message: ${message}")
-        },
-        onOpen {
-            println("Connection established")
-        }
-        onRequestError { err ->
-            println("Error connecting to server: ${err}")
-        },
-        onResponseError { err ->
-            println("Server returned an error: ${err.code} ${err.message}")
-        },
-        onClose {
-            println("Connection closed")
-        }
-    )
-}
-```
-
-##### Cancelling Requests
-
-Event stream procedures can be cancelled from inside one of the hooks by throwing a `CancellationException`
-
-```kotlin
-runBlocking {
-    myClient.users.watchUserChanges(
-        onResponseError { err ->
-            println("Server returned an error: ${err.code} ${err.message}")
-            throw CancellationException()
-        }
-    )
-}
-```
-
-You can also spawn a job and cancel that job in order to cancel the Event stream procedure from the outside
-
-```kotlin
-val job = someCoroutineScope.launch {
-    myClient.users.watchUserChanges()
-}
-job.cancel()
-```
-
-##### Other Options
-
-| Option         | Type  | Description                                                                                             |
-| -------------- | ----- | ------------------------------------------------------------------------------------------------------- |
-| bufferCapacity | Int   | Max buffer size that can be allocated towards reading messages received. Default is 1024 \* 1024 (1MB). |
-| maxBackoffTime | Long? | Max wait time between retries in milliseconds. Default is 30000ms                                       |
+Output streams reconnect with backoff when the connection drops, resuming after the last item they received (`lastMsgId`). Pass `autoReconnect = false` to surface the error instead, or `lastMsgId` to resume from a known item. Input and duplex streams never reconnect.
 
 ### Using Arri Models
 

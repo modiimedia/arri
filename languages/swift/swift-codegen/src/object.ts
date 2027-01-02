@@ -25,17 +25,12 @@ export function swiftObjectFromSchema(
         canBeQueryString: false,
         hasRequiredRef: context.containsRequiredRef[typeName] ?? false,
         fromJsonTemplate(input, target) {
-            if (context.isOptional) {
-                return `         if ${input}.exists() {
-                    ${target} = ${prefixedTypeName}(json: ${input})
+            if (isNullable) {
+                return `        if let __json = ${input}, case .object = __json {
+                    ${target} = ${prefixedTypeName}(json: __json)
                 }`;
             }
-            if (schema.isNullable) {
-                return `        if ${input}.dictionary != nil {
-                    ${target} = ${prefixedTypeName}(json: ${input})
-                }`;
-            }
-            return `        ${target} = ${prefixedTypeName}(json: ${input})`;
+            return `        ${target} = ${prefixedTypeName}(json: ${input} ?? .null)`;
         },
         toJsonTemplate(input, target) {
             if (context.isOptional) {
@@ -69,7 +64,6 @@ export function swiftObjectFromSchema(
     if (context.generatedTypes.includes(typeName)) {
         return result;
     }
-    const fieldNames: string[] = [];
     const fieldNameParts: string[] = [];
     const initArgParts: string[] = [];
     const initBodyParts: string[] = [];
@@ -81,12 +75,10 @@ export function swiftObjectFromSchema(
     const subContent: string[] = [];
     let numKeys = 0;
     let canBeQueryString = false;
-    let hasRecursiveSubType = false;
     if (context.discriminatorKey && context.discriminatorValue) {
         numKeys++;
         canBeQueryString = true;
         const discriminatorKey = validSwiftKey(context.discriminatorKey);
-        fieldNames.push(discriminatorKey);
         fieldNameParts.push(
             `    let ${discriminatorKey}: String = "${context.discriminatorValue}"`,
         );
@@ -113,15 +105,14 @@ export function swiftObjectFromSchema(
             context.containsRequiredRef[typeName] = true;
             result.hasRequiredRef = true;
         }
-        if (isSchemaFormRef(subSchema)) {
-            hasRecursiveSubType = true;
-        }
+        // refs are how a model contains itself, so they're stored in a box
+        const boxed = isSchemaFormRef(subSchema) ? '@ArriBox ' : '';
         if (subType.canBeQueryString) canBeQueryString = true;
         const fieldName = validSwiftKey(key);
-        fieldNames.push(fieldName);
-        if (subType.defaultValue) {
+        const defaultValue = subType.defaultValue || (boxed ? 'nil' : '');
+        if (defaultValue) {
             fieldNameParts.push(
-                `${codeComments(subSchema, '    ')}    public var ${fieldName}: ${subType.typeName} = ${subType.defaultValue}`,
+                `${codeComments(subSchema, '    ')}    ${boxed}public var ${fieldName}: ${subType.typeName} = ${defaultValue}`,
             );
         } else {
             fieldNameParts.push(
@@ -181,14 +172,13 @@ export function swiftObjectFromSchema(
             containsRequiredRef: context.containsRequiredRef,
         });
         if (subType.content) subContent.push(subType.content);
-        if (isSchemaFormRef(subSchema)) {
-            hasRecursiveSubType = true;
-        }
+        const boxed = isSchemaFormRef(subSchema);
         if (subType.canBeQueryString) canBeQueryString = true;
         const fieldName = validSwiftKey(key);
-        fieldNames.push(fieldName);
         fieldNameParts.push(
-            `${codeComments(subSchema, '    ')}    public var ${fieldName}: ${subType.typeName}`,
+            boxed
+                ? `${codeComments(subSchema, '    ')}    @ArriBox public var ${fieldName}: ${subType.typeName} = nil`
+                : `${codeComments(subSchema, '    ')}    public var ${fieldName}: ${subType.typeName}`,
         );
         initArgParts.push(`        ${fieldName}: ${subType.typeName}`);
         initBodyParts.push(`            self.${fieldName} = ${fieldName}`);
@@ -241,31 +231,19 @@ export function swiftObjectFromSchema(
         }
         numOptionalKeys++;
     }
-    const declaration = hasRecursiveSubType ? `final class` : 'struct';
-    const initPrefix = hasRecursiveSubType ? `public required` : `public`;
-    const initJsonStringPrefix = hasRecursiveSubType
-        ? `public required convenience`
-        : `public`;
-    let equalsPart = '';
-    if (hasRecursiveSubType) {
-        equalsPart = `public static func == (lhs: ${prefixedTypeName}, rhs: ${prefixedTypeName}) -> Bool {
-            return
-${fieldNames.map((field) => `               lhs.${field} == rhs.${field}`).join(' &&\n')}
-        }`;
-    }
     const hasProperties = initArgParts.length > 0;
-    result.content = `${codeComments(schema)}public ${declaration} ${prefixedTypeName}: ArriClientModel {
+    result.content = `${codeComments(schema)}public struct ${prefixedTypeName}: ArriClientModel {
 ${fieldNameParts.join('\n')}
-    ${initPrefix} init(
+    public init(
 ${initArgParts.join(',\n')}
     ) {
 ${initBodyParts.join('\n')}
     }
-    ${hasProperties ? `${initPrefix} init() {}` : ''}
-    ${initPrefix} init(json: JSON) {
+    ${hasProperties ? `public init() {}` : ''}
+    public init(json: JSON) {
 ${initFromJsonParts.join('\n')}
     }
-    ${initJsonStringPrefix} init(JSONData: Data) {
+    public init(JSONData: Data) {
         do {
             let json = try JSON(data: JSONData)
             self.init(json: json)
@@ -274,9 +252,9 @@ ${initFromJsonParts.join('\n')}
             self.init()
         }
     }
-    ${initJsonStringPrefix} init(JSONString: String) {
+    public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \\(error)")
@@ -301,7 +279,6 @@ ${cloneBodyParts.join('\n')}
 ${cloneFieldParts.join(',\n')}
         )
     }
-    ${equalsPart}
 }
     
 ${subContent.join('\n')}`;

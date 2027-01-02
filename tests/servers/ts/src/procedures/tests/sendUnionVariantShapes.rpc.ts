@@ -54,9 +54,9 @@ const UnionVariantShapes = a.object('UnionVariantShapes', {
 export default defineRpc({
     description:
         'Union variants with no fields, only optional fields, a mix of required, optional, and nullable fields, and nested fields.',
-    params: UnionVariantShapes,
-    response: UnionVariantShapes,
-    handler({ params }) {
-        return params;
+    input: UnionVariantShapes,
+    output: UnionVariantShapes,
+    handler(input) {
+        return input;
     },
 });

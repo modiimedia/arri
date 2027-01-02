@@ -16,17 +16,10 @@ export function swiftStringFromSchema(
         canBeQueryString: true,
         hasRequiredRef: false,
         fromJsonTemplate(input, target) {
-            if (context.isOptional) {
-                return `        if ${input}.exists() {
-            ${target} = ${input}.string    
-        }`;
+            if (isNullable) {
+                return `        ${target} = ${input}?.string`;
             }
-            if (schema.isNullable) {
-                return `        if ${input}.string != nil {
-            ${target} = ${input}.string
-        }`;
-            }
-            return `        ${target} = ${input}.string ?? ""`;
+            return `        ${target} = ${input}?.string ?? ""`;
         },
         toJsonTemplate(input, target) {
             if (context.isOptional) {
@@ -74,17 +67,10 @@ export function swiftBooleanFromSchema(
         canBeQueryString: true,
         hasRequiredRef: false,
         fromJsonTemplate(input, target) {
-            if (context.isOptional) {
-                return `        if ${input}.exists() {
-                    ${target} = ${input}.bool
-                }`;
+            if (isNullable) {
+                return `        ${target} = ${input}?.bool`;
             }
-            if (schema.isNullable) {
-                return `        if ${input}.bool != nil {
-                    ${target} = ${input}.bool
-                }`;
-            }
-            return `        ${target} = ${input}.bool ?? false`;
+            return `        ${target} = ${input}?.bool ?? false`;
         },
         toJsonTemplate(input, target) {
             if (context.isOptional) {
@@ -132,17 +118,10 @@ export function swiftTimestampFromSchema(
         canBeQueryString: true,
         hasRequiredRef: false,
         fromJsonTemplate(input, target) {
-            if (context.isOptional) {
-                return `        if ${input}.exists() {
-                    ${target} = parseDate(${input}.string ?? "")
-                }`;
+            if (isNullable) {
+                return `        ${target} = ${input}?.string.flatMap { parseDate($0) }`;
             }
-            if (schema.isNullable) {
-                return `        if ${input}.string != nil {
-                    ${target} = parseDate(${input}.string ?? "")
-                }`;
-            }
-            return `        ${target} = parseDate(${input}.string ?? "") ?? ${defaultValue}`;
+            return `        ${target} = ${input}?.string.flatMap { parseDate($0) } ?? ${defaultValue}`;
         },
         toJsonTemplate(input, target) {
             if (context.isOptional) {
@@ -191,17 +170,10 @@ export function swiftNumberFromSchema(
         canBeQueryString: true,
         hasRequiredRef: false,
         fromJsonTemplate(input, target) {
-            if (context.isOptional) {
-                return `        if ${input}.exists() {
-                    ${target} = ${input}.${jsonAccessor}
-                }`;
+            if (isNullable) {
+                return `        ${target} = ${input}?.${jsonAccessor}`;
             }
-            if (schema.isNullable) {
-                return `        if ${input}.${jsonAccessor} != nil {
-                    ${target} = ${input}.${jsonAccessor}
-                }`;
-            }
-            return `        ${target} = ${input}.${jsonAccessor} ?? ${defaultValue}`;
+            return `        ${target} = ${input}?.${jsonAccessor} ?? ${defaultValue}`;
         },
         toJsonTemplate(input, target) {
             if (context.isOptional) {
@@ -248,17 +220,10 @@ export function swiftLargeIntFromSchema(
         canBeQueryString: true,
         hasRequiredRef: false,
         fromJsonTemplate(input, target) {
-            if (context.isOptional) {
-                return `        if ${input}.exists() {
-                    ${target} = ${typeName}(${input}.string ?? "0")
-                }`;
+            if (isNullable) {
+                return `        ${target} = ${input}?.string.flatMap { ${typeName}($0) }`;
             }
-            if (schema.isNullable) {
-                return `        if ${input}.string != nil {
-                    ${target} = ${typeName}(${input}.string ?? "0")
-                }`;
-            }
-            return `        ${target} = ${typeName}(${input}.string ?? "0") ?? 0`;
+            return `        ${target} = ${input}?.string.flatMap { ${typeName}($0) } ?? 0`;
         },
         toJsonTemplate(input, target) {
             if (context.isOptional) {

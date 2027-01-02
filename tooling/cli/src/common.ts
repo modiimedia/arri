@@ -53,7 +53,7 @@ export function isInsideDir(dir: string, parentDir: string) {
 export async function getArriPackageMetadata() {
     const npmPackageResponse = await ofetch('https://registry.npmjs.com/arri');
     const arriInfo = a.parse(NpmRegistryPackage, npmPackageResponse);
-    if (!arriInfo.success) {
+    if (!arriInfo.ok) {
         const errors = a.errors(NpmRegistryPackage, npmPackageResponse);
         throw new ValidationException({
             message: 'Error parsing response from registry',

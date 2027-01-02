@@ -14,6 +14,17 @@ include = ["/src"]
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
+# the v2 message format, headers, procedure kinds and error codes
+arri = { path = "../rust-core", version = "0.86.2", default-features = false }
 chrono = { workspace = true }
+futures = "0.3"
+# runtime agnostic timers (timeouts, heartbeats, reconnect backoff)
+futures-timer = "3"
 reqwest = { workspace = true }
+serde = "1"
 serde_json = { workspace = true }
+tokio = { version = "1", features = ["rt", "macros", "sync"] }
+tokio-tungstenite = { version = "0.29", features = ["native-tls"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }

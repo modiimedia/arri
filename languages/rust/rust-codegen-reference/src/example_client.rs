@@ -8,126 +8,170 @@
 )]
 use arri_client::{
     chrono::{DateTime, FixedOffset},
-    parsed_arri_request,
-    reqwest::{self, Request},
-    serde_json::{self, Map},
-    sse::{parsed_arri_sse_request, ArriParsedSseRequestOptions, SseController, SseEvent},
+    serde_json::{self},
     utils::{encode_query_component, serialize_date_time, serialize_string},
-    ArriClientConfig, ArriClientService, ArriEnum, ArriError, ArriModel, ArriParsedRequestOptions,
-    EmptyArriModel, InternalArriClientConfig,
+    ArriClientConfig, ArriClientContext, ArriClientContextOptions, ArriClientError, ArriEnum,
+    ArriModel, CallOptions, DuplexStreamCall, DuplexStreamOptions, InputStreamCall,
+    OutStreamOptions, OutputStream, Procedure, TransportDefinitions,
 };
 use std::collections::{BTreeMap, HashMap};
 
+/// The app definition's `transports`
+const ARRI_TRANSPORTS: &str = r#"{"http":{"prefix":"/rpcs","supportedKinds":["unary","out_stream","in_stream","duplex_stream"]},"ws":{"path":"/rpcs/arri/ws","supportedKinds":["unary","out_stream","in_stream","duplex_stream"]}}"#;
+
+fn arri_context(config: ArriClientConfig) -> ArriClientContext {
+    ArriClientContext::new(
+        config,
+        ArriClientContextOptions {
+            client_version: Some("20".to_string()),
+            transports: ExampleClient::transports(),
+        },
+    )
+    .expect("the client could be set up")
+}
+
 #[derive(Clone)]
 pub struct ExampleClient {
-    _config: InternalArriClientConfig,
+    _ctx: ArriClientContext,
     pub books: ExampleClientBooksService,
 }
 
-impl ArriClientService for ExampleClient {
-    fn create(config: ArriClientConfig) -> Self {
+impl ExampleClient {
+    /// # Panics
+    ///
+    /// If the client can't work as configured (e.g. it has no url for its transport). Use
+    /// [`ArriClientContext::new`] and [`ExampleClient::from_context`] to handle that error instead.
+    pub fn new(config: ArriClientConfig) -> Self {
+        Self::from_context(arri_context(config))
+    }
+
+    pub fn from_context(context: ArriClientContext) -> Self {
         Self {
-            _config: InternalArriClientConfig::from(config.clone()),
-            books: ExampleClientBooksService::create(config),
+            books: ExampleClientBooksService::from_context(context.clone()),
+            _ctx: context,
         }
     }
-    fn update_headers(&self, headers: HashMap<&'static str, String>) {
-        let mut unwrapped_headers = self._config.headers.write().unwrap();
-        *unwrapped_headers = headers.clone();
-        self.books.update_headers(headers);
-    }
-}
 
-impl ExampleClient {
-    pub async fn send_object(&self, params: NestedObject) -> Result<NestedObject, ArriError> {
-        parsed_arri_request(
-            ArriParsedRequestOptions {
-                http_client: &self._config.http_client,
-                url: format!("{}/send-object", &self._config.base_url),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "20".to_string(),
-            },
-            Some(params),
-            |body| return NestedObject::from_json_string(body),
-        )
-        .await
+    /// The app definition's settings for each transport, in the server's order of preference.
+    /// Dispatchers read their entry from it.
+    pub fn transports() -> TransportDefinitions {
+        TransportDefinitions::from_json(ARRI_TRANSPORTS)
+            .expect("the app definition's transports are valid JSON")
+    }
+
+    /// Cancel every call in progress and close connections. The client can still be used
+    /// afterwards.
+    pub async fn close(&self) {
+        self._ctx.close().await
+    }
+
+    pub async fn send_object(
+        &self,
+        input: NestedObject,
+        options: CallOptions,
+    ) -> Result<NestedObject, ArriClientError> {
+        self._ctx
+            .unary::<NestedObject, NestedObject>(
+                Procedure {
+                    rpc_name: "sendObject",
+                    http_path: Some("/rpcs/send-object"),
+                },
+                input,
+                options,
+            )
+            .await
     }
 }
 
 #[derive(Clone)]
 pub struct ExampleClientBooksService {
-    _config: InternalArriClientConfig,
-}
-
-impl ArriClientService for ExampleClientBooksService {
-    fn create(config: ArriClientConfig) -> Self {
-        Self {
-            _config: InternalArriClientConfig::from(config),
-        }
-    }
-    fn update_headers(&self, headers: HashMap<&'static str, String>) {
-        let mut unwrapped_headers = self._config.headers.write().unwrap();
-        *unwrapped_headers = headers.clone();
-    }
+    _ctx: ArriClientContext,
 }
 
 impl ExampleClientBooksService {
-    /// Get a book
-    pub async fn get_book(&self, params: BookParams) -> Result<Book, ArriError> {
-        parsed_arri_request(
-            ArriParsedRequestOptions {
-                http_client: &self._config.http_client,
-                url: format!("{}/books/get-book", &self._config.base_url),
-                method: reqwest::Method::GET,
-                headers: self._config.headers.clone(),
-                client_version: "20".to_string(),
-            },
-            Some(params),
-            |body| return Book::from_json_string(body),
-        )
-        .await
+    /// # Panics
+    ///
+    /// If the client can't work as configured (e.g. it has no url for its transport). Use
+    /// [`ArriClientContext::new`] and [`ExampleClientBooksService::from_context`] to handle that error instead.
+    pub fn new(config: ArriClientConfig) -> Self {
+        Self::from_context(arri_context(config))
     }
+
+    pub fn from_context(context: ArriClientContext) -> Self {
+        Self { _ctx: context }
+    }
+
+    /// Get a book
+    pub async fn get_book(
+        &self,
+        input: BookParams,
+        options: CallOptions,
+    ) -> Result<Book, ArriClientError> {
+        self._ctx
+            .unary::<BookParams, Book>(
+                Procedure {
+                    rpc_name: "books.getBook",
+                    http_path: Some("/rpcs/books/get-book"),
+                },
+                input,
+                options,
+            )
+            .await
+    }
+
     /// Create a book
     #[deprecated]
-    pub async fn create_book(&self, params: Book) -> Result<Book, ArriError> {
-        parsed_arri_request(
-            ArriParsedRequestOptions {
-                http_client: &self._config.http_client,
-                url: format!("{}/books/create-book", &self._config.base_url),
-                method: reqwest::Method::POST,
-                headers: self._config.headers.clone(),
-                client_version: "20".to_string(),
-            },
-            Some(params),
-            |body| return Book::from_json_string(body),
-        )
-        .await
-    }
-    #[deprecated]
-    pub async fn watch_book<OnEvent>(
+    pub async fn create_book(
         &self,
-        params: BookParams,
-        on_event: &mut OnEvent,
-        max_retry_count: Option<u64>,
-        max_retry_interval: Option<u64>,
-    ) where
-        OnEvent: FnMut(SseEvent<Book>, &mut SseController) + std::marker::Send + std::marker::Sync,
-    {
-        parsed_arri_sse_request(
-            ArriParsedSseRequestOptions {
-                client: &self._config.http_client,
-                url: format!("{}/books/watch-book", &self._config.base_url),
-                method: reqwest::Method::GET,
-                headers: self._config.headers.clone(),
-                client_version: "20".to_string(),
-                max_retry_count,
-                max_retry_interval,
+        input: Book,
+        options: CallOptions,
+    ) -> Result<Book, ArriClientError> {
+        self._ctx
+            .unary::<Book, Book>(
+                Procedure {
+                    rpc_name: "books.createBook",
+                    http_path: Some("/rpcs/books/create-book"),
+                },
+                input,
+                options,
+            )
+            .await
+    }
+
+    #[deprecated]
+    pub fn watch_book(&self, input: BookParams, options: OutStreamOptions) -> OutputStream<Book> {
+        self._ctx.out_stream::<BookParams, Book>(
+            Procedure {
+                rpc_name: "books.watchBook",
+                http_path: Some("/rpcs/books/watch-book"),
             },
-            Some(params),
-            on_event,
+            input,
+            options,
         )
-        .await;
+    }
+
+    /// Upload books one at a time
+    pub fn upload_books(&self, options: CallOptions) -> InputStreamCall<Book, ()> {
+        self._ctx.in_stream(
+            Procedure {
+                rpc_name: "books.uploadBooks",
+                http_path: Some("/rpcs/books/upload-books"),
+            },
+            options,
+        )
+    }
+
+    pub fn create_connection(
+        &self,
+        options: DuplexStreamOptions,
+    ) -> DuplexStreamCall<BookParams, Book> {
+        self._ctx.duplex_stream(
+            Procedure {
+                rpc_name: "books.createConnection",
+                http_path: Some("/rpcs/books/create-connection"),
+            },
+            options,
+        )
     }
 }
 

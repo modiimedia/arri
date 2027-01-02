@@ -82,17 +82,12 @@ function unionEnumProperty(
         canBeQueryString: false,
         hasRequiredRef: !isNullable && isRecursiveSchema(schema),
         fromJsonTemplate(input, target, _) {
-            if (context.isOptional) {
-                return `        if ${input}.exists() {
-                    ${target} = ${prefixedTypeName}(json: ${input})
+            if (isNullable) {
+                return `        if let __json = ${input}, case .object = __json {
+                    ${target} = ${prefixedTypeName}(json: __json)
                 }`;
             }
-            if (schema.isNullable) {
-                return `        if ${input}.dictionary != nil {
-                    ${target} = ${prefixedTypeName}(json: ${input})
-                }`;
-            }
-            return `        ${target} = ${prefixedTypeName}(json: ${input})`;
+            return `        ${target} = ${prefixedTypeName}(json: ${input} ?? .null)`;
         },
         toJsonTemplate(input, target) {
             if (context.isOptional) {
@@ -131,7 +126,7 @@ const jsonStringInitializers = `    public init(JSONData: Data) {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \\(error)")
@@ -193,7 +188,7 @@ ${parts.map((part) => `${codeComments(variants[part.tagValue]!, '    ')}    case
         self = .${fallbackPart.caseName}(${fallbackPart.typeName}())
     }
     public init(json: JSON) {
-        let __tag = json["${tagKey}"].string ?? ""
+        let __tag = json["${tagKey}"]?.string ?? ""
         switch (__tag) {
 ${parts
     .map(
@@ -298,7 +293,7 @@ function swiftWrappedUnionFromSchema(
                 self = .${part.caseName}(__variantValue)`;
     let fromJsonBody: string;
     if (tagKey) {
-        fromJsonBody = `        let __tag = json["${tagKey}"].string ?? ""
+        fromJsonBody = `        let __tag = json["${tagKey}"]?.string ?? ""
         switch (__tag) {
 ${parts
     .map(
@@ -317,7 +312,7 @@ ${fromJsonCase(part)}
                 (
                     part,
                     index,
-                ) => `        ${index > 0 ? '} else ' : ''}if json["${part.key}"].exists() {
+                ) => `        ${index > 0 ? '} else ' : ''}if json["${part.key}"] != nil {
 ${fromJsonCase(part)}`,
             )
             .join('\n')}

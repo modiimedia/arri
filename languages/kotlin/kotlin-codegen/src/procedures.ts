@@ -1,11 +1,9 @@
 import {
-    type HttpRpcDefinition,
     isRpcDefinition,
     isServiceDefinition,
     pascalCase,
     type RpcDefinition,
     type ServiceDefinition,
-    type WsRpcDefinition,
 } from '@arrirpc/codegen-utils';
 
 import {
@@ -16,34 +14,25 @@ import {
     kotlinIdentifier,
 } from './_common';
 
+/**
+ * The name of the property generated clients and services keep their `ArriClientContext` in.
+ * Prefixed so it can't collide with a procedure or service name.
+ */
+export const CONTEXT_PROPERTY = '__context';
+
 export function kotlinProcedureFromSchema(
     schema: RpcDefinition,
     context: CodegenContext,
 ): string {
-    switch (schema.transport) {
-        case 'http':
-            return kotlinHttpRpcFromSchema(schema, context);
-        case 'ws':
-            return kotlinWsRpcFromSchema(schema, context);
-        default:
-            console.warn(
-                `[codegen-kotlin] Unknown transport type "${schema.transport}". Skipping "${context.instancePath}".`,
-            );
-            return '';
-    }
-}
-
-export function kotlinHttpRpcFromSchema(
-    schema: HttpRpcDefinition,
-    context: CodegenContext,
-): string {
     const name = getProcedureName(context);
-    const params = schema.params
-        ? kotlinClassName(`${context.typePrefix}_${schema.params}`)
+    const input = schema.input
+        ? kotlinClassName(`${context.typePrefix}_${schema.input}`)
         : undefined;
-    const response = schema.response
-        ? kotlinClassName(`${context.typePrefix}_${schema.response}`)
+    const output = schema.output
+        ? kotlinClassName(`${context.typePrefix}_${schema.output}`)
         : undefined;
+    const inputType = input ?? 'Unit';
+    const outputType = output ?? 'Unit';
     const codeComment = getCodeComment(
         {
             description: schema.description,
@@ -52,73 +41,86 @@ export function kotlinHttpRpcFromSchema(
         '',
         'method',
     );
-
-    if (schema.isEventStream) {
-        return `${codeComment}suspend fun ${name}(
-    ${params ? `params: ${params},\n    ` : ''}lastEventId: String? = null,
-    bufferCapacity: Int = 1024 * 1024,
-    onOpen: ((response: HttpResponse) -> Unit) = {},
-    onClose: (() -> Unit) = {},
-    onRequestError: ((error: Exception) -> Unit) = {},
-    onResponseError: ((error: ${context.clientName}Error) -> Unit) = {},
-    onData: ((${response ? `data: ${response}` : ''}) -> Unit) = {},
-    maxBackoffTime: Long? = null,
-): Unit {
-    __handleSseRequest(
-        httpClient = httpClient,
-        url = "$baseUrl${schema.path}",
-        method = HttpMethod.${pascalCase(schema.method, { normalize: true })},
-        params = ${params ? 'params' : 'null'},
-        headers = headers,
-        backoffTime = 0,
-        maxBackoffTime = maxBackoffTime ?: 30000L,
-        lastEventId = lastEventId,
-        bufferCapacity = bufferCapacity,
-        onOpen = onOpen,
-        onClose = onClose,
-        onError = onError,
-        onRequestError = onRequestError,
-        onResponseError = onResponseError,
-        onData = { str ->
-            ${response ? `val data = ${response}.fromJson(str)\n            ` : ''}onData(${response ? 'data' : ''})
-        }
-    )
-}`;
+    const codecFields = [
+        `rpcName = ${kotlinString(getRpcName(context))},`,
+        `httpPath = ${schema.httpPath ? kotlinString(schema.httpPath) : 'null'},`,
+        input
+            ? `encodeInput = { it.toJson().encodeToByteArray() },`
+            : `encodeInput = { null },`,
+        output
+            ? `decodeOutput = { ${output}.fromJson(it?.decodeToString() ?: "") },`
+            : `decodeOutput = {},`,
+    ];
+    const codec = `ProcedureCodec<${inputType}, ${outputType}>(
+        ${codecFields.join('\n        ')}
+    )`;
+    const ctx = CONTEXT_PROPERTY;
+    const headersParam = `headers: Map<String, String> = emptyMap(),`;
+    const timeoutParam = `timeout: Duration? = ${ctx}.config.timeout,`;
+    const transportParam = `transport: String? = ${ctx}.config.transport,`;
+    const onOpenParam = `onOpen: (() -> Unit)? = null,`;
+    switch (schema.kind) {
+        case 'unary':
+            return `${codeComment}suspend fun ${name}(
+    ${input ? `input: ${input},\n    ` : ''}${headersParam}
+    ${timeoutParam}
+    ${transportParam}
+): ${outputType} = ${ctx}.unary(
+    ${codec},
+    ${input ? 'input' : 'Unit'},
+    headers = headers,
+    timeout = timeout,
+    transport = transport,
+)`;
+        case 'out_stream':
+            return `${codeComment}fun ${name}(
+    ${input ? `input: ${input},\n    ` : ''}${headersParam}
+    ${transportParam}
+    lastMsgId: String? = null,
+    autoReconnect: Boolean = ${ctx}.config.autoReconnect,
+    ${onOpenParam}
+): OutputStream<${outputType}> = ${ctx}.outStream(
+    ${codec},
+    ${input ? 'input' : 'Unit'},
+    headers = headers,
+    transport = transport,
+    lastMsgId = lastMsgId,
+    autoReconnect = autoReconnect,
+    onOpen = onOpen,
+)`;
+        case 'in_stream':
+            return `${codeComment}suspend fun ${name}(
+    input: Flow<${inputType}>,
+    ${headersParam}
+    ${timeoutParam}
+    ${transportParam}
+): ${outputType} = ${ctx}.inStream(
+    ${codec},
+    input,
+    headers = headers,
+    timeout = timeout,
+    transport = transport,
+)`;
+        case 'duplex_stream':
+            return `${codeComment}fun ${name}(
+    input: Flow<${inputType}>,
+    ${headersParam}
+    ${transportParam}
+    ${onOpenParam}
+): OutputStream<${outputType}> = ${ctx}.duplexStream(
+    ${codec},
+    input,
+    headers = headers,
+    transport = transport,
+    onOpen = onOpen,
+)`;
+        default:
+            schema.kind satisfies never;
+            console.warn(
+                `[codegen-kotlin] Unknown procedure kind "${(schema as RpcDefinition).kind}". Skipping "${context.instancePath}".`,
+            );
+            return '';
     }
-    const headingCheck = `if (response.headers["Content-Type"] != "application/json") {
-            throw ${context.clientName}Error(
-                code = 0,
-                errorMessage = "Expected server to return Content-Type \\"application/json\\". Got \\"\${response.headers["Content-Type"]}\\"",
-                data = JsonPrimitive(response.bodyAsText()),
-                stack = null,
-            )
-        }
-        `;
-    return `${codeComment}suspend fun ${name}(${params ? `params: ${params}` : ''}): ${response ?? 'Unit'} {
-    try {
-        val response = __prepareRequest(
-            client = httpClient,
-            url = "$baseUrl${schema.path}",
-            method = HttpMethod.${pascalCase(schema.method, { normalize: true })},
-            params = ${params ? 'params' : null},
-            headers = headers?.invoke(),
-        ).execute()
-        ${response ? headingCheck : ''}if (response.status.value in 200..299) {
-            return${response ? ` ${response}.fromJson(response.bodyAsText())` : ''}
-        }
-        throw ${context.clientName}Error.fromJson(response.bodyAsText())
-    } catch (e: Exception) {
-        onError(e)
-        throw e
-    }
-}`;
-}
-
-export function kotlinWsRpcFromSchema(
-    _schema: WsRpcDefinition,
-    _context: CodegenContext,
-): string {
-    return '';
 }
 
 export interface KotlinService {
@@ -162,12 +164,7 @@ export function kotlinServiceFromSchema(
     }
     return {
         name,
-        content: `class ${name}(
-    private val httpClient: HttpClient,
-    private val baseUrl: String,
-    private val headers: __${context.clientName}HeadersFn,
-    private val onError: ((err: Exception) -> Unit) = {},
-) {
+        content: `class ${name} internal constructor(private val ${CONTEXT_PROPERTY}: ArriClientContext) {
     ${indentTail(procedureParts.join('\n\n'), 4)}
 }${subServiceParts.length ? `\n\n${subServiceParts.join('\n\n')}` : ''}`,
     };
@@ -177,12 +174,7 @@ export function kotlinSubServiceField(
     key: string,
     serviceName: string,
 ): string {
-    return `val ${key}: ${serviceName} = ${serviceName}(
-    httpClient = httpClient,
-    baseUrl = baseUrl,
-    headers = headers,
-    onError = onError,
-)`;
+    return `val ${key}: ${serviceName} = ${serviceName}(${CONTEXT_PROPERTY})`;
 }
 
 export function getProcedureName(context: CodegenContext): string {
@@ -190,7 +182,24 @@ export function getProcedureName(context: CodegenContext): string {
     return kotlinIdentifier(name);
 }
 
+/**
+ * The procedure's full name, as the server knows it
+ */
+export function getRpcName(context: CodegenContext): string {
+    return context.rpcNamePrefix
+        ? `${context.rpcNamePrefix}.${context.instancePath}`
+        : context.instancePath;
+}
+
 export function getServiceName(context: CodegenContext): string {
     const name = pascalCase(context.instancePath.split('.').join('_'));
     return `${context.clientName}${name}Service`;
+}
+
+/**
+ * A Kotlin string literal. JSON string escapes are valid Kotlin escapes, except that `$` starts a
+ * template in Kotlin.
+ */
+export function kotlinString(value: string): string {
+    return JSON.stringify(value).replace(/\$/g, '\\$');
 }

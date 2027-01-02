@@ -1,48 +1,26 @@
 import { a } from '@arrirpc/schema';
-import { ArriRouter, defineRpc, defineService } from '@arrirpc/server';
+import { defineRpc, defineService } from '@arrirpc/server';
 
-export const manualRouter = new ArriRouter();
 const DefaultPayload = a.object('DefaultPayload', {
     message: a.string(),
 });
 
-manualRouter.route({
-    path: '/routes/hello-world',
-    method: ['get', 'post'],
-    handler(_) {
-        return `hello world`;
-    },
-});
-
+/**
+ * Registered by hand rather than discovered from a .rpc.ts file
+ */
 export const manualTestService = defineService('tests.nested', {
-    emptyParamsGetRequest: defineRpc({
-        method: 'get',
-        params: undefined,
-        response: DefaultPayload,
+    emptyParamsRequest: defineRpc({
+        input: undefined,
+        output: DefaultPayload,
         handler() {
             return {
                 message: 'ok',
             };
         },
     }),
-    emptyParamsPostRequest: defineRpc({
-        params: undefined,
-        response: DefaultPayload,
-        handler() {
-            return {
-                message: 'ok',
-            };
-        },
-    }),
-    emptyResponseGetRequest: defineRpc({
-        method: 'get',
-        params: DefaultPayload,
-        response: undefined,
-        handler() {},
-    }),
-    emptyResponsePostRequest: defineRpc({
-        params: DefaultPayload,
-        response: undefined,
+    emptyResponseRequest: defineRpc({
+        input: DefaultPayload,
+        output: undefined,
         handler() {},
     }),
 });

@@ -11,7 +11,6 @@ const prettierConfig = JSON.parse(
 export default defineConfig({
     server: servers.tsServer({
         serverEntry: 'server.ts',
-        http2: true,
         port: 2020,
     }),
     generators: [

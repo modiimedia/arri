@@ -1,217 +1,206 @@
-_This is a work in progress_
-
 # Arri App Definition
 
-This documents defines the app definition specification for Arri RPC. The current schema version is 0.0.9.
+This document specifies the Arri app definition. The current schema version is `0.1.0`.
+
+The definition format is still evolving (see [#219](https://github.com/modiimedia/arri/issues/219)), and the schema version changes whenever it does.
 
 ## Table of Contents
 
 - [Overview](#overview)
+- [Key Order](#key-order)
 - [Fields](#fields)
+    - [Info Object](#info-object)
+    - [Transports Object](#transports-object)
+    - [Procedures Object](#procedures-object)
+    - [Definitions Object](#definitions-object)
 - [Complete Example](#complete-example)
 
 ## Overview
 
-Arri RPC is a simple RPC protocol based on HTTP and JSON. The Arri app definition is a JSON document that is used to automatically generate clients in various languages to communicate with an Arri RPC server.
+An app definition is a JSON document that describes an [Arri RPC](/specifications/arri_rpc.md) server: its procedures, the types they send and receive, and the transports it can be reached over. Client generators read it to generate clients, and servers serve it through the built-in `arri.describe` procedure.
+
+Procedures and types don't depend on the transport. Everything a particular transport's clients need to know (paths, limits) is in [`transports`](#transports-object).
+
+## Key Order
+
+The order of keys in an object is significant: [`transports`](#transports-object) lists the server's transports in its order of preference, and generators keep the order of procedures and type properties in the code they generate. Producers must write keys in a deliberate order, and consumers must preserve the order they read them in, even though JSON itself doesn't require it.
 
 ## Fields
 
-The app definition document contains the following fields.
-
-| Field Name    | Type                                      | Required | Description                                                        |
-| ------------- | ----------------------------------------- | -------- | ------------------------------------------------------------------ |
-| schemaVersion | string                                    | TRUE     | A string indicated the version of the app definition specification |
-| info          | [Info Object](#info-object)               | FALSE    | An object containing metadata about the API                        |
-| procedures    | [Procedures Object](#procedures-object)   | TRUE     | An object containing all of the procedures available in the API    |
-| definitions   | [Definitions Object](#definitions-object) | TRUE     | An object containing all of the types returned by the API          |
+| Field Name    | Type                                      | Required | Description                                                                                                                         |
+| ------------- | ----------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| schemaVersion | string                                    | yes      | The version of this specification the definition follows (`"0.1.0"`)                                                                |
+| info          | [Info Object](#info-object)               | no       | Metadata about the API                                                                                                              |
+| externalDocs  | object                                    | no       | A link to further documentation: `url` (required) and `description`                                                                 |
+| transports    | [Transports Object](#transports-object)   | no       | The transports the server offers, in its order of preference                                                                        |
+| procedures    | [Procedures Object](#procedures-object)   | yes      | Every procedure the server serves, except [built-in procedures](/specifications/arri_rpc.md#reserved-names), which are never listed |
+| definitions   | [Definitions Object](#definitions-object) | yes      | The types procedures send and receive, and any other types generators should create                                                 |
 
 ### Info Object
 
-Info is used to communicate some metadata about the API
+| Field Name  | Type   | Required | Description                                                                                                                                            |
+| ----------- | ------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| title       | string | no       | The name of the API                                                                                                                                    |
+| description | string | no       | A description of the API                                                                                                                               |
+| version     | string | no       | The API's version. Generated clients send it with every call in the `client-version` header, so servers can tell which version a client was built from |
 
-| Field Name  | Type   | Required | Description                                                                                                                                                           |
-| ----------- | ------ | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| name        | string | false    | A string indicating the name of the server application                                                                                                                |
-| description | string | false    | A string containing a description of the server application                                                                                                           |
-| version     | string | false    | A string indicating the current client version. Arri clients will send a header `client-version` with every request they make. This field is the source of that value |
+Other string fields may be added and are ignored by consumers that don't know them.
+
+### Transports Object
+
+Keys are transport names (e.g. `http`, `ws`), matching the names servers and clients use for their transport adapters and dispatchers. Values are [transport entries](#transport-entry). Each server adapter writes its own entry. Code generators copy the whole object into generated clients unchanged, so a custom transport's settings reach its client dispatcher without generator support.
+
+The keys are in the server's order of preference. A client that isn't told which transport to use picks the first one it can use that carries the call's kind. See [Choosing a Transport](/specifications/arri_rpc.md#choosing-a-transport).
+
+A definition without `transports` describes procedures and types only, e.g. one written by hand for generating types.
+
+#### Transport Entry
+
+Every entry can have these fields. Each binding's specification defines the rest of its entry: see [HTTP](/specifications/arri_rpc_http.md) (`prefix`) and [WebSocket](/specifications/arri_rpc_ws.md) (`path`).
+
+| Field Name     | Type     | Required | Description                                                                                                                                             |
+| -------------- | -------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| supportedKinds | string[] | yes      | The [kinds](#procedure-object) of procedure the server serves over this transport. Calls of other kinds over it fail with `UNIMPLEMENTED`. Never empty. |
+
+`supportedKinds` is required even when a transport carries every kind, so each entry says exactly what it carries and there's no default to misread. It lists what is supported rather than what isn't, so a kind added to the protocol later isn't assumed to work over a transport written before it existed. Clients treat an entry without it as carrying nothing.
+
+```json
+{
+    "http": {
+        "prefix": "/rpcs",
+        "supportedKinds": ["unary", "out_stream"]
+    },
+    "ws": {
+        "path": "/rpcs/arri/ws",
+        "supportedKinds": ["unary", "out_stream", "in_stream", "duplex_stream"]
+    }
+}
+```
+
+Here the server prefers HTTP, but doesn't serve input or bidirectional streams over it (e.g. because it runs behind a load balancer without sticky sessions). Clients use HTTP for unary calls and output streams, and WebSockets for the rest.
 
 ### Procedures Object
 
-The procedures object contains all of the procedures available in the application. Keys in the object indicate the name of the procedure while the value provides information about the procedure. For example,
+Keys are procedure names, following the [procedure name rules](/specifications/arri_rpc.md#procedure-names). Dots group procedures into services: `users.getUser` and `users.createUser` become `client.users.getUser()` and `client.users.createUser()` in generated clients. Values are [procedure objects](#procedure-object).
 
-```json
-{
-    "getUser": {
-        "transport": "http",
-        "path": "/get-user",
-        "method": "get",
-        "params": "UserParams",
-        "response": "User"
-    }
-}
-```
+#### Procedure Object
 
-Tells client generators that the procedure `getUser()` can be invoked at `/get-user` using the `GET` HTTP method. It also tells us that the procedures takes `UserParams` as an input and returns `User` as an output.
+| Field Name      | Type    | Required | Description                                                                                                                                                                                   |
+| --------------- | ------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| kind            | string  | yes      | `unary` (one input, one output), `out_stream` (one input, a stream of outputs), `in_stream` (a stream of inputs, one output), or `duplex_stream` (a stream of inputs and a stream of outputs) |
+| input           | string  | no       | The name of the input type in [`definitions`](#definitions-object), or of each item of the input stream. Omitted if the procedure takes no input.                                             |
+| output          | string  | no       | The name of the output type in [`definitions`](#definitions-object), or of each item of the output stream. Omitted if the procedure returns nothing.                                          |
+| description     | string  | no       | Becomes the doc comment of the generated method                                                                                                                                               |
+| isDeprecated    | boolean | no       | Marks the procedure as deprecated                                                                                                                                                             |
+| deprecatedNote  | string  | no       | Why it's deprecated, or what to use instead                                                                                                                                                   |
+| deprecatedSince | string  | no       | The API version it was deprecated in                                                                                                                                                          |
+| httpPath        | string  | no       | The procedure's path over the [HTTP binding](/specifications/arri_rpc_http.md), including the HTTP prefix (e.g. `/rpcs/users/get-user`). Present whenever the server serves HTTP.             |
 
-Additionally keys can make use of `.` to nest procedures into services. For example,
-
-```json
-{
-    "users.getUser": {
-        "transport": "http",
-        "path": "/users/get-user",
-        "method": "get",
-        "params": "UserParams",
-        "response": "User"
-    },
-    "users.createUser": {
-        "transport": "http",
-        "path": "/users/create-user",
-        "method": "post",
-        "params": "User",
-        "response": "User"
-    }
-}
-```
-
-Tells client generators that `getUser()` and `createUser()` are functions that should be accessible under the `users` key. (Ex: `client.users.getUser()`)
-
-#### Procedure Object Properties
-
-| Property       | Type                                       | Required | Description                                                                                                                                                                                                   |
-| -------------- | ------------------------------------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| transport      | string                                     | yes      | The transport used to invoke the RPC. (Right now only `"http"` is supported natively.)                                                                                                                        |
-| path           | string                                     | yes      | URL path used to invoke the procedure                                                                                                                                                                         |
-| method         | "get", "post", "patch", "put", or "delete" | no       | HTTP method. If not present Arri will use `post` by default.                                                                                                                                                  |
-| params         | string                                     | no       | A string indicating which type from the [Definitions Object](#definitions-object) this procedure receives as an input. If not defined then the procedure will be treated as having no inputs.                 |
-| response       | string                                     | no       | A string indicating which type from the [Definitions Object](#definitions-object) this procedure returns. If not defined then the procedure will be treated as having no response.                            |
-| description    | string                                     | no       | A string that will become doc comments for this procedure when passed to the arri code generators                                                                                                             |
-| isEventStream  | boolean                                    | no       | Setting this to `true` makes this an "event stream" procedure. Meaning that the server will stream realtime events back to the client. Over HTTP Arri will make use of server sent events to accomplish this. |
-| isDeprecated   | boolean                                    | no       | Mark a procedure as deprecated                                                                                                                                                                                |
-| deprecatedNote | string                                     | no       | Add a deprecation message to the procedure (use alongside `isDeprecated`)                                                                                                                                     |
-
-#### A Note On Transports
-
-Currently Arri only supports `http` however work is being done to allow for swapping of the transport protocol. Long term, Arri plans to have first class support for HTTP and Websockets with the ability for users to use their own custom transports as desired.
+`httpPath` is the only transport-specific field on a procedure, because HTTP is the only binding that gives each procedure its own route. Clients use it instead of deriving a path from the procedure name.
 
 ### Definitions Object
 
-The definitions object contains all of the types send and receive by the application as well as any other types that the generators should create. Values are [Arri Type Definitions](/specifications/arri_type_definition.md), while keys are the type id. If a value has an id set in `metadata.id` then the key and `metadata.id` should be the same.
+Keys are type names. Values are [Arri Type Definitions](/specifications/arri_type_definition.md). If a type has `metadata.id`, it must equal its key.
 
-#### Example
+The server names every type, including ones that are anonymous in its own code (e.g. an inline input object). Generators use the names as given, adjusted only to the target language's naming conventions, so every generated client agrees on them. The TypeScript server uses `metadata.id` when a schema has one, and otherwise the procedure name followed by `Input` or `Output` in PascalCase (`users.getUser` → `UsersGetUserInput`).
 
 ```json
 {
-    "UserParams": {
+    "UsersGetUserInput": {
         "properties": {
-            "userId": {
-                "type": "string"
-            }
+            "userId": { "type": "string" }
         }
     },
     "User": {
         "properties": {
-            "id": {
-                "type": "string"
-            },
-            "name": {
-                "type": "string"
-            },
-            "isAdmin": {
-                "type": "boolean"
-            }
+            "id": { "type": "string" },
+            "name": { "type": "string" }
         },
-        "metadata": {
-            // if this is present then it should match the key above
-            "id": "User"
-        }
+        "metadata": { "id": "User" }
     }
 }
 ```
 
 ## Complete Example
 
+The definition the TypeScript server produces for three procedures, served over HTTP (with split calls turned off) and WebSockets. Empty `metadata` objects are left out.
+
 ```json
 {
-    "schemaVersion": "0.0.9",
+    "schemaVersion": "0.1.0",
     "info": {
-        "name": "My Arri Server",
-        "description": "This is a server I made using Arri RPC",
+        "title": "My API",
         "version": "12"
+    },
+    "transports": {
+        "http": {
+            "prefix": "/rpcs",
+            "supportedKinds": ["unary", "out_stream"]
+        },
+        "ws": {
+            "path": "/rpcs/arri/ws",
+            "supportedKinds": [
+                "unary",
+                "out_stream",
+                "in_stream",
+                "duplex_stream"
+            ]
+        }
     },
     "procedures": {
         "users.getUser": {
-            "transport": "http",
-            "method": "get",
-            "path": "/users/get-user",
-            "params": "GetUserParams",
-            "response": "User"
-        },
-        "users.createUser": {
-            "transport": "http",
-            "method": "post",
-            "path": "/users/create-user",
-            "params": "CreateUserParams",
-            "response": "User"
+            "kind": "unary",
+            "input": "UsersGetUserInput",
+            "output": "User",
+            "description": "Get a user by id",
+            "httpPath": "/rpcs/users/get-user"
         },
         "users.watchUser": {
-            "transport": "http",
-            "method": "post",
-            "path": "/users/watch-user",
-            "params": "WatchUserParams",
-            "response": "User",
-            "isEventStream": true
+            "kind": "out_stream",
+            "input": "UsersWatchUserInput",
+            "output": "User",
+            "httpPath": "/rpcs/users/watch-user"
+        },
+        "users.importUsers": {
+            "kind": "in_stream",
+            "input": "User",
+            "output": "UsersImportUsersOutput",
+            "isDeprecated": true,
+            "deprecatedNote": "Use users.createUsers",
+            "deprecatedSince": "11",
+            "httpPath": "/rpcs/users/import-users"
         }
     },
     "definitions": {
+        "UsersGetUserInput": {
+            "properties": {
+                "userId": { "type": "string" }
+            }
+        },
         "User": {
             "properties": {
-                "id": {
-                    "type": "string"
-                },
-                "name": {
-                    "type": "string"
-                },
-                "createdAt": {
-                    "type": "timestamp"
-                },
+                "id": { "type": "string" },
+                "name": { "type": "string" },
                 "role": {
-                    "enum": ["STANDARD", "ADMIN", "MODERATOR"],
-                    "metadata": {
-                        "id": "UserRole"
-                    }
-                }
-            }
-        },
-        "GetUserParams": {
-            "properties": {
-                "userId": {
-                    "type": "string"
-                }
-            }
-        },
-        "CreateUserParams": {
-            "properties": {
-                "name": {
-                    "type": "string"
-                }
+                    "enum": ["STANDARD", "ADMIN"],
+                    "metadata": { "id": "UserRole" }
+                },
+                "createdAt": { "type": "timestamp" }
             },
-            "optionalProperties": {
-                "role": {
-                    "enum": ["STANDARD", "ADMIN", "MODERATOR"],
-                    "metadata": {
-                        "id": "UserRole"
-                    }
-                }
+            "metadata": { "id": "User" }
+        },
+        "UsersWatchUserInput": {
+            "properties": {
+                "userId": { "type": "string" }
             }
         },
-        "WatchUserParams": {
+        "UsersImportUsersOutput": {
             "properties": {
-                "userId": {
-                    "type": "string"
-                }
+                "count": { "type": "uint32" }
             }
         }
     }
 }
 ```
+
+Clients built from it call `users.getUser` and `users.watchUser` over HTTP, and `users.importUsers` over WebSockets, since HTTP doesn't carry input streams on this server.

@@ -40,11 +40,13 @@ test('unused fn get removed by bundlers', async () => {
     ).toBe(true);
 
     expect(bundledService.includes('BookParams')).toBe(true);
-    expect(bundledService.includes('BookParamsToUrlSearchParams')).toBe(true);
+    expect(bundledService.includes('BookParamsToJsonString')).toBe(true);
+    // every call is a POST, so search params are never used
+    expect(bundledService.includes('BookParamsToUrlSearchParams')).toBe(false);
     expect(bundledService.includes('BookFromJson')).toBe(true);
     expect(bundledService.includes('BookToJsonString')).toBe(true);
     expect(bundledService.includes('BookValidate')).toBe(false); // validate is never used so it shouldn't be present
-    expect(bundledService.includes('BookParamsFromJson')).toBe(false); // BookParams is used on a get request therefore FromJson should never be used
+    expect(bundledService.includes('BookParamsFromJson')).toBe(false); // BookParams is only ever an input, so it's never decoded
     expect(bundledService.includes('Discriminator')).toBe(false);
     expect(bundledService.includes('NestedObject')).toBe(false);
 

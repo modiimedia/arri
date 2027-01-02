@@ -32,24 +32,22 @@ export function swiftDictionaryFromSchema(
         defaultValue,
         canBeQueryString: false,
         hasRequiredRef: false,
-        fromJsonTemplate(input, target, _) {
-            const mainContent = `        ${target} = Dictionary()
-            for (__key, __value) in ${input}.dictionary ?? Dictionary() {
+        fromJsonTemplate(input, target, key) {
+            const innerKey = validSwiftKey(key);
+            const mainContent = (
+                object: string,
+            ) => `        ${target} = Dictionary()
+            for (__key, __value) in ${object} {
                 var __parsedValue: ${subType.typeName}
-                ${subType.fromJsonTemplate(`__value`, `__parsedValue`, `__parsedValue`)}
+                ${subType.fromJsonTemplate(`Optional(__value)`, `__parsedValue`, `__parsedValue`)}
                 ${target}${isNullable ? '!' : ''}[__key] = __parsedValue            
             }`;
-            if (context.isOptional) {
-                return `        if ${input}.exists() {
-${mainContent}
+            if (isNullable) {
+                return `        if let __${innerKey}JsonObject = ${input}?.object {
+${mainContent(`__${innerKey}JsonObject`)}
                 }`;
             }
-            if (schema.isNullable) {
-                return `        if ${input}.dictionary != nil {
-${mainContent}
-                }`;
-            }
-            return mainContent;
+            return mainContent(`${input}?.object ?? JSONObject()`);
         },
         toJsonTemplate(input, target) {
             const mainContent = `        ${target} += "{"

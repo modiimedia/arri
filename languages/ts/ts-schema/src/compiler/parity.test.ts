@@ -224,19 +224,19 @@ describe.each([NaN, Infinity, -Infinity])('%s is not a number', (value) => {
         const Compiled = compile(Schema);
         expect(a.validate(Schema, input)).toBe(false);
         expect(Compiled.validate(input)).toBe(false);
-        expect(a.parse(Schema, input).success).toBe(false);
-        expect(Compiled.parse(input).success).toBe(false);
-        expect(a.coerce(Schema, input).success).toBe(false);
-        expect(Compiled.coerce(input).success).toBe(false);
-        expect(a.serialize(Schema, input).success).toBe(false);
-        expect(Compiled.serialize(input).success).toBe(false);
+        expect(a.parse(Schema, input).ok).toBe(false);
+        expect(Compiled.parse(input).ok).toBe(false);
+        expect(a.coerce(Schema, input).ok).toBe(false);
+        expect(Compiled.coerce(input).ok).toBe(false);
+        expect(a.serialize(Schema, input).ok).toBe(false);
+        expect(Compiled.serialize(input).ok).toBe(false);
     });
     it('is rejected as a string', () => {
         const input = `${value}`;
-        expect(a.parse(Root, input).success).toBe(false);
-        expect(compile(Root).parse(input).success).toBe(false);
-        expect(a.coerce(Property, { n: input }).success).toBe(false);
-        expect(compile(Property).coerce({ n: input }).success).toBe(false);
+        expect(a.parse(Root, input).ok).toBe(false);
+        expect(compile(Root).parse(input).ok).toBe(false);
+        expect(a.coerce(Property, { n: input }).ok).toBe(false);
+        expect(compile(Property).coerce({ n: input }).ok).toBe(false);
     });
 });
 
@@ -248,10 +248,9 @@ it('only rejects numbers that JSON cannot represent when serializing', () => {
     ];
     for (const serialize of serializers) {
         // some database drivers return numeric columns as strings
-        expect(serialize({ n: '1.5' } as any)).toEqual({
-            success: true,
-            value: '{"n":1.5}',
-        });
+        const result = serialize({ n: '1.5' } as any);
+        expect(result.ok).toBe(true);
+        expect(result.unwrap()).toBe('{"n":1.5}');
     }
-    expect(a.serialize(a.float64(), undefined as any).success).toBe(false);
+    expect(a.serialize(a.float64(), undefined as any).ok).toBe(false);
 });

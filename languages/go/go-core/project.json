@@ -1,0 +1,21 @@
+{
+  "name": "go-core",
+  "$schema": "../../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "languages/go/go-core",
+  "projectType": "library",
+  "targets": {
+    "test": {
+      "executor": "nx:run-commands",
+      "inputs": [
+        "{projectRoot}/**/*.go",
+        "{workspaceRoot}/tests/test-files/Messages.json",
+        "{workspaceRoot}/tests/test-files/messages/*.arrimsg"
+      ],
+      "options": {
+        "command": "go test ./...",
+        "cwd": "languages/go/go-core",
+        "parallel": false
+      }
+    }
+  }
+}

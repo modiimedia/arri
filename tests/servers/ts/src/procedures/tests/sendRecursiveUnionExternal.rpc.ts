@@ -30,9 +30,9 @@ const RecursiveUnionExternal = a.recursive<RecursiveUnionExternal>(
 );
 
 export default defineRpc({
-    params: RecursiveUnionExternal,
-    response: RecursiveUnionExternal,
-    async handler({ params }) {
-        return params;
+    input: RecursiveUnionExternal,
+    output: RecursiveUnionExternal,
+    async handler(input) {
+        return input;
     },
 });

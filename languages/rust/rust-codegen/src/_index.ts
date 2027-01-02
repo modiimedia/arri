@@ -45,7 +45,11 @@ import {
     rustU32FromSchema,
     rustU64FromSchema,
 } from './primitives';
-import { rustRpcFromSchema, rustServiceFromSchema } from './procedures';
+import {
+    rustRpcFromSchema,
+    rustServiceFromSchema,
+    rustServiceStruct,
+} from './procedures';
 import rustRecordFromSchema from './record';
 import rustRefFromSchema from './ref';
 import { rustUnionFromSchema } from './union';
@@ -168,7 +172,6 @@ use std::collections::{BTreeMap, HashMap};
 ${modelParts.join('\n\n')}`;
     }
     const clientName = validRustName(context.clientName);
-    const paramSuffix = subServices.length > 0 ? '.clone()' : '';
     return `#![allow(
     dead_code,
     unused_imports,
@@ -179,43 +182,50 @@ ${modelParts.join('\n\n')}`;
 )]
 use arri_client::{
     chrono::{DateTime, FixedOffset},
-    parsed_arri_request,
-    reqwest::{self, Request},
-    serde_json::{self, Map},
-    sse::{parsed_arri_sse_request, ArriParsedSseRequestOptions, SseController, SseEvent},
+    serde_json::{self},
     utils::{encode_query_component, serialize_date_time, serialize_string},
-    ArriClientConfig, ArriClientService, ArriEnum, ArriModel, ArriParsedRequestOptions,
-    ArriError, EmptyArriModel, InternalArriClientConfig,
+    ArriClientConfig, ArriClientContext, ArriClientContextOptions, ArriClientError, ArriEnum,
+    ArriModel, CallOptions, DuplexStreamCall, DuplexStreamOptions, InputStreamCall,
+    OutStreamOptions, OutputStream, Procedure, TransportDefinitions,
 };
 use std::collections::{BTreeMap, HashMap};
 
-#[derive(Clone)]
-pub struct ${clientName} {
-    _config: InternalArriClientConfig,
-${subServices.map((service) => `    pub ${service.key}: ${service.name},`).join('\n')}
+/// The app definition's \`transports\`
+const ARRI_TRANSPORTS: &str = ${rustRawString(JSON.stringify(def.transports ?? {}))};
+
+fn arri_context(config: ArriClientConfig) -> ArriClientContext {
+    ArriClientContext::new(
+        config,
+        ArriClientContextOptions {
+            client_version: ${def.info?.version ? `Some(${JSON.stringify(def.info.version)}.to_string())` : 'None'},
+            transports: ${clientName}::transports(),
+        },
+    )
+    .expect("the client could be set up")
 }
 
-impl ArriClientService for ${clientName} {
-    fn create(config: ArriClientConfig) -> Self {
-        Self {
-            _config: InternalArriClientConfig::from(config${paramSuffix}),
-${subServices.map((service, index) => `            ${service.key}: ${service.name}::create(config${index === subServices.length - 1 ? '' : '.clone()'}),`).join('\n')}
-        }
-    }
-    fn update_headers(&self, headers: HashMap<&'static str, String>) {
-       let mut unwrapped_headers = self._config.headers.write().unwrap();
-        *unwrapped_headers = headers.clone();
-${subServices.map((service, index) => `        self.${service.key}.update_headers(headers${index === subServices.length - 1 ? '' : '.clone()'});`).join('\n')}
-    }
-}
-
-impl ${clientName} {
-${rpcParts.join('\n')}
-}
+${rustServiceStruct({
+    name: clientName,
+    subServices,
+    rpcParts,
+    isRoot: true,
+    hasCloseRpc: Object.keys(services).includes('close'),
+})}
 
 ${subServiceContent.join('\n\n')}
 
 ${modelParts.join('\n\n')}`;
+}
+
+/**
+ * A raw string literal that can hold \`value\`
+ */
+function rustRawString(value: string): string {
+    let hashes = '#';
+    while (value.includes(`"${hashes}`)) {
+        hashes += '#';
+    }
+    return `r${hashes}"${value}"${hashes}`;
 }
 
 export function rustTypeFromSchema(

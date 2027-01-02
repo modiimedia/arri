@@ -26,21 +26,18 @@ test('create app definition', () => {
     const result = createAppDefinition({
         procedures: {
             sayHello: {
-                transport: 'http',
-                method: 'post',
-                path: '/say-hello',
+                kind: 'unary',
             },
             createConnection: {
-                transport: 'ws',
-                path: '/ws',
-                params: {
+                kind: 'duplex_stream',
+                input: {
                     properties: {
                         message: {
                             type: 'string',
                         },
                     },
                 },
-                response: {
+                output: {
                     properties: {
                         message: {
                             type: 'string',
@@ -49,47 +46,40 @@ test('create app definition', () => {
                 },
             },
             'utils.getSettings': {
-                transport: 'http',
-                method: 'get',
-                path: '/utils/get-settings',
-                params: SettingsParams,
-                response: Settings,
+                kind: 'unary',
+                input: SettingsParams,
+                output: Settings,
             },
         },
     });
     const expectedResult: AppDefinition = {
-        schemaVersion: '0.0.9',
+        schemaVersion: '0.1.0',
         procedures: {
             sayHello: {
-                transport: 'http',
-                method: 'post',
-                path: '/say-hello',
-                params: undefined,
-                response: undefined,
+                kind: 'unary',
+                input: undefined,
+                output: undefined,
             },
             createConnection: {
-                transport: 'ws',
-                path: '/ws',
-                params: 'CreateConnectionParams',
-                response: 'CreateConnectionResponse',
+                kind: 'duplex_stream',
+                input: 'CreateConnectionInput',
+                output: 'CreateConnectionOutput',
             },
             'utils.getSettings': {
-                transport: 'http',
-                method: 'get',
-                path: '/utils/get-settings',
-                params: 'SettingsParams',
-                response: 'Settings',
+                kind: 'unary',
+                input: 'SettingsParams',
+                output: 'Settings',
             },
         },
         definitions: {
-            CreateConnectionParams: {
+            CreateConnectionInput: {
                 properties: {
                     message: {
                         type: 'string',
                     },
                 },
             },
-            CreateConnectionResponse: {
+            CreateConnectionOutput: {
                 properties: {
                     message: {
                         type: 'string',

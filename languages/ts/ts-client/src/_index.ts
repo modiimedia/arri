@@ -1,6 +1,8 @@
+export * from './client';
+export * from './dispatcher';
+export * from './dispatcher_http';
+export * from './dispatcher_ws';
 export * from './errors';
+export * from './models';
 export * from './parsing';
-export * from './request';
-export * from './sse';
 export { matchUnion, unwrapUnion } from '@arrirpc/schema';
-export * from 'event-source-plus';

@@ -1,10 +1,17 @@
 library;
 
-export "errors.dart";
 export 'parsing.dart';
-export 'request.dart';
-export 'sse.dart';
-export 'ws.dart';
+export 'src/client.dart';
+export 'src/dispatcher.dart';
+export 'src/dispatcher_http.dart' show HttpDispatcher, defaultRpcPath;
+export 'src/dispatcher_ws.dart'
+    show WsDispatcher, WebSocketConnector, websocketSubprotocol, defaultWebsocketPath;
+export 'src/errors.dart';
+export 'src/headers.dart';
+export 'src/kinds.dart';
+export 'src/messages.dart';
+export 'src/sse.dart';
+export 'src/utils.dart' show defaultIdleTimeout, missedHeartbeatsBeforeDead;
 
 abstract class ArriModel {
   Map<String, dynamic> toJson();

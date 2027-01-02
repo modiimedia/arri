@@ -1,536 +1,383 @@
 import Foundation
 import ArriClient
 
-@available(macOS 10.15, iOS 13, tvOS 13, macCatalyst 13, *)
-public class TestClient {
-    let baseURL: String
-    let delegate: ArriRequestDelegate
-    let headers: () -> Dictionary<String, String>
-    let onError: (Error) -> Void
+public final class TestClient: Sendable {
+    /// The app definition's settings for each transport, in the server's order of preference
+    public static let transports: [ArriTransportDefinition] = [
+        ArriTransportDefinition(name: "http", json: #"{"prefix":"/rpcs","supportedKinds":["unary","out_stream","in_stream","duplex_stream"]}"#),
+        ArriTransportDefinition(name: "ws", json: #"{"path":"/rpcs/arri/ws","supportedKinds":["unary","out_stream","in_stream","duplex_stream"]}"#),
+    ]
+
+    let _ctx: ArriClientContext
     public let tests: TestClientTestsService
     public let users: TestClientUsersService
-    public init(
-        baseURL: String,
-        delegate: ArriRequestDelegate,
-        headers: @escaping () -> Dictionary<String, String>,
-        onError: @escaping ((Error) -> Void) = { _ -> Void in }
-    ) {
-        self.baseURL = baseURL
-        self.delegate = delegate
-        self.headers = headers
-        self.onError = onError
-        self.tests = TestClientTestsService(
-            baseURL: baseURL,
-            delegate: delegate,
-            headers: headers,
-            onError: onError
-        )
-        self.users = TestClientUsersService(
-            baseURL: baseURL,
-            delegate: delegate,
-            headers: headers,
-            onError: onError
-        )    
+
+    /// Throws if a dispatcher in `config.dispatchers` can't be set up
+    public convenience init(_ config: ArriClientConfig) throws {
+        self.init(context: try ArriClientContext(
+            config: config,
+            clientVersion: "10",
+            transports: TestClient.transports
+        ))
     }
 
-        
+    /// Shares the configuration and connections of another client
+    public init(context: ArriClientContext) {
+        self._ctx = context
+        self.tests = TestClientTestsService(context: context)
+        self.users = TestClientUsersService(context: context)
+    }
+
+    /// Cancels every call in progress and closes connections. The client can still be used afterwards.
+    public func close() async {
+        await self._ctx.close()
+    }
+
+
 }
 
-@available(macOS 10.15, iOS 13, tvOS 13, macCatalyst 13, *)
-public class TestClientTestsService {
-    let baseURL: String
-    let delegate: ArriRequestDelegate
-    let headers: () -> Dictionary<String, String>
-    let onError: (Error) -> Void
+public final class TestClientTestsService: Sendable {
+    let _ctx: ArriClientContext
     public let nested: TestClientTestsNestedService
-    public init(
-        baseURL: String,
-        delegate: ArriRequestDelegate,
-        headers: @escaping () -> Dictionary<String, String>,
-        onError: @escaping ((Error) -> Void) = { _ -> Void in }
-    ) {
-        self.baseURL = baseURL
-        self.delegate = delegate
-        self.headers = headers
-        self.onError = onError
-        self.nested = TestClientTestsNestedService(
-            baseURL: baseURL,
-            delegate: delegate,
-            headers: headers,
-            onError: onError
-        )    
+
+    /// Throws if a dispatcher in `config.dispatchers` can't be set up
+    public convenience init(_ config: ArriClientConfig) throws {
+        self.init(context: try ArriClientContext(
+            config: config,
+            clientVersion: "10",
+            transports: TestClient.transports
+        ))
+    }
+
+    /// Shares the configuration and connections of another client
+    public init(context: ArriClientContext) {
+        self._ctx = context
+        self.nested = TestClientTestsNestedService(context: context)
+    }
+
+    /// Responds with what the server knows about the call: its custom headers, client version, transport and connection.
+    public func callInfo(options: ArriCallOptions = ArriCallOptions()) async throws -> CallInfo {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.callInfo", httpPath: "/rpcs/tests/call-info"),
+            input: EmptyArriModel(),
+            options: options
+        )
     }
     /// If the target language supports it. Generated code should mark this procedure as deprecated.
     @available(*, deprecated)
-    public func deprecatedRpc(_ params: DeprecatedRpcParams) async throws -> () {
-        let _: EmptyArriModel = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/deprecated-rpc",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    public func deprecatedRpc(_ input: DeprecatedRpcParams, options: ArriCallOptions = ArriCallOptions()) async throws {
+        let _: EmptyArriModel = try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.deprecatedRpc", httpPath: "/rpcs/tests/deprecated-rpc"),
+            input: input,
+            options: options
         )
-        
     }
-    public func sendDiscriminatorWithEmptyObject(_ params: DiscriminatorWithEmptyObject) async throws -> DiscriminatorWithEmptyObject {
-        let result: DiscriminatorWithEmptyObject = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-discriminator-with-empty-object",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    /// Sends back every object it receives, as it receives it
+    public func echoObjectStream(options: ArriDuplexStreamOptions = ArriDuplexStreamOptions()) -> ArriDuplexStreamCall<ObjectWithEveryType, ObjectWithEveryType> {
+        return self._ctx.duplexStream(
+            ArriProcedure(rpcName: "tests.echoObjectStream", httpPath: "/rpcs/tests/echo-object-stream"),
+            options: options
         )
-        return result
     }
-    public func sendError(_ params: SendErrorParams) async throws -> () {
-        let _: EmptyArriModel = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-error",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    /// Sends back every item it receives, failing with FAILED_PRECONDITION on the first item marked fail, while the client may still be sending.
+    public func echoThenFail(options: ArriDuplexStreamOptions = ArriDuplexStreamOptions()) -> ArriDuplexStreamCall<FailingStreamItem, FailingStreamItem> {
+        return self._ctx.duplexStream(
+            ArriProcedure(rpcName: "tests.echoThenFail", httpPath: "/rpcs/tests/echo-then-fail"),
+            options: options
         )
-        
     }
-    public func sendObject(_ params: ObjectWithEveryType) async throws -> ObjectWithEveryType {
-        let result: ObjectWithEveryType = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-object",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    /// Sends back every item it receives until the input ends. Tracked by its x-tracking-id header.
+    public func echoUntilCancelled(options: ArriDuplexStreamOptions = ArriDuplexStreamOptions()) -> ArriDuplexStreamCall<EchoUntilCancelledItem, EchoUntilCancelledItem> {
+        return self._ctx.duplexStream(
+            ArriProcedure(rpcName: "tests.echoUntilCancelled", httpPath: "/rpcs/tests/echo-until-cancelled"),
+            options: options
         )
-        return result
     }
-    public func sendObjectWithKebabCaseKeys(_ params: ObjectWithKebabCaseKeys) async throws -> ObjectWithKebabCaseKeys {
-        let result: ObjectWithKebabCaseKeys = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-object-with-kebab-case-keys",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    /// Reports what happened to a tracked call's handler on the server. Tests use it to check that cancelling a call stops its handler.
+    public func getCallStatus(_ input: GetCallStatusParams, options: ArriCallOptions = ArriCallOptions()) async throws -> GetCallStatusResponse {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.getCallStatus", httpPath: "/rpcs/tests/get-call-status"),
+            input: input,
+            options: options
         )
-        return result
     }
-    public func sendObjectWithNullableFields(_ params: ObjectWithEveryNullableType) async throws -> ObjectWithEveryNullableType {
-        let result: ObjectWithEveryNullableType = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-object-with-nullable-fields",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    public func sendDiscriminatorWithEmptyObject(_ input: DiscriminatorWithEmptyObject, options: ArriCallOptions = ArriCallOptions()) async throws -> DiscriminatorWithEmptyObject {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendDiscriminatorWithEmptyObject", httpPath: "/rpcs/tests/send-discriminator-with-empty-object"),
+            input: input,
+            options: options
         )
-        return result
     }
-    public func sendObjectWithPascalCaseKeys(_ params: ObjectWithPascalCaseKeys) async throws -> ObjectWithPascalCaseKeys {
-        let result: ObjectWithPascalCaseKeys = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-object-with-pascal-case-keys",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    /// Responds with an error made from the input. Use it to test how clients surface errors.
+    public func sendError(_ input: SendErrorParams, options: ArriCallOptions = ArriCallOptions()) async throws {
+        let _: EmptyArriModel = try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendError", httpPath: "/rpcs/tests/send-error"),
+            input: input,
+            options: options
         )
-        return result
     }
-    public func sendObjectWithSnakeCaseKeys(_ params: ObjectWithSnakeCaseKeys) async throws -> ObjectWithSnakeCaseKeys {
-        let result: ObjectWithSnakeCaseKeys = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-object-with-snake-case-keys",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    public func sendObject(_ input: ObjectWithEveryType, options: ArriCallOptions = ArriCallOptions()) async throws -> ObjectWithEveryType {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendObject", httpPath: "/rpcs/tests/send-object"),
+            input: input,
+            options: options
         )
-        return result
     }
-    public func sendPartialObject(_ params: ObjectWithEveryOptionalType) async throws -> ObjectWithEveryOptionalType {
-        let result: ObjectWithEveryOptionalType = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-partial-object",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    public func sendObjectWithKebabCaseKeys(_ input: ObjectWithKebabCaseKeys, options: ArriCallOptions = ArriCallOptions()) async throws -> ObjectWithKebabCaseKeys {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendObjectWithKebabCaseKeys", httpPath: "/rpcs/tests/send-object-with-kebab-case-keys"),
+            input: input,
+            options: options
         )
-        return result
     }
-    public func sendRecursiveObject(_ params: RecursiveObject) async throws -> RecursiveObject {
-        let result: RecursiveObject = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-recursive-object",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    public func sendObjectWithNullableFields(_ input: ObjectWithEveryNullableType, options: ArriCallOptions = ArriCallOptions()) async throws -> ObjectWithEveryNullableType {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendObjectWithNullableFields", httpPath: "/rpcs/tests/send-object-with-nullable-fields"),
+            input: input,
+            options: options
         )
-        return result
     }
-    public func sendRecursiveUnionAdjacent(_ params: RecursiveUnionAdjacent) async throws -> RecursiveUnionAdjacent {
-        let result: RecursiveUnionAdjacent = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-recursive-union-adjacent",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    public func sendObjectWithPascalCaseKeys(_ input: ObjectWithPascalCaseKeys, options: ArriCallOptions = ArriCallOptions()) async throws -> ObjectWithPascalCaseKeys {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendObjectWithPascalCaseKeys", httpPath: "/rpcs/tests/send-object-with-pascal-case-keys"),
+            input: input,
+            options: options
         )
-        return result
     }
-    public func sendRecursiveUnionExternal(_ params: RecursiveUnionExternal) async throws -> RecursiveUnionExternal {
-        let result: RecursiveUnionExternal = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-recursive-union-external",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    public func sendObjectWithSnakeCaseKeys(_ input: ObjectWithSnakeCaseKeys, options: ArriCallOptions = ArriCallOptions()) async throws -> ObjectWithSnakeCaseKeys {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendObjectWithSnakeCaseKeys", httpPath: "/rpcs/tests/send-object-with-snake-case-keys"),
+            input: input,
+            options: options
         )
-        return result
     }
-    public func sendRecursiveUnionInternal(_ params: RecursiveUnionInternal) async throws -> RecursiveUnionInternal {
-        let result: RecursiveUnionInternal = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-recursive-union-internal",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    public func sendPartialObject(_ input: ObjectWithEveryOptionalType, options: ArriCallOptions = ArriCallOptions()) async throws -> ObjectWithEveryOptionalType {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendPartialObject", httpPath: "/rpcs/tests/send-partial-object"),
+            input: input,
+            options: options
         )
-        return result
     }
-    /// GET requests send params through url query params. Only internally tagged unions can be represented this way.
-    public func sendUnionInternalGetRequest(_ params: UnionInternalGetRequest) async throws -> UnionInternalGetRequest {
-        let result: UnionInternalGetRequest = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-union-internal-get-request",
-            method: "GET",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    public func sendRecursiveObject(_ input: RecursiveObject, options: ArriCallOptions = ArriCallOptions()) async throws -> RecursiveObject {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendRecursiveObject", httpPath: "/rpcs/tests/send-recursive-object"),
+            input: input,
+            options: options
         )
-        return result
+    }
+    public func sendRecursiveUnionAdjacent(_ input: RecursiveUnionAdjacent, options: ArriCallOptions = ArriCallOptions()) async throws -> RecursiveUnionAdjacent {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendRecursiveUnionAdjacent", httpPath: "/rpcs/tests/send-recursive-union-adjacent"),
+            input: input,
+            options: options
+        )
+    }
+    public func sendRecursiveUnionExternal(_ input: RecursiveUnionExternal, options: ArriCallOptions = ArriCallOptions()) async throws -> RecursiveUnionExternal {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendRecursiveUnionExternal", httpPath: "/rpcs/tests/send-recursive-union-external"),
+            input: input,
+            options: options
+        )
+    }
+    public func sendRecursiveUnionInternal(_ input: RecursiveUnionInternal, options: ArriCallOptions = ArriCallOptions()) async throws -> RecursiveUnionInternal {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendRecursiveUnionInternal", httpPath: "/rpcs/tests/send-recursive-union-internal"),
+            input: input,
+            options: options
+        )
+    }
+    /// Echoes an internally tagged union with an empty variant
+    public func sendUnionInternalGetRequest(_ input: UnionInternalGetRequest, options: ArriCallOptions = ArriCallOptions()) async throws -> UnionInternalGetRequest {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendUnionInternalGetRequest", httpPath: "/rpcs/tests/send-union-internal-get-request"),
+            input: input,
+            options: options
+        )
     }
     /// Union variants with no fields, only optional fields, a mix of required, optional, and nullable fields, and nested fields.
-    public func sendUnionVariantShapes(_ params: UnionVariantShapes) async throws -> UnionVariantShapes {
-        let result: UnionVariantShapes = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-union-variant-shapes",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    public func sendUnionVariantShapes(_ input: UnionVariantShapes, options: ArriCallOptions = ArriCallOptions()) async throws -> UnionVariantShapes {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendUnionVariantShapes", httpPath: "/rpcs/tests/send-union-variant-shapes"),
+            input: input,
+            options: options
         )
-        return result
     }
     /// Union variants of every value type, nested unions, and names that are reserved words in many languages.
-    public func sendUnionVariantTypes(_ params: UnionVariantTypes) async throws -> UnionVariantTypes {
-        let result: UnionVariantTypes = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/send-union-variant-types",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    public func sendUnionVariantTypes(_ input: UnionVariantTypes, options: ArriCallOptions = ArriCallOptions()) async throws -> UnionVariantTypes {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.sendUnionVariantTypes", httpPath: "/rpcs/tests/send-union-variant-types"),
+            input: input,
+            options: options
         )
-        return result
     }
-    public func streamAutoReconnect(_ params: AutoReconnectParams, options: EventSourceOptions<AutoReconnectResponse>) -> Task<(), Never> {
-        let task = Task {
-            var eventSource = EventSource<AutoReconnectResponse>(
-                url: "\(self.baseURL)/rpcs/tests/stream-auto-reconnect",
-                method: "POST",
-                headers: self.headers,
-                params: params,
-                delegate: self.delegate,
-                clientVersion: "10",
-                options: options
-            )
-            await eventSource.sendRequest()
-        }
-        return task
-    }
-    /// This route will always return an error. The client should automatically retry with exponential backoff.
-    public func streamConnectionErrorTest(_ params: StreamConnectionErrorTestParams, options: EventSourceOptions<StreamConnectionErrorTestResponse>) -> Task<(), Never> {
-        let task = Task {
-            var eventSource = EventSource<StreamConnectionErrorTestResponse>(
-                url: "\(self.baseURL)/rpcs/tests/stream-connection-error-test",
-                method: "POST",
-                headers: self.headers,
-                params: params,
-                delegate: self.delegate,
-                clientVersion: "10",
-                options: options
-            )
-            await eventSource.sendRequest()
-        }
-        return task
-    }
-    /// Sends 5 messages quickly then starts sending messages slowly (1s) after that.
-    /// When heartbeat is enabled the client should keep the connection alive regardless of the slowdown of messages.
-    /// When heartbeat is disabled the client should open a new connection sometime after receiving the 5th message.
-    public func streamHeartbeatDetectionTest(_ params: StreamHeartbeatDetectionTestParams, options: EventSourceOptions<StreamHeartbeatDetectionTestResponse>) -> Task<(), Never> {
-        let task = Task {
-            var eventSource = EventSource<StreamHeartbeatDetectionTestResponse>(
-                url: "\(self.baseURL)/rpcs/tests/stream-heartbeat-detection-test",
-                method: "POST",
-                headers: self.headers,
-                params: params,
-                delegate: self.delegate,
-                clientVersion: "10",
-                options: options
-            )
-            await eventSource.sendRequest()
-        }
-        return task
+    /// Sends messageCount messages, then fails with UNAVAILABLE, as a server that is restarting would. Clients should reconnect, which starts the count over.
+    public func streamAutoReconnect(_ input: AutoReconnectParams, options: ArriOutStreamOptions = ArriOutStreamOptions()) -> ArriOutputStream<AutoReconnectResponse> {
+        return self._ctx.outStream(
+            ArriProcedure(rpcName: "tests.streamAutoReconnect", httpPath: "/rpcs/tests/stream-auto-reconnect"),
+            input: input,
+            options: options
+        )
     }
     /// Test to ensure that the client can handle receiving streams of large objects. When objects are large messages will sometimes get sent in chunks. Meaning you have to handle receiving a partial message
-    public func streamLargeObjects(options: EventSourceOptions<StreamLargeObjectsResponse>) -> Task<(), Never> {
-        let task = Task {
-            var eventSource = EventSource<StreamLargeObjectsResponse>(
-                url: "\(self.baseURL)/rpcs/tests/stream-large-objects",
-                method: "POST",
-                headers: self.headers,
-                params: nil,
-                delegate: self.delegate,
-                clientVersion: "10",
-                options: options
-            )
-            await eventSource.sendRequest()
-        }
-        return task
+    public func streamLargeObjects(options: ArriOutStreamOptions = ArriOutStreamOptions()) -> ArriOutputStream<StreamLargeObjectsResponse> {
+        return self._ctx.outStream(
+            ArriProcedure(rpcName: "tests.streamLargeObjects", httpPath: "/rpcs/tests/stream-large-objects"),
+            input: EmptyArriModel(),
+            options: options
+        )
     }
-    public func streamMessages(_ params: ChatMessageParams, options: EventSourceOptions<ChatMessage>) -> Task<(), Never> {
-        let task = Task {
-            var eventSource = EventSource<ChatMessage>(
-                url: "\(self.baseURL)/rpcs/tests/stream-messages",
-                method: "POST",
-                headers: self.headers,
-                params: params,
-                delegate: self.delegate,
-                clientVersion: "10",
-                options: options
-            )
-            await eventSource.sendRequest()
-        }
-        return task
+    /// Streams random chat messages until the client cancels
+    public func streamMessages(_ input: ChatMessageParams, options: ArriOutStreamOptions = ArriOutStreamOptions()) -> ArriOutputStream<ChatMessage> {
+        return self._ctx.outStream(
+            ArriProcedure(rpcName: "tests.streamMessages", httpPath: "/rpcs/tests/stream-messages"),
+            input: input,
+            options: options
+        )
     }
-    public func streamRetryWithNewCredentials(options: EventSourceOptions<TestsStreamRetryWithNewCredentialsResponse>) -> Task<(), Never> {
-        let task = Task {
-            var eventSource = EventSource<TestsStreamRetryWithNewCredentialsResponse>(
-                url: "\(self.baseURL)/rpcs/tests/stream-retry-with-new-credentials",
-                method: "POST",
-                headers: self.headers,
-                params: nil,
-                delegate: self.delegate,
-                clientVersion: "10",
-                options: options
-            )
-            await eventSource.sendRequest()
-        }
-        return task
+    /// Sends items 0 to total - 1, each with its index as its msgId, failing with UNAVAILABLE after every perConnection items. A client that reconnects with the last msgId it received gets every item exactly once.
+    public func streamResumable(_ input: StreamResumableParams, options: ArriOutStreamOptions = ArriOutStreamOptions()) -> ArriOutputStream<StreamResumableResponse> {
+        return self._ctx.outStream(
+            ArriProcedure(rpcName: "tests.streamResumable", httpPath: "/rpcs/tests/stream-resumable"),
+            input: input,
+            options: options
+        )
     }
-    /// When the client receives the 'done' event, it should close the connection and NOT reconnect
-    public func streamTenEventsThenEnd(options: EventSourceOptions<ChatMessage>) -> Task<(), Never> {
-        let task = Task {
-            var eventSource = EventSource<ChatMessage>(
-                url: "\(self.baseURL)/rpcs/tests/stream-ten-events-then-end",
-                method: "POST",
-                headers: self.headers,
-                params: nil,
-                delegate: self.delegate,
-                clientVersion: "10",
-                options: options
-            )
-            await eventSource.sendRequest()
-        }
-        return task
+    /// Each x-test-header value works once. Sends 10 messages, then fails with UNAVAILABLE. A client that reconnects has to send a new value, so it must resolve its headers again.
+    public func streamRetryWithNewCredentials(options: ArriOutStreamOptions = ArriOutStreamOptions()) -> ArriOutputStream<StreamRetryWithNewCredentialsResponse> {
+        return self._ctx.outStream(
+            ArriProcedure(rpcName: "tests.streamRetryWithNewCredentials", httpPath: "/rpcs/tests/stream-retry-with-new-credentials"),
+            input: EmptyArriModel(),
+            options: options
+        )
     }
-        
+    /// Sends ten messages, then ends the stream
+    public func streamTenEventsThenEnd(options: ArriOutStreamOptions = ArriOutStreamOptions()) -> ArriOutputStream<ChatMessage> {
+        return self._ctx.outStream(
+            ArriProcedure(rpcName: "tests.streamTenEventsThenEnd", httpPath: "/rpcs/tests/stream-ten-events-then-end"),
+            input: EmptyArriModel(),
+            options: options
+        )
+    }
+    /// Sends itemCount items, then fails with FAILED_PRECONDITION. Clients should not reconnect.
+    public func streamThenFail(_ input: StreamThenFailParams, options: ArriOutStreamOptions = ArriOutStreamOptions()) -> ArriOutputStream<StreamThenFailResponse> {
+        return self._ctx.outStream(
+            ArriProcedure(rpcName: "tests.streamThenFail", httpPath: "/rpcs/tests/stream-then-fail"),
+            input: input,
+            options: options
+        )
+    }
+    /// Sends an item every 10ms until the call is cancelled. Tracked by its x-tracking-id header.
+    public func streamUntilCancelled(options: ArriOutStreamOptions = ArriOutStreamOptions()) -> ArriOutputStream<StreamUntilCancelledResponse> {
+        return self._ctx.outStream(
+            ArriProcedure(rpcName: "tests.streamUntilCancelled", httpPath: "/rpcs/tests/stream-until-cancelled"),
+            input: EmptyArriModel(),
+            options: options
+        )
+    }
+    /// Sends one message, waits pauseMs, then sends another and ends. With a pause several heartbeat intervals long, it checks that heartbeats keep an idle stream open.
+    public func streamWithPause(_ input: StreamWithPauseParams, options: ArriOutStreamOptions = ArriOutStreamOptions()) -> ArriOutputStream<StreamWithPauseResponse> {
+        return self._ctx.outStream(
+            ArriProcedure(rpcName: "tests.streamWithPause", httpPath: "/rpcs/tests/stream-with-pause"),
+            input: input,
+            options: options
+        )
+    }
+    /// Collects a stream of chat messages and responds with all of them once the input ends
+    public func uploadChatMessages(options: ArriCallOptions = ArriCallOptions()) -> ArriInputStreamCall<ChatMessage, UploadChatMessagesResult> {
+        return self._ctx.inStream(
+            ArriProcedure(rpcName: "tests.uploadChatMessages", httpPath: "/rpcs/tests/upload-chat-messages"),
+            options: options
+        )
+    }
+    /// Counts the items it receives, failing with FAILED_PRECONDITION on the first item marked fail, while the client may still be sending.
+    public func uploadThenFail(options: ArriCallOptions = ArriCallOptions()) -> ArriInputStreamCall<FailingStreamItem, UploadThenFailResponse> {
+        return self._ctx.inStream(
+            ArriProcedure(rpcName: "tests.uploadThenFail", httpPath: "/rpcs/tests/upload-then-fail"),
+            options: options
+        )
+    }
+    /// Counts the items it receives until the input ends. Tracked by its x-tracking-id header.
+    public func uploadUntilCancelled(options: ArriCallOptions = ArriCallOptions()) -> ArriInputStreamCall<UploadUntilCancelledItem, UploadUntilCancelledResponse> {
+        return self._ctx.inStream(
+            ArriProcedure(rpcName: "tests.uploadUntilCancelled", httpPath: "/rpcs/tests/upload-until-cancelled"),
+            options: options
+        )
+    }
+    /// Never responds: waits until the call is cancelled. Tracked by its x-tracking-id header. Use it to test timeouts.
+    public func waitUntilCancelled(options: ArriCallOptions = ArriCallOptions()) async throws {
+        let _: EmptyArriModel = try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.waitUntilCancelled", httpPath: "/rpcs/tests/wait-until-cancelled"),
+            input: EmptyArriModel(),
+            options: options
+        )
+    }
 }
 
-@available(macOS 10.15, iOS 13, tvOS 13, macCatalyst 13, *)
-public class TestClientTestsNestedService {
-    let baseURL: String
-    let delegate: ArriRequestDelegate
-    let headers: () -> Dictionary<String, String>
-    let onError: (Error) -> Void
+public final class TestClientTestsNestedService: Sendable {
+    let _ctx: ArriClientContext
 
-    public init(
-        baseURL: String,
-        delegate: ArriRequestDelegate,
-        headers: @escaping () -> Dictionary<String, String>,
-        onError: @escaping ((Error) -> Void) = { _ -> Void in }
-    ) {
-        self.baseURL = baseURL
-        self.delegate = delegate
-        self.headers = headers
-        self.onError = onError
-    
-    }
-    public func emptyParamsGetRequest() async throws -> DefaultPayload {
-        let result: DefaultPayload = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/nested/empty-params-get-request",
-            method: "GET",
-            headers: self.headers,
+
+    /// Throws if a dispatcher in `config.dispatchers` can't be set up
+    public convenience init(_ config: ArriClientConfig) throws {
+        self.init(context: try ArriClientContext(
+            config: config,
             clientVersion: "10",
-            params: EmptyArriModel(),
-            onError: onError
-        )
-        return result
+            transports: TestClient.transports
+        ))
     }
-    public func emptyParamsPostRequest() async throws -> DefaultPayload {
-        let result: DefaultPayload = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/nested/empty-params-post-request",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: EmptyArriModel(),
-            onError: onError
-        )
-        return result
+
+    /// Shares the configuration and connections of another client
+    public init(context: ArriClientContext) {
+        self._ctx = context
+
     }
-    public func emptyResponseGetRequest(_ params: DefaultPayload) async throws -> () {
-        let _: EmptyArriModel = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/nested/empty-response-get-request",
-            method: "GET",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+
+    public func emptyParamsRequest(options: ArriCallOptions = ArriCallOptions()) async throws -> DefaultPayload {
+        return try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.nested.emptyParamsRequest", httpPath: "/rpcs/tests/nested/empty-params-request"),
+            input: EmptyArriModel(),
+            options: options
         )
-        
     }
-    public func emptyResponsePostRequest(_ params: DefaultPayload) async throws -> () {
-        let _: EmptyArriModel = try await parsedArriHttpRequest(
-            delegate: self.delegate,
-            url: "\(self.baseURL)/rpcs/tests/nested/empty-response-post-request",
-            method: "POST",
-            headers: self.headers,
-            clientVersion: "10",
-            params: params,
-            onError: onError
+    public func emptyResponseRequest(_ input: DefaultPayload, options: ArriCallOptions = ArriCallOptions()) async throws {
+        let _: EmptyArriModel = try await self._ctx.unary(
+            ArriProcedure(rpcName: "tests.nested.emptyResponseRequest", httpPath: "/rpcs/tests/nested/empty-response-request"),
+            input: input,
+            options: options
         )
-        
     }
-        
 }
 
 
-@available(macOS 10.15, iOS 13, tvOS 13, macCatalyst 13, *)
-public class TestClientUsersService {
-    let baseURL: String
-    let delegate: ArriRequestDelegate
-    let headers: () -> Dictionary<String, String>
-    let onError: (Error) -> Void
-
-    public init(
-        baseURL: String,
-        delegate: ArriRequestDelegate,
-        headers: @escaping () -> Dictionary<String, String>,
-        onError: @escaping ((Error) -> Void) = { _ -> Void in }
-    ) {
-        self.baseURL = baseURL
-        self.delegate = delegate
-        self.headers = headers
-        self.onError = onError
-    
-    }
-    public func watchUser(_ params: UsersWatchUserParams, options: EventSourceOptions<UsersWatchUserResponse>) -> Task<(), Never> {
-        let task = Task {
-            var eventSource = EventSource<UsersWatchUserResponse>(
-                url: "\(self.baseURL)/rpcs/users/watch-user",
-                method: "POST",
-                headers: self.headers,
-                params: params,
-                delegate: self.delegate,
-                clientVersion: "10",
-                options: options
-            )
-            await eventSource.sendRequest()
-        }
-        return task
-    }
-        
-}
+public final class TestClientUsersService: Sendable {
+    let _ctx: ArriClientContext
 
 
-public struct ManuallyAddedModel: ArriClientModel {
-    public var hello: String = ""
-    public init(
-        hello: String
-    ) {
-            self.hello = hello
+    /// Throws if a dispatcher in `config.dispatchers` can't be set up
+    public convenience init(_ config: ArriClientConfig) throws {
+        self.init(context: try ArriClientContext(
+            config: config,
+            clientVersion: "10",
+            transports: TestClient.transports
+        ))
     }
-    public init() {}
-    public init(json: JSON) {
-        self.hello = json["hello"].string ?? ""
-    }
-    public init(JSONData: Data) {
-        do {
-            let json = try JSON(data: JSONData)
-            self.init(json: json)
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public init(JSONString: String) {
-        do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
-            self.init(json: json) 
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public func toJSONString() -> String {
-        var __json = "{"
 
-        __json += "\"hello\":"
-        __json += serializeString(input: self.hello)
-        __json += "}"
-        return __json
-    }
-    public func toURLQueryParts() -> [URLQueryItem] {
-        var __queryParts: [URLQueryItem] = []
-        __queryParts.append(URLQueryItem(name: "hello", value: self.hello))
-        return __queryParts
-    }
-    public func clone() -> ManuallyAddedModel {
+    /// Shares the configuration and connections of another client
+    public init(context: ArriClientContext) {
+        self._ctx = context
 
-        return ManuallyAddedModel(
-            hello: self.hello
+    }
+
+    /// Sends the user ten times, then ends the stream
+    public func watchUser(_ input: UsersWatchUserInput, options: ArriOutStreamOptions = ArriOutStreamOptions()) -> ArriOutputStream<UsersWatchUserOutput> {
+        return self._ctx.outStream(
+            ArriProcedure(rpcName: "users.watchUser", httpPath: "/rpcs/users/watch-user"),
+            input: input,
+            options: options
         )
     }
-    
 }
-    
+
 
 public struct DefaultPayload: ArriClientModel {
     public var message: String = ""
@@ -541,7 +388,7 @@ public struct DefaultPayload: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.message = json["message"].string ?? ""
+        self.message = json["message"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -554,7 +401,7 @@ public struct DefaultPayload: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -580,7 +427,106 @@ public struct DefaultPayload: ArriClientModel {
             message: self.message
         )
     }
+}
     
+
+public struct CallInfo: ArriClientModel {
+    public var transport: String = ""
+    public var connectionId: String = ""
+    public var clientVersion: String?
+    public var headers: Dictionary<String, String> = Dictionary()
+    public init(
+        transport: String,
+        connectionId: String,
+        clientVersion: String?,
+        headers: Dictionary<String, String>
+    ) {
+            self.transport = transport
+            self.connectionId = connectionId
+            self.clientVersion = clientVersion
+            self.headers = headers
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.transport = json["transport"]?.string ?? ""
+        self.connectionId = json["connectionId"]?.string ?? ""
+        self.clientVersion = json["clientVersion"]?.string
+        self.headers = Dictionary()
+            for (__key, __value) in json["headers"]?.object ?? JSONObject() {
+                var __parsedValue: String
+                        __parsedValue = Optional(__value)?.string ?? ""
+                self.headers[__key] = __parsedValue            
+            }
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(parsing: JSONString)
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"transport\":"
+        __json += serializeString(input: self.transport)
+        __json += ",\"connectionId\":"
+        __json += serializeString(input: self.connectionId)
+        __json += ",\"clientVersion\":"
+        if self.clientVersion != nil {
+                    __json += serializeString(input: self.clientVersion!)
+                } else {
+                    __json += "null" 
+                }
+        __json += ",\"headers\":"
+        __json += "{"
+            for (__index, (__key, __value)) in self.headers.enumerated() {
+                if __index > 0 {
+                    __json += ","
+                }
+                __json += "\(serializeString(input: __key)):"
+                        __json += serializeString(input: __value)
+            }
+            __json += "}"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "transport", value: self.transport))
+        __queryParts.append(URLQueryItem(name: "connectionId", value: self.connectionId))
+        if self.clientVersion != nil {
+                    __queryParts.append(URLQueryItem(name: "clientVersion", value: self.clientVersion!))
+                } else {
+                    __queryParts.append(URLQueryItem(name: "clientVersion", value: "null")) 
+                }
+        print("[WARNING] nested objects cannot be serialized to query params. Skipping field at /CallInfo/headers.")
+        return __queryParts
+    }
+    public func clone() -> CallInfo {
+var __headersCloned: Dictionary<String, String> = Dictionary()
+                    for (__headersKey, __headersValue) in self.headers {
+                        
+                        __headersCloned[__headersKey] = __headersValue
+                    }
+        return CallInfo(
+            transport: self.transport,
+            connectionId: self.connectionId,
+            clientVersion: self.clientVersion,
+            headers: __headersCloned
+        )
+    }
 }
     
 
@@ -595,7 +541,7 @@ public struct DeprecatedRpcParams: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.deprecatedField = json["deprecatedField"].string ?? ""
+        self.deprecatedField = json["deprecatedField"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -608,7 +554,7 @@ public struct DeprecatedRpcParams: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -634,258 +580,11 @@ public struct DeprecatedRpcParams: ArriClientModel {
             deprecatedField: self.deprecatedField
         )
     }
-    
-}
-    
-
-public enum DiscriminatorWithEmptyObject: ArriClientModel {
-    case empty(DiscriminatorWithEmptyObjectEmpty)
-    case notEmpty(DiscriminatorWithEmptyObjectNotEmpty)
-    public init() {
-        self = .empty(DiscriminatorWithEmptyObjectEmpty())
-    }
-    public init(json: JSON) {
-        let __tag = json["type"].string ?? ""
-        switch (__tag) {
-            case "EMPTY":
-                self = .empty(DiscriminatorWithEmptyObjectEmpty(json: json))
-                break
-            case "NOT_EMPTY":
-                self = .notEmpty(DiscriminatorWithEmptyObjectNotEmpty(json: json))
-                break
-            default:
-                self = .empty(DiscriminatorWithEmptyObjectEmpty())
-                break
-        }
-    }
-    public init(JSONData: Data) {
-        do {
-            let json = try JSON(data: JSONData)
-            self.init(json: json)
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public init(JSONString: String) {
-        do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
-            self.init(json: json)
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public func toJSONString() -> String {
-        switch(self) {
-            case .empty(let __innerVal):
-                return __innerVal.toJSONString()
-            case .notEmpty(let __innerVal):
-                return __innerVal.toJSONString()
-        }
-    }
-    public func toURLQueryParts() -> [URLQueryItem] {
-        switch(self) {
-            case .empty(let __innerVal):
-                return __innerVal.toURLQueryParts()
-            case .notEmpty(let __innerVal):
-                return __innerVal.toURLQueryParts()
-        }
-    }
-    public func clone() -> DiscriminatorWithEmptyObject {
-        switch(self) {
-            case .empty(let __innerVal):
-                return .empty(__innerVal.clone())
-            case .notEmpty(let __innerVal):
-                return .notEmpty(__innerVal.clone())
-        }
-    }
-}
-
-public struct DiscriminatorWithEmptyObjectEmpty: ArriClientModel {
-    let type: String = "EMPTY"
-    public init(
-
-    ) {
-
-    }
-    
-    public init(json: JSON) {
-
-    }
-    public init(JSONData: Data) {
-        do {
-            let json = try JSON(data: JSONData)
-            self.init(json: json)
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public init(JSONString: String) {
-        do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
-            self.init(json: json) 
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public func toJSONString() -> String {
-        var __json = "{"
-
-        __json += "\"type\":\"EMPTY\""
-        __json += "}"
-        return __json
-    }
-    public func toURLQueryParts() -> [URLQueryItem] {
-        var __queryParts: [URLQueryItem] = []
-        __queryParts.append(URLQueryItem(name: "type", value: "EMPTY"))
-        return __queryParts
-    }
-    public func clone() -> DiscriminatorWithEmptyObjectEmpty {
-
-        return DiscriminatorWithEmptyObjectEmpty(
-
-        )
-    }
-    
-}
-    
-
-public struct DiscriminatorWithEmptyObjectNotEmpty: ArriClientModel {
-    let type: String = "NOT_EMPTY"
-    public var foo: String = ""
-    public var bar: Float64 = 0.0
-    public var baz: Bool = false
-    public init(
-        foo: String,
-        bar: Float64,
-        baz: Bool
-    ) {
-            self.foo = foo
-            self.bar = bar
-            self.baz = baz
-    }
-    public init() {}
-    public init(json: JSON) {
-        self.foo = json["foo"].string ?? ""
-        self.bar = json["bar"].double ?? 0.0
-        self.baz = json["baz"].bool ?? false
-    }
-    public init(JSONData: Data) {
-        do {
-            let json = try JSON(data: JSONData)
-            self.init(json: json)
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public init(JSONString: String) {
-        do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
-            self.init(json: json) 
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public func toJSONString() -> String {
-        var __json = "{"
-
-        __json += "\"type\":\"NOT_EMPTY\""
-        __json += ",\"foo\":"
-        __json += serializeString(input: self.foo)
-        __json += ",\"bar\":"
-        __json += "\(self.bar)"
-        __json += ",\"baz\":"
-        __json += "\(self.baz)"
-        __json += "}"
-        return __json
-    }
-    public func toURLQueryParts() -> [URLQueryItem] {
-        var __queryParts: [URLQueryItem] = []
-        __queryParts.append(URLQueryItem(name: "type", value: "NOT_EMPTY"))
-        __queryParts.append(URLQueryItem(name: "foo", value: self.foo))
-        __queryParts.append(URLQueryItem(name: "bar", value: "\(self.bar)"))
-        __queryParts.append(URLQueryItem(name: "baz", value: "\(self.baz)"))
-        return __queryParts
-    }
-    public func clone() -> DiscriminatorWithEmptyObjectNotEmpty {
-
-        return DiscriminatorWithEmptyObjectNotEmpty(
-            foo: self.foo,
-            bar: self.bar,
-            baz: self.baz
-        )
-    }
-    
-}
-    
-
-public struct SendErrorParams: ArriClientModel {
-    public var code: UInt16 = 0
-    public var message: String = ""
-    public init(
-        code: UInt16,
-        message: String
-    ) {
-            self.code = code
-            self.message = message
-    }
-    public init() {}
-    public init(json: JSON) {
-        self.code = json["code"].uInt16 ?? 0
-        self.message = json["message"].string ?? ""
-    }
-    public init(JSONData: Data) {
-        do {
-            let json = try JSON(data: JSONData)
-            self.init(json: json)
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public init(JSONString: String) {
-        do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
-            self.init(json: json) 
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public func toJSONString() -> String {
-        var __json = "{"
-
-        __json += "\"code\":"
-        __json += "\(self.code)"
-        __json += ",\"message\":"
-        __json += serializeString(input: self.message)
-        __json += "}"
-        return __json
-    }
-    public func toURLQueryParts() -> [URLQueryItem] {
-        var __queryParts: [URLQueryItem] = []
-        __queryParts.append(URLQueryItem(name: "code", value: "\(self.code)"))
-        __queryParts.append(URLQueryItem(name: "message", value: self.message))
-        return __queryParts
-    }
-    public func clone() -> SendErrorParams {
-
-        return SendErrorParams(
-            code: self.code,
-            message: self.message
-        )
-    }
-    
 }
     
 
 public struct ObjectWithEveryType: ArriClientModel {
-    public var any: JSON = JSON()
+    public var any: JSON = JSON.null
     public var boolean: Bool = false
     public var string: String = ""
     public var timestamp: Date = Date(timeIntervalSince1970: 0)
@@ -959,45 +658,45 @@ public struct ObjectWithEveryType: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.any = json["any"]
-        self.boolean = json["boolean"].bool ?? false
-        self.string = json["string"].string ?? ""
-        self.timestamp = parseDate(json["timestamp"].string ?? "") ?? Date(timeIntervalSince1970: 0)
-        self.float32 = json["float32"].float ?? 0.0
-        self.float64 = json["float64"].double ?? 0.0
-        self.int8 = json["int8"].int8 ?? 0
-        self.uint8 = json["uint8"].uInt8 ?? 0
-        self.int16 = json["int16"].int16 ?? 0
-        self.uint16 = json["uint16"].uInt16 ?? 0
-        self.int32 = json["int32"].int32 ?? 0
-        self.uint32 = json["uint32"].uInt32 ?? 0
-        self.int64 = Int64(json["int64"].string ?? "0") ?? 0
-        self.uint64 = UInt64(json["uint64"].string ?? "0") ?? 0
-        self.enumerator = ObjectWithEveryTypeEnumerator(serialValue: json["enumerator"].string ?? "")
+        self.any = json["any"] ?? .null
+        self.boolean = json["boolean"]?.bool ?? false
+        self.string = json["string"]?.string ?? ""
+        self.timestamp = json["timestamp"]?.string.flatMap { parseDate($0) } ?? Date(timeIntervalSince1970: 0)
+        self.float32 = json["float32"]?.float ?? 0.0
+        self.float64 = json["float64"]?.double ?? 0.0
+        self.int8 = json["int8"]?.int8 ?? 0
+        self.uint8 = json["uint8"]?.uint8 ?? 0
+        self.int16 = json["int16"]?.int16 ?? 0
+        self.uint16 = json["uint16"]?.uint16 ?? 0
+        self.int32 = json["int32"]?.int32 ?? 0
+        self.uint32 = json["uint32"]?.uint32 ?? 0
+        self.int64 = json["int64"]?.string.flatMap { Int64($0) } ?? 0
+        self.uint64 = json["uint64"]?.string.flatMap { UInt64($0) } ?? 0
+        self.enumerator = ObjectWithEveryTypeEnumerator(serialValue: json["enumerator"]?.string ?? "")
         self.array = []
-            for __arrayJsonElement in json["array"].array ?? [] {
+            for __arrayJsonElement in json["array"]?.array ?? [] {
                 var __arrayJsonElementValue: Bool
-                        __arrayJsonElementValue = __arrayJsonElement.bool ?? false
+                        __arrayJsonElementValue = Optional(__arrayJsonElement)?.bool ?? false
                 self.array.append(__arrayJsonElementValue)
             }
-        self.object = ObjectWithEveryTypeObject(json: json["object"])
+        self.object = ObjectWithEveryTypeObject(json: json["object"] ?? .null)
         self.record = Dictionary()
-            for (__key, __value) in json["record"].dictionary ?? Dictionary() {
+            for (__key, __value) in json["record"]?.object ?? JSONObject() {
                 var __parsedValue: UInt64
-                        __parsedValue = UInt64(__value.string ?? "0") ?? 0
+                        __parsedValue = Optional(__value)?.string.flatMap { UInt64($0) } ?? 0
                 self.record[__key] = __parsedValue            
             }
-        self.unionExternal = ObjectWithEveryTypeUnionExternal(json: json["unionExternal"])
-        self.unionInternal = ObjectWithEveryTypeUnionInternal(json: json["unionInternal"])
-        self.unionAdjacent = ObjectWithEveryTypeUnionAdjacent(json: json["unionAdjacent"])
-        self.nestedObject = ObjectWithEveryTypeNestedObject(json: json["nestedObject"])
+        self.unionExternal = ObjectWithEveryTypeUnionExternal(json: json["unionExternal"] ?? .null)
+        self.unionInternal = ObjectWithEveryTypeUnionInternal(json: json["unionInternal"] ?? .null)
+        self.unionAdjacent = ObjectWithEveryTypeUnionAdjacent(json: json["unionAdjacent"] ?? .null)
+        self.nestedObject = ObjectWithEveryTypeNestedObject(json: json["nestedObject"] ?? .null)
         self.nestedArray = []
-            for __nestedArrayJsonElement in json["nestedArray"].array ?? [] {
+            for __nestedArrayJsonElement in json["nestedArray"]?.array ?? [] {
                 var __nestedArrayJsonElementValue: [ObjectWithEveryTypeNestedArrayElementElement]
                         __nestedArrayJsonElementValue = []
-            for __elementJsonElement in __nestedArrayJsonElement.array ?? [] {
+            for __elementJsonElement in Optional(__nestedArrayJsonElement)?.array ?? [] {
                 var __elementJsonElementValue: ObjectWithEveryTypeNestedArrayElementElement
-                        __elementJsonElementValue = ObjectWithEveryTypeNestedArrayElementElement(json: __elementJsonElement)
+                        __elementJsonElementValue = ObjectWithEveryTypeNestedArrayElementElement(json: Optional(__elementJsonElement) ?? .null)
                 __nestedArrayJsonElementValue.append(__elementJsonElementValue)
             }
                 self.nestedArray.append(__nestedArrayJsonElementValue)
@@ -1014,7 +713,7 @@ public struct ObjectWithEveryType: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -1025,7 +724,7 @@ public struct ObjectWithEveryType: ArriClientModel {
         var __json = "{"
 
         __json += "\"any\":"
-        __json += serializeAny(input: self.any)
+        __json += self.any.toJSONString()
         __json += ",\"boolean\":"
         __json += "\(self.boolean)"
         __json += ",\"string\":"
@@ -1180,7 +879,6 @@ var __nestedArrayCloned: [[ObjectWithEveryTypeNestedArrayElementElement]] = []
             nestedArray: __nestedArrayCloned
         )
     }
-    
 }
     
 public enum ObjectWithEveryTypeEnumerator: ArriClientEnum {
@@ -1231,9 +929,9 @@ public struct ObjectWithEveryTypeObject: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.string = json["string"].string ?? ""
-        self.boolean = json["boolean"].bool ?? false
-        self.timestamp = parseDate(json["timestamp"].string ?? "") ?? Date(timeIntervalSince1970: 0)
+        self.string = json["string"]?.string ?? ""
+        self.boolean = json["boolean"]?.bool ?? false
+        self.timestamp = json["timestamp"]?.string.flatMap { parseDate($0) } ?? Date(timeIntervalSince1970: 0)
     }
     public init(JSONData: Data) {
         do {
@@ -1246,7 +944,7 @@ public struct ObjectWithEveryTypeObject: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -1280,7 +978,6 @@ public struct ObjectWithEveryTypeObject: ArriClientModel {
             timestamp: self.timestamp
         )
     }
-    
 }
     
 
@@ -1293,28 +990,26 @@ public enum ObjectWithEveryTypeUnionExternal: ArriClientModel {
         self = .object(ObjectWithEveryTypeUnionExternalObject())
     }
     public init(json: JSON) {
-        if json["object"].exists() {
+        if json["object"] != nil {
                 var __variantValue: ObjectWithEveryTypeUnionExternalObject
-                __variantValue = ObjectWithEveryTypeUnionExternalObject(json: json["object"])
+                __variantValue = ObjectWithEveryTypeUnionExternalObject(json: json["object"] ?? .null)
                 self = .object(__variantValue)
-        } else if json["array"].exists() {
+        } else if json["array"] != nil {
                 var __variantValue: [String]
                 __variantValue = []
-            for __variantValueJsonElement in json["array"].array ?? [] {
+            for __variantValueJsonElement in json["array"]?.array ?? [] {
                 var __variantValueJsonElementValue: String
-                        __variantValueJsonElementValue = __variantValueJsonElement.string ?? ""
+                        __variantValueJsonElementValue = Optional(__variantValueJsonElement)?.string ?? ""
                 __variantValue.append(__variantValueJsonElementValue)
             }
                 self = .array(__variantValue)
-        } else if json["boolean"].exists() {
+        } else if json["boolean"] != nil {
                 var __variantValue: Bool
-                __variantValue = json["boolean"].bool ?? false
+                __variantValue = json["boolean"]?.bool ?? false
                 self = .boolean(__variantValue)
-        } else if json["nullable-timestamp"].exists() {
+        } else if json["nullable-timestamp"] != nil {
                 var __variantValue: Date?
-                if json["nullable-timestamp"].string != nil {
-                    __variantValue = parseDate(json["nullable-timestamp"].string ?? "")
-                }
+                __variantValue = json["nullable-timestamp"]?.string.flatMap { parseDate($0) }
                 self = .nullableTimestamp(__variantValue)
         } else {
             self = .object(ObjectWithEveryTypeUnionExternalObject())
@@ -1331,7 +1026,7 @@ public enum ObjectWithEveryTypeUnionExternal: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -1410,8 +1105,8 @@ public struct ObjectWithEveryTypeUnionExternalObject: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.id = json["id"].string ?? ""
-        self.content = json["content"].string ?? ""
+        self.id = json["id"]?.string ?? ""
+        self.content = json["content"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -1424,7 +1119,7 @@ public struct ObjectWithEveryTypeUnionExternalObject: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -1454,7 +1149,6 @@ public struct ObjectWithEveryTypeUnionExternalObject: ArriClientModel {
             content: self.content
         )
     }
-    
 }
     
 
@@ -1465,7 +1159,7 @@ public enum ObjectWithEveryTypeUnionInternal: ArriClientModel {
         self = .rectangle(ObjectWithEveryTypeUnionInternalRectangle())
     }
     public init(json: JSON) {
-        let __tag = json["shape"].string ?? ""
+        let __tag = json["shape"]?.string ?? ""
         switch (__tag) {
             case "rectangle":
                 self = .rectangle(ObjectWithEveryTypeUnionInternalRectangle(json: json))
@@ -1489,7 +1183,7 @@ public enum ObjectWithEveryTypeUnionInternal: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -1535,8 +1229,8 @@ public struct ObjectWithEveryTypeUnionInternalRectangle: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.width = json["width"].double ?? 0.0
-        self.height = json["height"].double ?? 0.0
+        self.width = json["width"]?.double ?? 0.0
+        self.height = json["height"]?.double ?? 0.0
     }
     public init(JSONData: Data) {
         do {
@@ -1549,7 +1243,7 @@ public struct ObjectWithEveryTypeUnionInternalRectangle: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -1581,7 +1275,6 @@ public struct ObjectWithEveryTypeUnionInternalRectangle: ArriClientModel {
             height: self.height
         )
     }
-    
 }
     
 
@@ -1595,7 +1288,7 @@ public struct ObjectWithEveryTypeUnionInternalCircle: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.radius = json["radius"].double ?? 0.0
+        self.radius = json["radius"]?.double ?? 0.0
     }
     public init(JSONData: Data) {
         do {
@@ -1608,7 +1301,7 @@ public struct ObjectWithEveryTypeUnionInternalCircle: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -1636,7 +1329,6 @@ public struct ObjectWithEveryTypeUnionInternalCircle: ArriClientModel {
             radius: self.radius
         )
     }
-    
 }
     
 
@@ -1649,33 +1341,31 @@ public enum ObjectWithEveryTypeUnionAdjacent: ArriClientModel {
         self = .object(ObjectWithEveryTypeUnionAdjacentObject())
     }
     public init(json: JSON) {
-        let __tag = json["kind"].string ?? ""
+        let __tag = json["kind"]?.string ?? ""
         switch (__tag) {
             case "object":
                 var __variantValue: ObjectWithEveryTypeUnionAdjacentObject
-                __variantValue = ObjectWithEveryTypeUnionAdjacentObject(json: json["data"])
+                __variantValue = ObjectWithEveryTypeUnionAdjacentObject(json: json["data"] ?? .null)
                 self = .object(__variantValue)
                 break
             case "array":
                 var __variantValue: [String]
                 __variantValue = []
-            for __variantValueJsonElement in json["data"].array ?? [] {
+            for __variantValueJsonElement in json["data"]?.array ?? [] {
                 var __variantValueJsonElementValue: String
-                        __variantValueJsonElementValue = __variantValueJsonElement.string ?? ""
+                        __variantValueJsonElementValue = Optional(__variantValueJsonElement)?.string ?? ""
                 __variantValue.append(__variantValueJsonElementValue)
             }
                 self = .array(__variantValue)
                 break
             case "boolean":
                 var __variantValue: Bool
-                __variantValue = json["data"].bool ?? false
+                __variantValue = json["data"]?.bool ?? false
                 self = .boolean(__variantValue)
                 break
             case "nullable-timestamp":
                 var __variantValue: Date?
-                if json["data"].string != nil {
-                    __variantValue = parseDate(json["data"].string ?? "")
-                }
+                __variantValue = json["data"]?.string.flatMap { parseDate($0) }
                 self = .nullableTimestamp(__variantValue)
                 break
             default:
@@ -1694,7 +1384,7 @@ public enum ObjectWithEveryTypeUnionAdjacent: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -1773,8 +1463,8 @@ public struct ObjectWithEveryTypeUnionAdjacentObject: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.id = json["id"].string ?? ""
-        self.content = json["content"].string ?? ""
+        self.id = json["id"]?.string ?? ""
+        self.content = json["content"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -1787,7 +1477,7 @@ public struct ObjectWithEveryTypeUnionAdjacentObject: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -1817,7 +1507,6 @@ public struct ObjectWithEveryTypeUnionAdjacentObject: ArriClientModel {
             content: self.content
         )
     }
-    
 }
     
 
@@ -1836,9 +1525,9 @@ public struct ObjectWithEveryTypeNestedObject: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.id = json["id"].string ?? ""
-        self.timestamp = parseDate(json["timestamp"].string ?? "") ?? Date(timeIntervalSince1970: 0)
-        self.data = ObjectWithEveryTypeNestedObjectData(json: json["data"])
+        self.id = json["id"]?.string ?? ""
+        self.timestamp = json["timestamp"]?.string.flatMap { parseDate($0) } ?? Date(timeIntervalSince1970: 0)
+        self.data = ObjectWithEveryTypeNestedObjectData(json: json["data"] ?? .null)
     }
     public init(JSONData: Data) {
         do {
@@ -1851,7 +1540,7 @@ public struct ObjectWithEveryTypeNestedObject: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -1885,7 +1574,6 @@ public struct ObjectWithEveryTypeNestedObject: ArriClientModel {
             data: self.data.clone()
         )
     }
-    
 }
     
 public struct ObjectWithEveryTypeNestedObjectData: ArriClientModel {
@@ -1903,9 +1591,9 @@ public struct ObjectWithEveryTypeNestedObjectData: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.id = json["id"].string ?? ""
-        self.timestamp = parseDate(json["timestamp"].string ?? "") ?? Date(timeIntervalSince1970: 0)
-        self.data = ObjectWithEveryTypeNestedObjectDataData(json: json["data"])
+        self.id = json["id"]?.string ?? ""
+        self.timestamp = json["timestamp"]?.string.flatMap { parseDate($0) } ?? Date(timeIntervalSince1970: 0)
+        self.data = ObjectWithEveryTypeNestedObjectDataData(json: json["data"] ?? .null)
     }
     public init(JSONData: Data) {
         do {
@@ -1918,7 +1606,7 @@ public struct ObjectWithEveryTypeNestedObjectData: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -1952,7 +1640,6 @@ public struct ObjectWithEveryTypeNestedObjectData: ArriClientModel {
             data: self.data.clone()
         )
     }
-    
 }
     
 public struct ObjectWithEveryTypeNestedObjectDataData: ArriClientModel {
@@ -1967,8 +1654,8 @@ public struct ObjectWithEveryTypeNestedObjectDataData: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.id = json["id"].string ?? ""
-        self.timestamp = parseDate(json["timestamp"].string ?? "") ?? Date(timeIntervalSince1970: 0)
+        self.id = json["id"]?.string ?? ""
+        self.timestamp = json["timestamp"]?.string.flatMap { parseDate($0) } ?? Date(timeIntervalSince1970: 0)
     }
     public init(JSONData: Data) {
         do {
@@ -1981,7 +1668,7 @@ public struct ObjectWithEveryTypeNestedObjectDataData: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -2011,7 +1698,6 @@ public struct ObjectWithEveryTypeNestedObjectDataData: ArriClientModel {
             timestamp: self.timestamp
         )
     }
-    
 }
     
 
@@ -2027,8 +1713,8 @@ public struct ObjectWithEveryTypeNestedArrayElementElement: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.id = json["id"].string ?? ""
-        self.timestamp = parseDate(json["timestamp"].string ?? "") ?? Date(timeIntervalSince1970: 0)
+        self.id = json["id"]?.string ?? ""
+        self.timestamp = json["timestamp"]?.string.flatMap { parseDate($0) } ?? Date(timeIntervalSince1970: 0)
     }
     public init(JSONData: Data) {
         do {
@@ -2041,7 +1727,7 @@ public struct ObjectWithEveryTypeNestedArrayElementElement: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -2071,7 +1757,509 @@ public struct ObjectWithEveryTypeNestedArrayElementElement: ArriClientModel {
             timestamp: self.timestamp
         )
     }
+}
     
+
+public struct FailingStreamItem: ArriClientModel {
+    public var index: UInt32 = 0
+    public var fail: Bool = false
+    public init(
+        index: UInt32,
+        fail: Bool
+    ) {
+            self.index = index
+            self.fail = fail
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.index = json["index"]?.uint32 ?? 0
+        self.fail = json["fail"]?.bool ?? false
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(parsing: JSONString)
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"index\":"
+        __json += "\(self.index)"
+        __json += ",\"fail\":"
+        __json += "\(self.fail)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "index", value: "\(self.index)"))
+        __queryParts.append(URLQueryItem(name: "fail", value: "\(self.fail)"))
+        return __queryParts
+    }
+    public func clone() -> FailingStreamItem {
+
+        return FailingStreamItem(
+            index: self.index,
+            fail: self.fail
+        )
+    }
+}
+    
+
+public struct EchoUntilCancelledItem: ArriClientModel {
+    public var index: UInt32 = 0
+    public init(
+        index: UInt32
+    ) {
+            self.index = index
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.index = json["index"]?.uint32 ?? 0
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(parsing: JSONString)
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"index\":"
+        __json += "\(self.index)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "index", value: "\(self.index)"))
+        return __queryParts
+    }
+    public func clone() -> EchoUntilCancelledItem {
+
+        return EchoUntilCancelledItem(
+            index: self.index
+        )
+    }
+}
+    
+
+public struct GetCallStatusParams: ArriClientModel {
+    public var trackingId: String = ""
+    public init(
+        trackingId: String
+    ) {
+            self.trackingId = trackingId
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.trackingId = json["trackingId"]?.string ?? ""
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(parsing: JSONString)
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"trackingId\":"
+        __json += serializeString(input: self.trackingId)
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "trackingId", value: self.trackingId))
+        return __queryParts
+    }
+    public func clone() -> GetCallStatusParams {
+
+        return GetCallStatusParams(
+            trackingId: self.trackingId
+        )
+    }
+}
+    
+
+public struct GetCallStatusResponse: ArriClientModel {
+    public var status: GetCallStatusResponseStatus = GetCallStatusResponseStatus.unknown
+    public init(
+        status: GetCallStatusResponseStatus
+    ) {
+            self.status = status
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.status = GetCallStatusResponseStatus(serialValue: json["status"]?.string ?? "")
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(parsing: JSONString)
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"status\":"
+        __json += "\"\(self.status.serialValue())\""
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "status", value: self.status.serialValue()))
+        return __queryParts
+    }
+    public func clone() -> GetCallStatusResponse {
+
+        return GetCallStatusResponse(
+            status: self.status
+        )
+    }
+}
+    
+public enum GetCallStatusResponseStatus: ArriClientEnum {
+    case unknown
+    case running
+    case aborted
+    case completed
+    public init() {
+        self = .unknown
+    }
+    public init(serialValue: String) {
+        switch(serialValue) {
+            case "unknown":
+                self = .unknown
+                break;
+            case "running":
+                self = .running
+                break;
+            case "aborted":
+                self = .aborted
+                break;
+            case "completed":
+                self = .completed
+                break;
+            default:
+                self = .unknown
+        }
+    }
+    public func serialValue() -> String {
+        switch (self) {
+            case .unknown:
+                return "unknown"
+            case .running:
+                return "running"
+            case .aborted:
+                return "aborted"
+            case .completed:
+                return "completed"
+        }
+    }
+}
+public enum DiscriminatorWithEmptyObject: ArriClientModel {
+    case empty(DiscriminatorWithEmptyObjectEmpty)
+    case notEmpty(DiscriminatorWithEmptyObjectNotEmpty)
+    public init() {
+        self = .empty(DiscriminatorWithEmptyObjectEmpty())
+    }
+    public init(json: JSON) {
+        let __tag = json["type"]?.string ?? ""
+        switch (__tag) {
+            case "EMPTY":
+                self = .empty(DiscriminatorWithEmptyObjectEmpty(json: json))
+                break
+            case "NOT_EMPTY":
+                self = .notEmpty(DiscriminatorWithEmptyObjectNotEmpty(json: json))
+                break
+            default:
+                self = .empty(DiscriminatorWithEmptyObjectEmpty())
+                break
+        }
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(parsing: JSONString)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        switch(self) {
+            case .empty(let __innerVal):
+                return __innerVal.toJSONString()
+            case .notEmpty(let __innerVal):
+                return __innerVal.toJSONString()
+        }
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        switch(self) {
+            case .empty(let __innerVal):
+                return __innerVal.toURLQueryParts()
+            case .notEmpty(let __innerVal):
+                return __innerVal.toURLQueryParts()
+        }
+    }
+    public func clone() -> DiscriminatorWithEmptyObject {
+        switch(self) {
+            case .empty(let __innerVal):
+                return .empty(__innerVal.clone())
+            case .notEmpty(let __innerVal):
+                return .notEmpty(__innerVal.clone())
+        }
+    }
+}
+
+public struct DiscriminatorWithEmptyObjectEmpty: ArriClientModel {
+    let type: String = "EMPTY"
+    public init(
+
+    ) {
+
+    }
+    
+    public init(json: JSON) {
+
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(parsing: JSONString)
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"type\":\"EMPTY\""
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "type", value: "EMPTY"))
+        return __queryParts
+    }
+    public func clone() -> DiscriminatorWithEmptyObjectEmpty {
+
+        return DiscriminatorWithEmptyObjectEmpty(
+
+        )
+    }
+}
+    
+
+public struct DiscriminatorWithEmptyObjectNotEmpty: ArriClientModel {
+    let type: String = "NOT_EMPTY"
+    public var foo: String = ""
+    public var bar: Float64 = 0.0
+    public var baz: Bool = false
+    public init(
+        foo: String,
+        bar: Float64,
+        baz: Bool
+    ) {
+            self.foo = foo
+            self.bar = bar
+            self.baz = baz
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.foo = json["foo"]?.string ?? ""
+        self.bar = json["bar"]?.double ?? 0.0
+        self.baz = json["baz"]?.bool ?? false
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(parsing: JSONString)
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"type\":\"NOT_EMPTY\""
+        __json += ",\"foo\":"
+        __json += serializeString(input: self.foo)
+        __json += ",\"bar\":"
+        __json += "\(self.bar)"
+        __json += ",\"baz\":"
+        __json += "\(self.baz)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "type", value: "NOT_EMPTY"))
+        __queryParts.append(URLQueryItem(name: "foo", value: self.foo))
+        __queryParts.append(URLQueryItem(name: "bar", value: "\(self.bar)"))
+        __queryParts.append(URLQueryItem(name: "baz", value: "\(self.baz)"))
+        return __queryParts
+    }
+    public func clone() -> DiscriminatorWithEmptyObjectNotEmpty {
+
+        return DiscriminatorWithEmptyObjectNotEmpty(
+            foo: self.foo,
+            bar: self.bar,
+            baz: self.baz
+        )
+    }
+}
+    
+
+public struct SendErrorParams: ArriClientModel {
+    public var code: String = ""
+    public var message: String = ""
+    public var data: JSON?
+    public init(
+        code: String,
+        message: String,
+        data: JSON?
+    ) {
+            self.code = code
+            self.message = message
+            self.data = data
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.code = json["code"]?.string ?? ""
+        self.message = json["message"]?.string ?? ""
+        self.data = json["data"]
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(parsing: JSONString)
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"code\":"
+        __json += serializeString(input: self.code)
+        __json += ",\"message\":"
+        __json += serializeString(input: self.message)
+        if self.data != nil {
+                    __json += ",\"data\":"
+        __json += self.data!.toJSONString()
+        }
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "code", value: self.code))
+        __queryParts.append(URLQueryItem(name: "message", value: self.message))
+        print("[WARNING] any's cannot be serialized to query params. Skipping field at /SendErrorParams/data.")
+        return __queryParts
+    }
+    public func clone() -> SendErrorParams {
+
+        return SendErrorParams(
+            code: self.code,
+            message: self.message,
+            data: self.data
+        )
+    }
 }
     
 
@@ -2105,22 +2293,16 @@ public struct ObjectWithKebabCaseKeys: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.createdAt = parseDate(json["created-at"].string ?? "") ?? Date(timeIntervalSince1970: 0)
-        self.displayName = json["display-name"].string ?? ""
-        if json["phone-number"].string != nil {
-            self.phoneNumber = json["phone-number"].string
-        }
-        if json["external-event"].dictionary != nil {
-                    self.externalEvent = ObjectWithKebabCaseKeysExternalEvent(json: json["external-event"])
+        self.createdAt = json["created-at"]?.string.flatMap { parseDate($0) } ?? Date(timeIntervalSince1970: 0)
+        self.displayName = json["display-name"]?.string ?? ""
+        self.phoneNumber = json["phone-number"]?.string
+        if let __json = json["external-event"], case .object = __json {
+                    self.externalEvent = ObjectWithKebabCaseKeysExternalEvent(json: __json)
                 }
-        self.internalEvent = ObjectWithKebabCaseKeysInternalEvent(json: json["internal-event"])
-        self.adjacentEvent = ObjectWithKebabCaseKeysAdjacentEvent(json: json["adjacent-event"])
-        if json["email-address"].exists() {
-            self.emailAddress = json["email-address"].string    
-        }
-        if json["is-admin"].exists() {
-                    self.isAdmin = json["is-admin"].bool
-                }
+        self.internalEvent = ObjectWithKebabCaseKeysInternalEvent(json: json["internal-event"] ?? .null)
+        self.adjacentEvent = ObjectWithKebabCaseKeysAdjacentEvent(json: json["adjacent-event"] ?? .null)
+        self.emailAddress = json["email-address"]?.string
+        self.isAdmin = json["is-admin"]?.bool
     }
     public init(JSONData: Data) {
         do {
@@ -2133,7 +2315,7 @@ public struct ObjectWithKebabCaseKeys: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -2209,7 +2391,6 @@ __json += "\(self.isAdmin!)"
             isAdmin: self.isAdmin
         )
     }
-    
 }
     
 public enum ObjectWithKebabCaseKeysExternalEvent: ArriClientModel {
@@ -2220,17 +2401,17 @@ public enum ObjectWithKebabCaseKeysExternalEvent: ArriClientModel {
         self = .userCreated(ObjectWithKebabCaseKeysExternalEventUserCreated())
     }
     public init(json: JSON) {
-        if json["user-created"].exists() {
+        if json["user-created"] != nil {
                 var __variantValue: ObjectWithKebabCaseKeysExternalEventUserCreated
-                __variantValue = ObjectWithKebabCaseKeysExternalEventUserCreated(json: json["user-created"])
+                __variantValue = ObjectWithKebabCaseKeysExternalEventUserCreated(json: json["user-created"] ?? .null)
                 self = .userCreated(__variantValue)
-        } else if json["user-updated"].exists() {
+        } else if json["user-updated"] != nil {
                 var __variantValue: ObjectWithKebabCaseKeysExternalEventUserUpdated
-                __variantValue = ObjectWithKebabCaseKeysExternalEventUserUpdated(json: json["user-updated"])
+                __variantValue = ObjectWithKebabCaseKeysExternalEventUserUpdated(json: json["user-updated"] ?? .null)
                 self = .userUpdated(__variantValue)
-        } else if json["user-deleted"].exists() {
+        } else if json["user-deleted"] != nil {
                 var __variantValue: ObjectWithKebabCaseKeysExternalEventUserDeleted
-                __variantValue = ObjectWithKebabCaseKeysExternalEventUserDeleted(json: json["user-deleted"])
+                __variantValue = ObjectWithKebabCaseKeysExternalEventUserDeleted(json: json["user-deleted"] ?? .null)
                 self = .userDeleted(__variantValue)
         } else {
             self = .userCreated(ObjectWithKebabCaseKeysExternalEventUserCreated())
@@ -2247,7 +2428,7 @@ public enum ObjectWithKebabCaseKeysExternalEvent: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -2301,7 +2482,7 @@ public struct ObjectWithKebabCaseKeysExternalEventUserCreated: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.userId = json["user-id"].string ?? ""
+        self.userId = json["user-id"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -2314,7 +2495,7 @@ public struct ObjectWithKebabCaseKeysExternalEventUserCreated: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -2340,7 +2521,6 @@ public struct ObjectWithKebabCaseKeysExternalEventUserCreated: ArriClientModel {
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -2353,7 +2533,7 @@ public struct ObjectWithKebabCaseKeysExternalEventUserUpdated: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.userId = json["user-id"].string ?? ""
+        self.userId = json["user-id"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -2366,7 +2546,7 @@ public struct ObjectWithKebabCaseKeysExternalEventUserUpdated: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -2392,7 +2572,6 @@ public struct ObjectWithKebabCaseKeysExternalEventUserUpdated: ArriClientModel {
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -2405,7 +2584,7 @@ public struct ObjectWithKebabCaseKeysExternalEventUserDeleted: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.userId = json["user-id"].string ?? ""
+        self.userId = json["user-id"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -2418,7 +2597,7 @@ public struct ObjectWithKebabCaseKeysExternalEventUserDeleted: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -2444,7 +2623,6 @@ public struct ObjectWithKebabCaseKeysExternalEventUserDeleted: ArriClientModel {
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -2455,7 +2633,7 @@ public enum ObjectWithKebabCaseKeysInternalEvent: ArriClientModel {
         self = .userCreated(ObjectWithKebabCaseKeysInternalEventUserCreated())
     }
     public init(json: JSON) {
-        let __tag = json["event-type"].string ?? ""
+        let __tag = json["event-type"]?.string ?? ""
         switch (__tag) {
             case "user-created":
                 self = .userCreated(ObjectWithKebabCaseKeysInternalEventUserCreated(json: json))
@@ -2479,7 +2657,7 @@ public enum ObjectWithKebabCaseKeysInternalEvent: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -2522,7 +2700,7 @@ public struct ObjectWithKebabCaseKeysInternalEventUserCreated: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.userId = json["user-id"].string ?? ""
+        self.userId = json["user-id"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -2535,7 +2713,7 @@ public struct ObjectWithKebabCaseKeysInternalEventUserCreated: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -2563,7 +2741,6 @@ public struct ObjectWithKebabCaseKeysInternalEventUserCreated: ArriClientModel {
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -2580,10 +2757,8 @@ public struct ObjectWithKebabCaseKeysInternalEventUserUpdated: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.userId = json["user-id"].string ?? ""
-        if json["updated-at"].exists() {
-                    self.updatedAt = parseDate(json["updated-at"].string ?? "")
-                }
+        self.userId = json["user-id"]?.string ?? ""
+        self.updatedAt = json["updated-at"]?.string.flatMap { parseDate($0) }
     }
     public init(JSONData: Data) {
         do {
@@ -2596,7 +2771,7 @@ public struct ObjectWithKebabCaseKeysInternalEventUserUpdated: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -2632,7 +2807,6 @@ public struct ObjectWithKebabCaseKeysInternalEventUserUpdated: ArriClientModel {
             updatedAt: self.updatedAt
         )
     }
-    
 }
     
 
@@ -2643,16 +2817,16 @@ public enum ObjectWithKebabCaseKeysAdjacentEvent: ArriClientModel {
         self = .userCreated(ObjectWithKebabCaseKeysAdjacentEventUserCreated())
     }
     public init(json: JSON) {
-        let __tag = json["event-type"].string ?? ""
+        let __tag = json["event-type"]?.string ?? ""
         switch (__tag) {
             case "user-created":
                 var __variantValue: ObjectWithKebabCaseKeysAdjacentEventUserCreated
-                __variantValue = ObjectWithKebabCaseKeysAdjacentEventUserCreated(json: json["event-data"])
+                __variantValue = ObjectWithKebabCaseKeysAdjacentEventUserCreated(json: json["event-data"] ?? .null)
                 self = .userCreated(__variantValue)
                 break
             case "user-updated":
                 var __variantValue: String
-                __variantValue = json["event-data"].string ?? ""
+                __variantValue = json["event-data"]?.string ?? ""
                 self = .userUpdated(__variantValue)
                 break
             default:
@@ -2671,7 +2845,7 @@ public enum ObjectWithKebabCaseKeysAdjacentEvent: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -2718,7 +2892,7 @@ public struct ObjectWithKebabCaseKeysAdjacentEventUserCreated: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.userId = json["user-id"].string ?? ""
+        self.userId = json["user-id"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -2731,7 +2905,7 @@ public struct ObjectWithKebabCaseKeysAdjacentEventUserCreated: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -2757,12 +2931,11 @@ public struct ObjectWithKebabCaseKeysAdjacentEventUserCreated: ArriClientModel {
             userId: self.userId
         )
     }
-    
 }
     
 
 public struct ObjectWithEveryNullableType: ArriClientModel {
-    public var any: JSON = JSON(parseJSON: "null")
+    public var any: JSON = JSON.null
     public var boolean: Bool?
     public var string: String?
     public var timestamp: Date?
@@ -2836,96 +3009,62 @@ public struct ObjectWithEveryNullableType: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        if json["any"].exists() {
-            self.any = json["any"]
-        }
-        if json["boolean"].bool != nil {
-                    self.boolean = json["boolean"].bool
-                }
-        if json["string"].string != nil {
-            self.string = json["string"].string
-        }
-        if json["timestamp"].string != nil {
-                    self.timestamp = parseDate(json["timestamp"].string ?? "")
-                }
-        if json["float32"].float != nil {
-                    self.float32 = json["float32"].float
-                }
-        if json["float64"].double != nil {
-                    self.float64 = json["float64"].double
-                }
-        if json["int8"].int8 != nil {
-                    self.int8 = json["int8"].int8
-                }
-        if json["uint8"].uInt8 != nil {
-                    self.uint8 = json["uint8"].uInt8
-                }
-        if json["int16"].int16 != nil {
-                    self.int16 = json["int16"].int16
-                }
-        if json["uint16"].uInt16 != nil {
-                    self.uint16 = json["uint16"].uInt16
-                }
-        if json["int32"].int32 != nil {
-                    self.int32 = json["int32"].int32
-                }
-        if json["uint32"].uInt32 != nil {
-                    self.uint32 = json["uint32"].uInt32
-                }
-        if json["int64"].string != nil {
-                    self.int64 = Int64(json["int64"].string ?? "0")
-                }
-        if json["uint64"].string != nil {
-                    self.uint64 = UInt64(json["uint64"].string ?? "0")
-                }
-        if json["enumerator"].string != nil {
-                    self.enumerator = ObjectWithEveryNullableTypeEnumerator(serialValue: json["enumerator"].string ?? "")
-                }
-        if json["array"].array != nil {
+        self.any = json["any"] ?? .null
+        self.boolean = json["boolean"]?.bool
+        self.string = json["string"]?.string
+        self.timestamp = json["timestamp"]?.string.flatMap { parseDate($0) }
+        self.float32 = json["float32"]?.float
+        self.float64 = json["float64"]?.double
+        self.int8 = json["int8"]?.int8
+        self.uint8 = json["uint8"]?.uint8
+        self.int16 = json["int16"]?.int16
+        self.uint16 = json["uint16"]?.uint16
+        self.int32 = json["int32"]?.int32
+        self.uint32 = json["uint32"]?.uint32
+        self.int64 = json["int64"]?.string.flatMap { Int64($0) }
+        self.uint64 = json["uint64"]?.string.flatMap { UInt64($0) }
+        self.enumerator = json["enumerator"]?.string.map { ObjectWithEveryNullableTypeEnumerator(serialValue: $0) }
+        if let __arrayJsonArray = json["array"]?.array {
         self.array = []
-            for __arrayJsonElement in json["array"].array ?? [] {
+            for __arrayJsonElement in __arrayJsonArray {
                 var __arrayJsonElementValue: Bool?
-                        if __arrayJsonElement.bool != nil {
-                    __arrayJsonElementValue = __arrayJsonElement.bool
-                }
+                        __arrayJsonElementValue = Optional(__arrayJsonElement)?.bool
                 self.array!.append(__arrayJsonElementValue)
             }
                 }
-        if json["object"].dictionary != nil {
-                    self.object = ObjectWithEveryNullableTypeObject(json: json["object"])
+        if let __json = json["object"], case .object = __json {
+                    self.object = ObjectWithEveryNullableTypeObject(json: __json)
                 }
-        if json["record"].dictionary != nil {
+        if let __recordJsonObject = json["record"]?.object {
         self.record = Dictionary()
-            for (__key, __value) in json["record"].dictionary ?? Dictionary() {
+            for (__key, __value) in __recordJsonObject {
                 var __parsedValue: UInt64?
-                        if __value.string != nil {
-                    __parsedValue = UInt64(__value.string ?? "0")
-                }
+                        __parsedValue = Optional(__value)?.string.flatMap { UInt64($0) }
                 self.record![__key] = __parsedValue            
             }
                 }
-        if json["unionExternal"].dictionary != nil {
-                    self.unionExternal = ObjectWithEveryNullableTypeUnionExternal(json: json["unionExternal"])
+        if let __json = json["unionExternal"], case .object = __json {
+                    self.unionExternal = ObjectWithEveryNullableTypeUnionExternal(json: __json)
                 }
-        if json["unionInternal"].dictionary != nil {
-                    self.unionInternal = ObjectWithEveryNullableTypeUnionInternal(json: json["unionInternal"])
+        if let __json = json["unionInternal"], case .object = __json {
+                    self.unionInternal = ObjectWithEveryNullableTypeUnionInternal(json: __json)
                 }
-        if json["unionAdjacent"].dictionary != nil {
-                    self.unionAdjacent = ObjectWithEveryNullableTypeUnionAdjacent(json: json["unionAdjacent"])
+        if let __json = json["unionAdjacent"], case .object = __json {
+                    self.unionAdjacent = ObjectWithEveryNullableTypeUnionAdjacent(json: __json)
                 }
-        if json["nestedObject"].dictionary != nil {
-                    self.nestedObject = ObjectWithEveryNullableTypeNestedObject(json: json["nestedObject"])
+        if let __json = json["nestedObject"], case .object = __json {
+                    self.nestedObject = ObjectWithEveryNullableTypeNestedObject(json: __json)
                 }
-        if json["nestedArray"].array != nil {
+        if let __nestedArrayJsonArray = json["nestedArray"]?.array {
         self.nestedArray = []
-            for __nestedArrayJsonElement in json["nestedArray"].array ?? [] {
+            for __nestedArrayJsonElement in __nestedArrayJsonArray {
                 var __nestedArrayJsonElementValue: [ObjectWithEveryNullableTypeNestedArrayElementElement?]?
-                        if __nestedArrayJsonElement.array != nil {
+                        if let __elementJsonArray = Optional(__nestedArrayJsonElement)?.array {
         __nestedArrayJsonElementValue = []
-            for __elementJsonElement in __nestedArrayJsonElement.array ?? [] {
+            for __elementJsonElement in __elementJsonArray {
                 var __elementJsonElementValue: ObjectWithEveryNullableTypeNestedArrayElementElement?
-                        if __elementJsonElement.dictionary != nil {
-                    __elementJsonElementValue = ObjectWithEveryNullableTypeNestedArrayElementElement(json: __elementJsonElement)
+                        if let __json = Optional(__elementJsonElement), case .object = __json {
+                    __elementJsonElementValue = ObjectWithEveryNullableTypeNestedArrayElementElement(json: __json)
                 }
                 __nestedArrayJsonElementValue!.append(__elementJsonElementValue)
             }
@@ -2945,7 +3084,7 @@ public struct ObjectWithEveryNullableType: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -2956,7 +3095,7 @@ public struct ObjectWithEveryNullableType: ArriClientModel {
         var __json = "{"
 
         __json += "\"any\":"
-        __json += serializeAny(input: self.any)
+        __json += self.any.toJSONString()
         __json += ",\"boolean\":"
         if self.boolean != nil {
                     __json += "\(self.boolean!)"
@@ -3283,7 +3422,6 @@ var __nestedArrayCloned: [[ObjectWithEveryNullableTypeNestedArrayElementElement?
             nestedArray: __nestedArrayCloned
         )
     }
-    
 }
     
 public enum ObjectWithEveryNullableTypeEnumerator: ArriClientEnum {
@@ -3334,15 +3472,9 @@ public struct ObjectWithEveryNullableTypeObject: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        if json["string"].string != nil {
-            self.string = json["string"].string
-        }
-        if json["boolean"].bool != nil {
-                    self.boolean = json["boolean"].bool
-                }
-        if json["timestamp"].string != nil {
-                    self.timestamp = parseDate(json["timestamp"].string ?? "")
-                }
+        self.string = json["string"]?.string
+        self.boolean = json["boolean"]?.bool
+        self.timestamp = json["timestamp"]?.string.flatMap { parseDate($0) }
     }
     public init(JSONData: Data) {
         do {
@@ -3355,7 +3487,7 @@ public struct ObjectWithEveryNullableTypeObject: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -3413,7 +3545,6 @@ public struct ObjectWithEveryNullableTypeObject: ArriClientModel {
             timestamp: self.timestamp
         )
     }
-    
 }
     
 
@@ -3426,28 +3557,26 @@ public enum ObjectWithEveryNullableTypeUnionExternal: ArriClientModel {
         self = .object(ObjectWithEveryNullableTypeUnionExternalObject())
     }
     public init(json: JSON) {
-        if json["object"].exists() {
+        if json["object"] != nil {
                 var __variantValue: ObjectWithEveryNullableTypeUnionExternalObject
-                __variantValue = ObjectWithEveryNullableTypeUnionExternalObject(json: json["object"])
+                __variantValue = ObjectWithEveryNullableTypeUnionExternalObject(json: json["object"] ?? .null)
                 self = .object(__variantValue)
-        } else if json["array"].exists() {
+        } else if json["array"] != nil {
                 var __variantValue: [String]
                 __variantValue = []
-            for __variantValueJsonElement in json["array"].array ?? [] {
+            for __variantValueJsonElement in json["array"]?.array ?? [] {
                 var __variantValueJsonElementValue: String
-                        __variantValueJsonElementValue = __variantValueJsonElement.string ?? ""
+                        __variantValueJsonElementValue = Optional(__variantValueJsonElement)?.string ?? ""
                 __variantValue.append(__variantValueJsonElementValue)
             }
                 self = .array(__variantValue)
-        } else if json["boolean"].exists() {
+        } else if json["boolean"] != nil {
                 var __variantValue: Bool
-                __variantValue = json["boolean"].bool ?? false
+                __variantValue = json["boolean"]?.bool ?? false
                 self = .boolean(__variantValue)
-        } else if json["nullable-timestamp"].exists() {
+        } else if json["nullable-timestamp"] != nil {
                 var __variantValue: Date?
-                if json["nullable-timestamp"].string != nil {
-                    __variantValue = parseDate(json["nullable-timestamp"].string ?? "")
-                }
+                __variantValue = json["nullable-timestamp"]?.string.flatMap { parseDate($0) }
                 self = .nullableTimestamp(__variantValue)
         } else {
             self = .object(ObjectWithEveryNullableTypeUnionExternalObject())
@@ -3464,7 +3593,7 @@ public enum ObjectWithEveryNullableTypeUnionExternal: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -3543,8 +3672,8 @@ public struct ObjectWithEveryNullableTypeUnionExternalObject: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.id = json["id"].string ?? ""
-        self.content = json["content"].string ?? ""
+        self.id = json["id"]?.string ?? ""
+        self.content = json["content"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -3557,7 +3686,7 @@ public struct ObjectWithEveryNullableTypeUnionExternalObject: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -3587,7 +3716,6 @@ public struct ObjectWithEveryNullableTypeUnionExternalObject: ArriClientModel {
             content: self.content
         )
     }
-    
 }
     
 
@@ -3598,7 +3726,7 @@ public enum ObjectWithEveryNullableTypeUnionInternal: ArriClientModel {
         self = .rectangle(ObjectWithEveryNullableTypeUnionInternalRectangle())
     }
     public init(json: JSON) {
-        let __tag = json["shape"].string ?? ""
+        let __tag = json["shape"]?.string ?? ""
         switch (__tag) {
             case "rectangle":
                 self = .rectangle(ObjectWithEveryNullableTypeUnionInternalRectangle(json: json))
@@ -3622,7 +3750,7 @@ public enum ObjectWithEveryNullableTypeUnionInternal: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -3668,8 +3796,8 @@ public struct ObjectWithEveryNullableTypeUnionInternalRectangle: ArriClientModel
     }
     public init() {}
     public init(json: JSON) {
-        self.width = json["width"].double ?? 0.0
-        self.height = json["height"].double ?? 0.0
+        self.width = json["width"]?.double ?? 0.0
+        self.height = json["height"]?.double ?? 0.0
     }
     public init(JSONData: Data) {
         do {
@@ -3682,7 +3810,7 @@ public struct ObjectWithEveryNullableTypeUnionInternalRectangle: ArriClientModel
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -3714,7 +3842,6 @@ public struct ObjectWithEveryNullableTypeUnionInternalRectangle: ArriClientModel
             height: self.height
         )
     }
-    
 }
     
 
@@ -3728,7 +3855,7 @@ public struct ObjectWithEveryNullableTypeUnionInternalCircle: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.radius = json["radius"].double ?? 0.0
+        self.radius = json["radius"]?.double ?? 0.0
     }
     public init(JSONData: Data) {
         do {
@@ -3741,7 +3868,7 @@ public struct ObjectWithEveryNullableTypeUnionInternalCircle: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -3769,7 +3896,6 @@ public struct ObjectWithEveryNullableTypeUnionInternalCircle: ArriClientModel {
             radius: self.radius
         )
     }
-    
 }
     
 
@@ -3782,33 +3908,31 @@ public enum ObjectWithEveryNullableTypeUnionAdjacent: ArriClientModel {
         self = .object(ObjectWithEveryNullableTypeUnionAdjacentObject())
     }
     public init(json: JSON) {
-        let __tag = json["kind"].string ?? ""
+        let __tag = json["kind"]?.string ?? ""
         switch (__tag) {
             case "object":
                 var __variantValue: ObjectWithEveryNullableTypeUnionAdjacentObject
-                __variantValue = ObjectWithEveryNullableTypeUnionAdjacentObject(json: json["data"])
+                __variantValue = ObjectWithEveryNullableTypeUnionAdjacentObject(json: json["data"] ?? .null)
                 self = .object(__variantValue)
                 break
             case "array":
                 var __variantValue: [String]
                 __variantValue = []
-            for __variantValueJsonElement in json["data"].array ?? [] {
+            for __variantValueJsonElement in json["data"]?.array ?? [] {
                 var __variantValueJsonElementValue: String
-                        __variantValueJsonElementValue = __variantValueJsonElement.string ?? ""
+                        __variantValueJsonElementValue = Optional(__variantValueJsonElement)?.string ?? ""
                 __variantValue.append(__variantValueJsonElementValue)
             }
                 self = .array(__variantValue)
                 break
             case "boolean":
                 var __variantValue: Bool
-                __variantValue = json["data"].bool ?? false
+                __variantValue = json["data"]?.bool ?? false
                 self = .boolean(__variantValue)
                 break
             case "nullable-timestamp":
                 var __variantValue: Date?
-                if json["data"].string != nil {
-                    __variantValue = parseDate(json["data"].string ?? "")
-                }
+                __variantValue = json["data"]?.string.flatMap { parseDate($0) }
                 self = .nullableTimestamp(__variantValue)
                 break
             default:
@@ -3827,7 +3951,7 @@ public enum ObjectWithEveryNullableTypeUnionAdjacent: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -3906,8 +4030,8 @@ public struct ObjectWithEveryNullableTypeUnionAdjacentObject: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.id = json["id"].string ?? ""
-        self.content = json["content"].string ?? ""
+        self.id = json["id"]?.string ?? ""
+        self.content = json["content"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -3920,7 +4044,7 @@ public struct ObjectWithEveryNullableTypeUnionAdjacentObject: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -3950,7 +4074,6 @@ public struct ObjectWithEveryNullableTypeUnionAdjacentObject: ArriClientModel {
             content: self.content
         )
     }
-    
 }
     
 
@@ -3969,14 +4092,10 @@ public struct ObjectWithEveryNullableTypeNestedObject: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        if json["id"].string != nil {
-            self.id = json["id"].string
-        }
-        if json["timestamp"].string != nil {
-                    self.timestamp = parseDate(json["timestamp"].string ?? "")
-                }
-        if json["data"].dictionary != nil {
-                    self.data = ObjectWithEveryNullableTypeNestedObjectData(json: json["data"])
+        self.id = json["id"]?.string
+        self.timestamp = json["timestamp"]?.string.flatMap { parseDate($0) }
+        if let __json = json["data"], case .object = __json {
+                    self.data = ObjectWithEveryNullableTypeNestedObjectData(json: __json)
                 }
     }
     public init(JSONData: Data) {
@@ -3990,7 +4109,7 @@ public struct ObjectWithEveryNullableTypeNestedObject: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -4044,7 +4163,6 @@ public struct ObjectWithEveryNullableTypeNestedObject: ArriClientModel {
             data: self.data?.clone()
         )
     }
-    
 }
     
 public struct ObjectWithEveryNullableTypeNestedObjectData: ArriClientModel {
@@ -4062,14 +4180,10 @@ public struct ObjectWithEveryNullableTypeNestedObjectData: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        if json["id"].string != nil {
-            self.id = json["id"].string
-        }
-        if json["timestamp"].string != nil {
-                    self.timestamp = parseDate(json["timestamp"].string ?? "")
-                }
-        if json["data"].dictionary != nil {
-                    self.data = ObjectWithEveryNullableTypeNestedObjectDataData(json: json["data"])
+        self.id = json["id"]?.string
+        self.timestamp = json["timestamp"]?.string.flatMap { parseDate($0) }
+        if let __json = json["data"], case .object = __json {
+                    self.data = ObjectWithEveryNullableTypeNestedObjectDataData(json: __json)
                 }
     }
     public init(JSONData: Data) {
@@ -4083,7 +4197,7 @@ public struct ObjectWithEveryNullableTypeNestedObjectData: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -4137,7 +4251,6 @@ public struct ObjectWithEveryNullableTypeNestedObjectData: ArriClientModel {
             data: self.data?.clone()
         )
     }
-    
 }
     
 public struct ObjectWithEveryNullableTypeNestedObjectDataData: ArriClientModel {
@@ -4152,12 +4265,8 @@ public struct ObjectWithEveryNullableTypeNestedObjectDataData: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        if json["id"].string != nil {
-            self.id = json["id"].string
-        }
-        if json["timestamp"].string != nil {
-                    self.timestamp = parseDate(json["timestamp"].string ?? "")
-                }
+        self.id = json["id"]?.string
+        self.timestamp = json["timestamp"]?.string.flatMap { parseDate($0) }
     }
     public init(JSONData: Data) {
         do {
@@ -4170,7 +4279,7 @@ public struct ObjectWithEveryNullableTypeNestedObjectDataData: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -4216,7 +4325,6 @@ public struct ObjectWithEveryNullableTypeNestedObjectDataData: ArriClientModel {
             timestamp: self.timestamp
         )
     }
-    
 }
     
 
@@ -4232,12 +4340,8 @@ public struct ObjectWithEveryNullableTypeNestedArrayElementElement: ArriClientMo
     }
     public init() {}
     public init(json: JSON) {
-        if json["id"].string != nil {
-            self.id = json["id"].string
-        }
-        if json["timestamp"].string != nil {
-                    self.timestamp = parseDate(json["timestamp"].string ?? "")
-                }
+        self.id = json["id"]?.string
+        self.timestamp = json["timestamp"]?.string.flatMap { parseDate($0) }
     }
     public init(JSONData: Data) {
         do {
@@ -4250,7 +4354,7 @@ public struct ObjectWithEveryNullableTypeNestedArrayElementElement: ArriClientMo
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -4296,7 +4400,6 @@ public struct ObjectWithEveryNullableTypeNestedArrayElementElement: ArriClientMo
             timestamp: self.timestamp
         )
     }
-    
 }
     
 
@@ -4330,22 +4433,16 @@ public struct ObjectWithPascalCaseKeys: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.createdAt = parseDate(json["CreatedAt"].string ?? "") ?? Date(timeIntervalSince1970: 0)
-        self.displayName = json["DisplayName"].string ?? ""
-        if json["PhoneNumber"].string != nil {
-            self.phoneNumber = json["PhoneNumber"].string
-        }
-        if json["ExternalEvent"].dictionary != nil {
-                    self.externalEvent = ObjectWithPascalCaseKeysExternalEvent(json: json["ExternalEvent"])
+        self.createdAt = json["CreatedAt"]?.string.flatMap { parseDate($0) } ?? Date(timeIntervalSince1970: 0)
+        self.displayName = json["DisplayName"]?.string ?? ""
+        self.phoneNumber = json["PhoneNumber"]?.string
+        if let __json = json["ExternalEvent"], case .object = __json {
+                    self.externalEvent = ObjectWithPascalCaseKeysExternalEvent(json: __json)
                 }
-        self.internalEvent = ObjectWithPascalCaseKeysInternalEvent(json: json["InternalEvent"])
-        self.adjacentEvent = ObjectWithPascalCaseKeysAdjacentEvent(json: json["AdjacentEvent"])
-        if json["EmailAddress"].exists() {
-            self.emailAddress = json["EmailAddress"].string    
-        }
-        if json["IsAdmin"].exists() {
-                    self.isAdmin = json["IsAdmin"].bool
-                }
+        self.internalEvent = ObjectWithPascalCaseKeysInternalEvent(json: json["InternalEvent"] ?? .null)
+        self.adjacentEvent = ObjectWithPascalCaseKeysAdjacentEvent(json: json["AdjacentEvent"] ?? .null)
+        self.emailAddress = json["EmailAddress"]?.string
+        self.isAdmin = json["IsAdmin"]?.bool
     }
     public init(JSONData: Data) {
         do {
@@ -4358,7 +4455,7 @@ public struct ObjectWithPascalCaseKeys: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -4434,7 +4531,6 @@ __json += "\(self.isAdmin!)"
             isAdmin: self.isAdmin
         )
     }
-    
 }
     
 public enum ObjectWithPascalCaseKeysExternalEvent: ArriClientModel {
@@ -4445,17 +4541,17 @@ public enum ObjectWithPascalCaseKeysExternalEvent: ArriClientModel {
         self = .userCreated(ObjectWithPascalCaseKeysExternalEventUserCreated())
     }
     public init(json: JSON) {
-        if json["UserCreated"].exists() {
+        if json["UserCreated"] != nil {
                 var __variantValue: ObjectWithPascalCaseKeysExternalEventUserCreated
-                __variantValue = ObjectWithPascalCaseKeysExternalEventUserCreated(json: json["UserCreated"])
+                __variantValue = ObjectWithPascalCaseKeysExternalEventUserCreated(json: json["UserCreated"] ?? .null)
                 self = .userCreated(__variantValue)
-        } else if json["UserUpdated"].exists() {
+        } else if json["UserUpdated"] != nil {
                 var __variantValue: ObjectWithPascalCaseKeysExternalEventUserUpdated
-                __variantValue = ObjectWithPascalCaseKeysExternalEventUserUpdated(json: json["UserUpdated"])
+                __variantValue = ObjectWithPascalCaseKeysExternalEventUserUpdated(json: json["UserUpdated"] ?? .null)
                 self = .userUpdated(__variantValue)
-        } else if json["UserDeleted"].exists() {
+        } else if json["UserDeleted"] != nil {
                 var __variantValue: ObjectWithPascalCaseKeysExternalEventUserDeleted
-                __variantValue = ObjectWithPascalCaseKeysExternalEventUserDeleted(json: json["UserDeleted"])
+                __variantValue = ObjectWithPascalCaseKeysExternalEventUserDeleted(json: json["UserDeleted"] ?? .null)
                 self = .userDeleted(__variantValue)
         } else {
             self = .userCreated(ObjectWithPascalCaseKeysExternalEventUserCreated())
@@ -4472,7 +4568,7 @@ public enum ObjectWithPascalCaseKeysExternalEvent: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -4526,7 +4622,7 @@ public struct ObjectWithPascalCaseKeysExternalEventUserCreated: ArriClientModel 
     }
     public init() {}
     public init(json: JSON) {
-        self.userId = json["UserId"].string ?? ""
+        self.userId = json["UserId"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -4539,7 +4635,7 @@ public struct ObjectWithPascalCaseKeysExternalEventUserCreated: ArriClientModel 
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -4565,7 +4661,6 @@ public struct ObjectWithPascalCaseKeysExternalEventUserCreated: ArriClientModel 
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -4578,7 +4673,7 @@ public struct ObjectWithPascalCaseKeysExternalEventUserUpdated: ArriClientModel 
     }
     public init() {}
     public init(json: JSON) {
-        self.userId = json["UserId"].string ?? ""
+        self.userId = json["UserId"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -4591,7 +4686,7 @@ public struct ObjectWithPascalCaseKeysExternalEventUserUpdated: ArriClientModel 
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -4617,7 +4712,6 @@ public struct ObjectWithPascalCaseKeysExternalEventUserUpdated: ArriClientModel 
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -4630,7 +4724,7 @@ public struct ObjectWithPascalCaseKeysExternalEventUserDeleted: ArriClientModel 
     }
     public init() {}
     public init(json: JSON) {
-        self.userId = json["UserId"].string ?? ""
+        self.userId = json["UserId"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -4643,7 +4737,7 @@ public struct ObjectWithPascalCaseKeysExternalEventUserDeleted: ArriClientModel 
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -4669,7 +4763,6 @@ public struct ObjectWithPascalCaseKeysExternalEventUserDeleted: ArriClientModel 
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -4680,7 +4773,7 @@ public enum ObjectWithPascalCaseKeysInternalEvent: ArriClientModel {
         self = .userCreated(ObjectWithPascalCaseKeysInternalEventUserCreated())
     }
     public init(json: JSON) {
-        let __tag = json["EventType"].string ?? ""
+        let __tag = json["EventType"]?.string ?? ""
         switch (__tag) {
             case "UserCreated":
                 self = .userCreated(ObjectWithPascalCaseKeysInternalEventUserCreated(json: json))
@@ -4704,7 +4797,7 @@ public enum ObjectWithPascalCaseKeysInternalEvent: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -4747,7 +4840,7 @@ public struct ObjectWithPascalCaseKeysInternalEventUserCreated: ArriClientModel 
     }
     public init() {}
     public init(json: JSON) {
-        self.userId = json["UserId"].string ?? ""
+        self.userId = json["UserId"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -4760,7 +4853,7 @@ public struct ObjectWithPascalCaseKeysInternalEventUserCreated: ArriClientModel 
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -4788,7 +4881,6 @@ public struct ObjectWithPascalCaseKeysInternalEventUserCreated: ArriClientModel 
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -4805,10 +4897,8 @@ public struct ObjectWithPascalCaseKeysInternalEventUserUpdated: ArriClientModel 
     }
     public init() {}
     public init(json: JSON) {
-        self.userId = json["UserId"].string ?? ""
-        if json["UpdatedAt"].exists() {
-                    self.updatedAt = parseDate(json["UpdatedAt"].string ?? "")
-                }
+        self.userId = json["UserId"]?.string ?? ""
+        self.updatedAt = json["UpdatedAt"]?.string.flatMap { parseDate($0) }
     }
     public init(JSONData: Data) {
         do {
@@ -4821,7 +4911,7 @@ public struct ObjectWithPascalCaseKeysInternalEventUserUpdated: ArriClientModel 
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -4857,7 +4947,6 @@ public struct ObjectWithPascalCaseKeysInternalEventUserUpdated: ArriClientModel 
             updatedAt: self.updatedAt
         )
     }
-    
 }
     
 
@@ -4868,16 +4957,16 @@ public enum ObjectWithPascalCaseKeysAdjacentEvent: ArriClientModel {
         self = .userCreated(ObjectWithPascalCaseKeysAdjacentEventUserCreated())
     }
     public init(json: JSON) {
-        let __tag = json["EventType"].string ?? ""
+        let __tag = json["EventType"]?.string ?? ""
         switch (__tag) {
             case "UserCreated":
                 var __variantValue: ObjectWithPascalCaseKeysAdjacentEventUserCreated
-                __variantValue = ObjectWithPascalCaseKeysAdjacentEventUserCreated(json: json["EventData"])
+                __variantValue = ObjectWithPascalCaseKeysAdjacentEventUserCreated(json: json["EventData"] ?? .null)
                 self = .userCreated(__variantValue)
                 break
             case "UserUpdated":
                 var __variantValue: String
-                __variantValue = json["EventData"].string ?? ""
+                __variantValue = json["EventData"]?.string ?? ""
                 self = .userUpdated(__variantValue)
                 break
             default:
@@ -4896,7 +4985,7 @@ public enum ObjectWithPascalCaseKeysAdjacentEvent: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -4943,7 +5032,7 @@ public struct ObjectWithPascalCaseKeysAdjacentEventUserCreated: ArriClientModel 
     }
     public init() {}
     public init(json: JSON) {
-        self.userId = json["UserId"].string ?? ""
+        self.userId = json["UserId"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -4956,7 +5045,7 @@ public struct ObjectWithPascalCaseKeysAdjacentEventUserCreated: ArriClientModel 
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -4982,7 +5071,6 @@ public struct ObjectWithPascalCaseKeysAdjacentEventUserCreated: ArriClientModel 
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -5016,22 +5104,16 @@ public struct ObjectWithSnakeCaseKeys: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.createdAt = parseDate(json["created_at"].string ?? "") ?? Date(timeIntervalSince1970: 0)
-        self.displayName = json["display_name"].string ?? ""
-        if json["phone_number"].string != nil {
-            self.phoneNumber = json["phone_number"].string
-        }
-        if json["external_event"].dictionary != nil {
-                    self.externalEvent = ObjectWithSnakeCaseKeysExternalEvent(json: json["external_event"])
+        self.createdAt = json["created_at"]?.string.flatMap { parseDate($0) } ?? Date(timeIntervalSince1970: 0)
+        self.displayName = json["display_name"]?.string ?? ""
+        self.phoneNumber = json["phone_number"]?.string
+        if let __json = json["external_event"], case .object = __json {
+                    self.externalEvent = ObjectWithSnakeCaseKeysExternalEvent(json: __json)
                 }
-        self.internalEvent = ObjectWithSnakeCaseKeysInternalEvent(json: json["internal_event"])
-        self.adjacentEvent = ObjectWithSnakeCaseKeysAdjacentEvent(json: json["adjacent_event"])
-        if json["email_address"].exists() {
-            self.emailAddress = json["email_address"].string    
-        }
-        if json["is_admin"].exists() {
-                    self.isAdmin = json["is_admin"].bool
-                }
+        self.internalEvent = ObjectWithSnakeCaseKeysInternalEvent(json: json["internal_event"] ?? .null)
+        self.adjacentEvent = ObjectWithSnakeCaseKeysAdjacentEvent(json: json["adjacent_event"] ?? .null)
+        self.emailAddress = json["email_address"]?.string
+        self.isAdmin = json["is_admin"]?.bool
     }
     public init(JSONData: Data) {
         do {
@@ -5044,7 +5126,7 @@ public struct ObjectWithSnakeCaseKeys: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -5120,7 +5202,6 @@ __json += "\(self.isAdmin!)"
             isAdmin: self.isAdmin
         )
     }
-    
 }
     
 public enum ObjectWithSnakeCaseKeysExternalEvent: ArriClientModel {
@@ -5131,17 +5212,17 @@ public enum ObjectWithSnakeCaseKeysExternalEvent: ArriClientModel {
         self = .userCreated(ObjectWithSnakeCaseKeysExternalEventUserCreated())
     }
     public init(json: JSON) {
-        if json["user_created"].exists() {
+        if json["user_created"] != nil {
                 var __variantValue: ObjectWithSnakeCaseKeysExternalEventUserCreated
-                __variantValue = ObjectWithSnakeCaseKeysExternalEventUserCreated(json: json["user_created"])
+                __variantValue = ObjectWithSnakeCaseKeysExternalEventUserCreated(json: json["user_created"] ?? .null)
                 self = .userCreated(__variantValue)
-        } else if json["user_updated"].exists() {
+        } else if json["user_updated"] != nil {
                 var __variantValue: ObjectWithSnakeCaseKeysExternalEventUserUpdated
-                __variantValue = ObjectWithSnakeCaseKeysExternalEventUserUpdated(json: json["user_updated"])
+                __variantValue = ObjectWithSnakeCaseKeysExternalEventUserUpdated(json: json["user_updated"] ?? .null)
                 self = .userUpdated(__variantValue)
-        } else if json["user_deleted"].exists() {
+        } else if json["user_deleted"] != nil {
                 var __variantValue: ObjectWithSnakeCaseKeysExternalEventUserDeleted
-                __variantValue = ObjectWithSnakeCaseKeysExternalEventUserDeleted(json: json["user_deleted"])
+                __variantValue = ObjectWithSnakeCaseKeysExternalEventUserDeleted(json: json["user_deleted"] ?? .null)
                 self = .userDeleted(__variantValue)
         } else {
             self = .userCreated(ObjectWithSnakeCaseKeysExternalEventUserCreated())
@@ -5158,7 +5239,7 @@ public enum ObjectWithSnakeCaseKeysExternalEvent: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -5212,7 +5293,7 @@ public struct ObjectWithSnakeCaseKeysExternalEventUserCreated: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.userId = json["user_id"].string ?? ""
+        self.userId = json["user_id"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -5225,7 +5306,7 @@ public struct ObjectWithSnakeCaseKeysExternalEventUserCreated: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -5251,7 +5332,6 @@ public struct ObjectWithSnakeCaseKeysExternalEventUserCreated: ArriClientModel {
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -5264,7 +5344,7 @@ public struct ObjectWithSnakeCaseKeysExternalEventUserUpdated: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.userId = json["user_id"].string ?? ""
+        self.userId = json["user_id"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -5277,7 +5357,7 @@ public struct ObjectWithSnakeCaseKeysExternalEventUserUpdated: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -5303,7 +5383,6 @@ public struct ObjectWithSnakeCaseKeysExternalEventUserUpdated: ArriClientModel {
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -5316,7 +5395,7 @@ public struct ObjectWithSnakeCaseKeysExternalEventUserDeleted: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.userId = json["user_id"].string ?? ""
+        self.userId = json["user_id"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -5329,7 +5408,7 @@ public struct ObjectWithSnakeCaseKeysExternalEventUserDeleted: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -5355,7 +5434,6 @@ public struct ObjectWithSnakeCaseKeysExternalEventUserDeleted: ArriClientModel {
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -5366,7 +5444,7 @@ public enum ObjectWithSnakeCaseKeysInternalEvent: ArriClientModel {
         self = .userCreated(ObjectWithSnakeCaseKeysInternalEventUserCreated())
     }
     public init(json: JSON) {
-        let __tag = json["event_type"].string ?? ""
+        let __tag = json["event_type"]?.string ?? ""
         switch (__tag) {
             case "user_created":
                 self = .userCreated(ObjectWithSnakeCaseKeysInternalEventUserCreated(json: json))
@@ -5390,7 +5468,7 @@ public enum ObjectWithSnakeCaseKeysInternalEvent: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -5433,7 +5511,7 @@ public struct ObjectWithSnakeCaseKeysInternalEventUserCreated: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.userId = json["user_id"].string ?? ""
+        self.userId = json["user_id"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -5446,7 +5524,7 @@ public struct ObjectWithSnakeCaseKeysInternalEventUserCreated: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -5474,7 +5552,6 @@ public struct ObjectWithSnakeCaseKeysInternalEventUserCreated: ArriClientModel {
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -5491,10 +5568,8 @@ public struct ObjectWithSnakeCaseKeysInternalEventUserUpdated: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.userId = json["user_id"].string ?? ""
-        if json["updated_at"].exists() {
-                    self.updatedAt = parseDate(json["updated_at"].string ?? "")
-                }
+        self.userId = json["user_id"]?.string ?? ""
+        self.updatedAt = json["updated_at"]?.string.flatMap { parseDate($0) }
     }
     public init(JSONData: Data) {
         do {
@@ -5507,7 +5582,7 @@ public struct ObjectWithSnakeCaseKeysInternalEventUserUpdated: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -5543,7 +5618,6 @@ public struct ObjectWithSnakeCaseKeysInternalEventUserUpdated: ArriClientModel {
             updatedAt: self.updatedAt
         )
     }
-    
 }
     
 
@@ -5554,16 +5628,16 @@ public enum ObjectWithSnakeCaseKeysAdjacentEvent: ArriClientModel {
         self = .userCreated(ObjectWithSnakeCaseKeysAdjacentEventUserCreated())
     }
     public init(json: JSON) {
-        let __tag = json["event_type"].string ?? ""
+        let __tag = json["event_type"]?.string ?? ""
         switch (__tag) {
             case "user_created":
                 var __variantValue: ObjectWithSnakeCaseKeysAdjacentEventUserCreated
-                __variantValue = ObjectWithSnakeCaseKeysAdjacentEventUserCreated(json: json["event_data"])
+                __variantValue = ObjectWithSnakeCaseKeysAdjacentEventUserCreated(json: json["event_data"] ?? .null)
                 self = .userCreated(__variantValue)
                 break
             case "user_updated":
                 var __variantValue: String
-                __variantValue = json["event_data"].string ?? ""
+                __variantValue = json["event_data"]?.string ?? ""
                 self = .userUpdated(__variantValue)
                 break
             default:
@@ -5582,7 +5656,7 @@ public enum ObjectWithSnakeCaseKeysAdjacentEvent: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -5629,7 +5703,7 @@ public struct ObjectWithSnakeCaseKeysAdjacentEventUserCreated: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.userId = json["user_id"].string ?? ""
+        self.userId = json["user_id"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -5642,7 +5716,7 @@ public struct ObjectWithSnakeCaseKeysAdjacentEventUserCreated: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -5668,7 +5742,6 @@ public struct ObjectWithSnakeCaseKeysAdjacentEventUserCreated: ArriClientModel {
             userId: self.userId
         )
     }
-    
 }
     
 
@@ -5747,90 +5820,60 @@ public struct ObjectWithEveryOptionalType: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        if json["any"].exists() {
-            self.any = json["any"]
-        }
-        if json["boolean"].exists() {
-                    self.boolean = json["boolean"].bool
-                }
-        if json["string"].exists() {
-            self.string = json["string"].string    
-        }
-        if json["timestamp"].exists() {
-                    self.timestamp = parseDate(json["timestamp"].string ?? "")
-                }
-        if json["float32"].exists() {
-                    self.float32 = json["float32"].float
-                }
-        if json["float64"].exists() {
-                    self.float64 = json["float64"].double
-                }
-        if json["int8"].exists() {
-                    self.int8 = json["int8"].int8
-                }
-        if json["uint8"].exists() {
-                    self.uint8 = json["uint8"].uInt8
-                }
-        if json["int16"].exists() {
-                    self.int16 = json["int16"].int16
-                }
-        if json["uint16"].exists() {
-                    self.uint16 = json["uint16"].uInt16
-                }
-        if json["int32"].exists() {
-                    self.int32 = json["int32"].int32
-                }
-        if json["uint32"].exists() {
-                    self.uint32 = json["uint32"].uInt32
-                }
-        if json["int64"].exists() {
-                    self.int64 = Int64(json["int64"].string ?? "0")
-                }
-        if json["uint64"].exists() {
-                    self.uint64 = UInt64(json["uint64"].string ?? "0")
-                }
-        if json["enumerator"].exists() {
-                    self.enumerator = ObjectWithEveryOptionalTypeEnumerator(serialValue: json["enumerator"].string ?? "")
-                }
-        if json["array"].exists() {
+        self.any = json["any"]
+        self.boolean = json["boolean"]?.bool
+        self.string = json["string"]?.string
+        self.timestamp = json["timestamp"]?.string.flatMap { parseDate($0) }
+        self.float32 = json["float32"]?.float
+        self.float64 = json["float64"]?.double
+        self.int8 = json["int8"]?.int8
+        self.uint8 = json["uint8"]?.uint8
+        self.int16 = json["int16"]?.int16
+        self.uint16 = json["uint16"]?.uint16
+        self.int32 = json["int32"]?.int32
+        self.uint32 = json["uint32"]?.uint32
+        self.int64 = json["int64"]?.string.flatMap { Int64($0) }
+        self.uint64 = json["uint64"]?.string.flatMap { UInt64($0) }
+        self.enumerator = json["enumerator"]?.string.map { ObjectWithEveryOptionalTypeEnumerator(serialValue: $0) }
+        if let __arrayJsonArray = json["array"]?.array {
         self.array = []
-            for __arrayJsonElement in json["array"].array ?? [] {
+            for __arrayJsonElement in __arrayJsonArray {
                 var __arrayJsonElementValue: Bool
-                        __arrayJsonElementValue = __arrayJsonElement.bool ?? false
+                        __arrayJsonElementValue = Optional(__arrayJsonElement)?.bool ?? false
                 self.array!.append(__arrayJsonElementValue)
             }
                 }
-         if json["object"].exists() {
-                    self.object = ObjectWithEveryOptionalTypeObject(json: json["object"])
+        if let __json = json["object"], case .object = __json {
+                    self.object = ObjectWithEveryOptionalTypeObject(json: __json)
                 }
-        if json["record"].exists() {
+        if let __recordJsonObject = json["record"]?.object {
         self.record = Dictionary()
-            for (__key, __value) in json["record"].dictionary ?? Dictionary() {
+            for (__key, __value) in __recordJsonObject {
                 var __parsedValue: UInt64
-                        __parsedValue = UInt64(__value.string ?? "0") ?? 0
+                        __parsedValue = Optional(__value)?.string.flatMap { UInt64($0) } ?? 0
                 self.record![__key] = __parsedValue            
             }
                 }
-        if json["unionExternal"].exists() {
-                    self.unionExternal = ObjectWithEveryOptionalTypeUnionExternal(json: json["unionExternal"])
+        if let __json = json["unionExternal"], case .object = __json {
+                    self.unionExternal = ObjectWithEveryOptionalTypeUnionExternal(json: __json)
                 }
-        if json["unionInternal"].exists() {
-                    self.unionInternal = ObjectWithEveryOptionalTypeUnionInternal(json: json["unionInternal"])
+        if let __json = json["unionInternal"], case .object = __json {
+                    self.unionInternal = ObjectWithEveryOptionalTypeUnionInternal(json: __json)
                 }
-        if json["unionAdjacent"].exists() {
-                    self.unionAdjacent = ObjectWithEveryOptionalTypeUnionAdjacent(json: json["unionAdjacent"])
+        if let __json = json["unionAdjacent"], case .object = __json {
+                    self.unionAdjacent = ObjectWithEveryOptionalTypeUnionAdjacent(json: __json)
                 }
-         if json["nestedObject"].exists() {
-                    self.nestedObject = ObjectWithEveryOptionalTypeNestedObject(json: json["nestedObject"])
+        if let __json = json["nestedObject"], case .object = __json {
+                    self.nestedObject = ObjectWithEveryOptionalTypeNestedObject(json: __json)
                 }
-        if json["nestedArray"].exists() {
+        if let __nestedArrayJsonArray = json["nestedArray"]?.array {
         self.nestedArray = []
-            for __nestedArrayJsonElement in json["nestedArray"].array ?? [] {
+            for __nestedArrayJsonElement in __nestedArrayJsonArray {
                 var __nestedArrayJsonElementValue: [ObjectWithEveryOptionalTypeNestedArrayElementElement]
                         __nestedArrayJsonElementValue = []
-            for __elementJsonElement in __nestedArrayJsonElement.array ?? [] {
+            for __elementJsonElement in Optional(__nestedArrayJsonElement)?.array ?? [] {
                 var __elementJsonElementValue: ObjectWithEveryOptionalTypeNestedArrayElementElement
-                        __elementJsonElementValue = ObjectWithEveryOptionalTypeNestedArrayElementElement(json: __elementJsonElement)
+                        __elementJsonElementValue = ObjectWithEveryOptionalTypeNestedArrayElementElement(json: Optional(__elementJsonElement) ?? .null)
                 __nestedArrayJsonElementValue.append(__elementJsonElementValue)
             }
                 self.nestedArray!.append(__nestedArrayJsonElementValue)
@@ -5848,7 +5891,7 @@ public struct ObjectWithEveryOptionalType: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -5860,7 +5903,7 @@ public struct ObjectWithEveryOptionalType: ArriClientModel {
       var __numKeys = 0
         if self.any != nil {
                         __json += "\"any\":"
-        __json += serializeAny(input: self.any!)            
+        __json += self.any!.toJSONString()            
 __numKeys += 1
         }
         if self.boolean != nil {
@@ -6186,7 +6229,6 @@ var __nestedArrayCloned: [[ObjectWithEveryOptionalTypeNestedArrayElementElement]
             nestedArray: __nestedArrayCloned
         )
     }
-    
 }
     
 public enum ObjectWithEveryOptionalTypeEnumerator: ArriClientEnum {
@@ -6237,9 +6279,9 @@ public struct ObjectWithEveryOptionalTypeObject: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.string = json["string"].string ?? ""
-        self.boolean = json["boolean"].bool ?? false
-        self.timestamp = parseDate(json["timestamp"].string ?? "") ?? Date(timeIntervalSince1970: 0)
+        self.string = json["string"]?.string ?? ""
+        self.boolean = json["boolean"]?.bool ?? false
+        self.timestamp = json["timestamp"]?.string.flatMap { parseDate($0) } ?? Date(timeIntervalSince1970: 0)
     }
     public init(JSONData: Data) {
         do {
@@ -6252,7 +6294,7 @@ public struct ObjectWithEveryOptionalTypeObject: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -6286,7 +6328,6 @@ public struct ObjectWithEveryOptionalTypeObject: ArriClientModel {
             timestamp: self.timestamp
         )
     }
-    
 }
     
 
@@ -6299,28 +6340,26 @@ public enum ObjectWithEveryOptionalTypeUnionExternal: ArriClientModel {
         self = .object(ObjectWithEveryOptionalTypeUnionExternalObject())
     }
     public init(json: JSON) {
-        if json["object"].exists() {
+        if json["object"] != nil {
                 var __variantValue: ObjectWithEveryOptionalTypeUnionExternalObject
-                __variantValue = ObjectWithEveryOptionalTypeUnionExternalObject(json: json["object"])
+                __variantValue = ObjectWithEveryOptionalTypeUnionExternalObject(json: json["object"] ?? .null)
                 self = .object(__variantValue)
-        } else if json["array"].exists() {
+        } else if json["array"] != nil {
                 var __variantValue: [String]
                 __variantValue = []
-            for __variantValueJsonElement in json["array"].array ?? [] {
+            for __variantValueJsonElement in json["array"]?.array ?? [] {
                 var __variantValueJsonElementValue: String
-                        __variantValueJsonElementValue = __variantValueJsonElement.string ?? ""
+                        __variantValueJsonElementValue = Optional(__variantValueJsonElement)?.string ?? ""
                 __variantValue.append(__variantValueJsonElementValue)
             }
                 self = .array(__variantValue)
-        } else if json["boolean"].exists() {
+        } else if json["boolean"] != nil {
                 var __variantValue: Bool
-                __variantValue = json["boolean"].bool ?? false
+                __variantValue = json["boolean"]?.bool ?? false
                 self = .boolean(__variantValue)
-        } else if json["nullable-timestamp"].exists() {
+        } else if json["nullable-timestamp"] != nil {
                 var __variantValue: Date?
-                if json["nullable-timestamp"].string != nil {
-                    __variantValue = parseDate(json["nullable-timestamp"].string ?? "")
-                }
+                __variantValue = json["nullable-timestamp"]?.string.flatMap { parseDate($0) }
                 self = .nullableTimestamp(__variantValue)
         } else {
             self = .object(ObjectWithEveryOptionalTypeUnionExternalObject())
@@ -6337,7 +6376,7 @@ public enum ObjectWithEveryOptionalTypeUnionExternal: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -6416,8 +6455,8 @@ public struct ObjectWithEveryOptionalTypeUnionExternalObject: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.id = json["id"].string ?? ""
-        self.content = json["content"].string ?? ""
+        self.id = json["id"]?.string ?? ""
+        self.content = json["content"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -6430,7 +6469,7 @@ public struct ObjectWithEveryOptionalTypeUnionExternalObject: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -6460,7 +6499,6 @@ public struct ObjectWithEveryOptionalTypeUnionExternalObject: ArriClientModel {
             content: self.content
         )
     }
-    
 }
     
 
@@ -6471,7 +6509,7 @@ public enum ObjectWithEveryOptionalTypeUnionInternal: ArriClientModel {
         self = .rectangle(ObjectWithEveryOptionalTypeUnionInternalRectangle())
     }
     public init(json: JSON) {
-        let __tag = json["shape"].string ?? ""
+        let __tag = json["shape"]?.string ?? ""
         switch (__tag) {
             case "rectangle":
                 self = .rectangle(ObjectWithEveryOptionalTypeUnionInternalRectangle(json: json))
@@ -6495,7 +6533,7 @@ public enum ObjectWithEveryOptionalTypeUnionInternal: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -6541,8 +6579,8 @@ public struct ObjectWithEveryOptionalTypeUnionInternalRectangle: ArriClientModel
     }
     public init() {}
     public init(json: JSON) {
-        self.width = json["width"].double ?? 0.0
-        self.height = json["height"].double ?? 0.0
+        self.width = json["width"]?.double ?? 0.0
+        self.height = json["height"]?.double ?? 0.0
     }
     public init(JSONData: Data) {
         do {
@@ -6555,7 +6593,7 @@ public struct ObjectWithEveryOptionalTypeUnionInternalRectangle: ArriClientModel
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -6587,7 +6625,6 @@ public struct ObjectWithEveryOptionalTypeUnionInternalRectangle: ArriClientModel
             height: self.height
         )
     }
-    
 }
     
 
@@ -6601,7 +6638,7 @@ public struct ObjectWithEveryOptionalTypeUnionInternalCircle: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.radius = json["radius"].double ?? 0.0
+        self.radius = json["radius"]?.double ?? 0.0
     }
     public init(JSONData: Data) {
         do {
@@ -6614,7 +6651,7 @@ public struct ObjectWithEveryOptionalTypeUnionInternalCircle: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -6642,7 +6679,6 @@ public struct ObjectWithEveryOptionalTypeUnionInternalCircle: ArriClientModel {
             radius: self.radius
         )
     }
-    
 }
     
 
@@ -6655,33 +6691,31 @@ public enum ObjectWithEveryOptionalTypeUnionAdjacent: ArriClientModel {
         self = .object(ObjectWithEveryOptionalTypeUnionAdjacentObject())
     }
     public init(json: JSON) {
-        let __tag = json["kind"].string ?? ""
+        let __tag = json["kind"]?.string ?? ""
         switch (__tag) {
             case "object":
                 var __variantValue: ObjectWithEveryOptionalTypeUnionAdjacentObject
-                __variantValue = ObjectWithEveryOptionalTypeUnionAdjacentObject(json: json["data"])
+                __variantValue = ObjectWithEveryOptionalTypeUnionAdjacentObject(json: json["data"] ?? .null)
                 self = .object(__variantValue)
                 break
             case "array":
                 var __variantValue: [String]
                 __variantValue = []
-            for __variantValueJsonElement in json["data"].array ?? [] {
+            for __variantValueJsonElement in json["data"]?.array ?? [] {
                 var __variantValueJsonElementValue: String
-                        __variantValueJsonElementValue = __variantValueJsonElement.string ?? ""
+                        __variantValueJsonElementValue = Optional(__variantValueJsonElement)?.string ?? ""
                 __variantValue.append(__variantValueJsonElementValue)
             }
                 self = .array(__variantValue)
                 break
             case "boolean":
                 var __variantValue: Bool
-                __variantValue = json["data"].bool ?? false
+                __variantValue = json["data"]?.bool ?? false
                 self = .boolean(__variantValue)
                 break
             case "nullable-timestamp":
                 var __variantValue: Date?
-                if json["data"].string != nil {
-                    __variantValue = parseDate(json["data"].string ?? "")
-                }
+                __variantValue = json["data"]?.string.flatMap { parseDate($0) }
                 self = .nullableTimestamp(__variantValue)
                 break
             default:
@@ -6700,7 +6734,7 @@ public enum ObjectWithEveryOptionalTypeUnionAdjacent: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -6779,8 +6813,8 @@ public struct ObjectWithEveryOptionalTypeUnionAdjacentObject: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.id = json["id"].string ?? ""
-        self.content = json["content"].string ?? ""
+        self.id = json["id"]?.string ?? ""
+        self.content = json["content"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -6793,7 +6827,7 @@ public struct ObjectWithEveryOptionalTypeUnionAdjacentObject: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -6823,7 +6857,6 @@ public struct ObjectWithEveryOptionalTypeUnionAdjacentObject: ArriClientModel {
             content: self.content
         )
     }
-    
 }
     
 
@@ -6842,9 +6875,9 @@ public struct ObjectWithEveryOptionalTypeNestedObject: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.id = json["id"].string ?? ""
-        self.timestamp = parseDate(json["timestamp"].string ?? "") ?? Date(timeIntervalSince1970: 0)
-        self.data = ObjectWithEveryOptionalTypeNestedObjectData(json: json["data"])
+        self.id = json["id"]?.string ?? ""
+        self.timestamp = json["timestamp"]?.string.flatMap { parseDate($0) } ?? Date(timeIntervalSince1970: 0)
+        self.data = ObjectWithEveryOptionalTypeNestedObjectData(json: json["data"] ?? .null)
     }
     public init(JSONData: Data) {
         do {
@@ -6857,7 +6890,7 @@ public struct ObjectWithEveryOptionalTypeNestedObject: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -6891,7 +6924,6 @@ public struct ObjectWithEveryOptionalTypeNestedObject: ArriClientModel {
             data: self.data.clone()
         )
     }
-    
 }
     
 public struct ObjectWithEveryOptionalTypeNestedObjectData: ArriClientModel {
@@ -6909,9 +6941,9 @@ public struct ObjectWithEveryOptionalTypeNestedObjectData: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.id = json["id"].string ?? ""
-        self.timestamp = parseDate(json["timestamp"].string ?? "") ?? Date(timeIntervalSince1970: 0)
-        self.data = ObjectWithEveryOptionalTypeNestedObjectDataData(json: json["data"])
+        self.id = json["id"]?.string ?? ""
+        self.timestamp = json["timestamp"]?.string.flatMap { parseDate($0) } ?? Date(timeIntervalSince1970: 0)
+        self.data = ObjectWithEveryOptionalTypeNestedObjectDataData(json: json["data"] ?? .null)
     }
     public init(JSONData: Data) {
         do {
@@ -6924,7 +6956,7 @@ public struct ObjectWithEveryOptionalTypeNestedObjectData: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -6958,7 +6990,6 @@ public struct ObjectWithEveryOptionalTypeNestedObjectData: ArriClientModel {
             data: self.data.clone()
         )
     }
-    
 }
     
 public struct ObjectWithEveryOptionalTypeNestedObjectDataData: ArriClientModel {
@@ -6973,8 +7004,8 @@ public struct ObjectWithEveryOptionalTypeNestedObjectDataData: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.id = json["id"].string ?? ""
-        self.timestamp = parseDate(json["timestamp"].string ?? "") ?? Date(timeIntervalSince1970: 0)
+        self.id = json["id"]?.string ?? ""
+        self.timestamp = json["timestamp"]?.string.flatMap { parseDate($0) } ?? Date(timeIntervalSince1970: 0)
     }
     public init(JSONData: Data) {
         do {
@@ -6987,7 +7018,7 @@ public struct ObjectWithEveryOptionalTypeNestedObjectDataData: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -7017,7 +7048,6 @@ public struct ObjectWithEveryOptionalTypeNestedObjectDataData: ArriClientModel {
             timestamp: self.timestamp
         )
     }
-    
 }
     
 
@@ -7033,8 +7063,8 @@ public struct ObjectWithEveryOptionalTypeNestedArrayElementElement: ArriClientMo
     }
     public init() {}
     public init(json: JSON) {
-        self.id = json["id"].string ?? ""
-        self.timestamp = parseDate(json["timestamp"].string ?? "") ?? Date(timeIntervalSince1970: 0)
+        self.id = json["id"]?.string ?? ""
+        self.timestamp = json["timestamp"]?.string.flatMap { parseDate($0) } ?? Date(timeIntervalSince1970: 0)
     }
     public init(JSONData: Data) {
         do {
@@ -7047,7 +7077,7 @@ public struct ObjectWithEveryOptionalTypeNestedArrayElementElement: ArriClientMo
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -7077,15 +7107,14 @@ public struct ObjectWithEveryOptionalTypeNestedArrayElementElement: ArriClientMo
             timestamp: self.timestamp
         )
     }
-    
 }
     
 
-public final class RecursiveObject: ArriClientModel {
-    public var left: RecursiveObject?
-    public var right: RecursiveObject?
+public struct RecursiveObject: ArriClientModel {
+    @ArriBox public var left: RecursiveObject? = nil
+    @ArriBox public var right: RecursiveObject? = nil
     public var value: String = ""
-    public required init(
+    public init(
         left: RecursiveObject?,
         right: RecursiveObject?,
         value: String
@@ -7094,17 +7123,17 @@ public final class RecursiveObject: ArriClientModel {
             self.right = right
             self.value = value
     }
-    public required init() {}
-    public required init(json: JSON) {
-if json["left"].dictionary != nil {
-                    self.left = RecursiveObject(json: json["left"])
+    public init() {}
+    public init(json: JSON) {
+if let __json = json["left"], case .object = __json {
+                    self.left = RecursiveObject(json: __json)
                 }
-if json["right"].dictionary != nil {
-                    self.right = RecursiveObject(json: json["right"])
+if let __json = json["right"], case .object = __json {
+                    self.right = RecursiveObject(json: __json)
                 }
-        self.value = json["value"].string ?? ""
+        self.value = json["value"]?.string ?? ""
     }
-    public required convenience init(JSONData: Data) {
+    public init(JSONData: Data) {
         do {
             let json = try JSON(data: JSONData)
             self.init(json: json)
@@ -7113,9 +7142,9 @@ if json["right"].dictionary != nil {
             self.init()
         }
     }
-    public required convenience init(JSONString: String) {
+    public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -7158,12 +7187,6 @@ print("[WARNING] nested objects cannot be serialized to query params. Skipping f
             value: self.value
         )
     }
-    public static func == (lhs: RecursiveObject, rhs: RecursiveObject) -> Bool {
-            return
-               lhs.left == rhs.left &&
-               lhs.right == rhs.right &&
-               lhs.value == rhs.value
-        }
 }
     
 
@@ -7179,31 +7202,31 @@ public indirect enum RecursiveUnionAdjacent: ArriClientModel {
         self = .children([])
     }
     public init(json: JSON) {
-        let __tag = json["kind"].string ?? ""
+        let __tag = json["kind"]?.string ?? ""
         switch (__tag) {
             case "child":
                 var __variantValue: RecursiveUnionAdjacent
-        __variantValue = RecursiveUnionAdjacent(json: json["data"])
+        __variantValue = RecursiveUnionAdjacent(json: json["data"] ?? .null)
                 self = .child(__variantValue)
                 break
             case "children":
                 var __variantValue: [RecursiveUnionAdjacent]
                 __variantValue = []
-            for __variantValueJsonElement in json["data"].array ?? [] {
+            for __variantValueJsonElement in json["data"]?.array ?? [] {
                 var __variantValueJsonElementValue: RecursiveUnionAdjacent
-                __variantValueJsonElementValue = RecursiveUnionAdjacent(json: __variantValueJsonElement)
+                __variantValueJsonElementValue = RecursiveUnionAdjacent(json: Optional(__variantValueJsonElement) ?? .null)
                 __variantValue.append(__variantValueJsonElementValue)
             }
                 self = .children(__variantValue)
                 break
             case "text":
                 var __variantValue: String
-                __variantValue = json["data"].string ?? ""
+                __variantValue = json["data"]?.string ?? ""
                 self = .text(__variantValue)
                 break
             case "shape":
                 var __variantValue: RecursiveUnionAdjacentShape
-                __variantValue = RecursiveUnionAdjacentShape(json: json["data"])
+                __variantValue = RecursiveUnionAdjacentShape(json: json["data"] ?? .null)
                 self = .shape(__variantValue)
                 break
             default:
@@ -7222,7 +7245,7 @@ public indirect enum RecursiveUnionAdjacent: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -7301,9 +7324,9 @@ public struct RecursiveUnionAdjacentShape: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.width = json["width"].double ?? 0.0
-        self.height = json["height"].double ?? 0.0
-        self.color = json["color"].string ?? ""
+        self.width = json["width"]?.double ?? 0.0
+        self.height = json["height"]?.double ?? 0.0
+        self.color = json["color"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -7316,7 +7339,7 @@ public struct RecursiveUnionAdjacentShape: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -7350,7 +7373,6 @@ public struct RecursiveUnionAdjacentShape: ArriClientModel {
             color: self.color
         )
     }
-    
 }
     
 
@@ -7366,26 +7388,26 @@ public indirect enum RecursiveUnionExternal: ArriClientModel {
         self = .children([])
     }
     public init(json: JSON) {
-        if json["child"].exists() {
+        if json["child"] != nil {
                 var __variantValue: RecursiveUnionExternal
-        __variantValue = RecursiveUnionExternal(json: json["child"])
+        __variantValue = RecursiveUnionExternal(json: json["child"] ?? .null)
                 self = .child(__variantValue)
-        } else if json["children"].exists() {
+        } else if json["children"] != nil {
                 var __variantValue: [RecursiveUnionExternal]
                 __variantValue = []
-            for __variantValueJsonElement in json["children"].array ?? [] {
+            for __variantValueJsonElement in json["children"]?.array ?? [] {
                 var __variantValueJsonElementValue: RecursiveUnionExternal
-                __variantValueJsonElementValue = RecursiveUnionExternal(json: __variantValueJsonElement)
+                __variantValueJsonElementValue = RecursiveUnionExternal(json: Optional(__variantValueJsonElement) ?? .null)
                 __variantValue.append(__variantValueJsonElementValue)
             }
                 self = .children(__variantValue)
-        } else if json["text"].exists() {
+        } else if json["text"] != nil {
                 var __variantValue: String
-                __variantValue = json["text"].string ?? ""
+                __variantValue = json["text"]?.string ?? ""
                 self = .text(__variantValue)
-        } else if json["shape"].exists() {
+        } else if json["shape"] != nil {
                 var __variantValue: RecursiveUnionExternalShape
-                __variantValue = RecursiveUnionExternalShape(json: json["shape"])
+                __variantValue = RecursiveUnionExternalShape(json: json["shape"] ?? .null)
                 self = .shape(__variantValue)
         } else {
             self = .children([])
@@ -7402,7 +7424,7 @@ public indirect enum RecursiveUnionExternal: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -7481,9 +7503,9 @@ public struct RecursiveUnionExternalShape: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.width = json["width"].double ?? 0.0
-        self.height = json["height"].double ?? 0.0
-        self.color = json["color"].string ?? ""
+        self.width = json["width"]?.double ?? 0.0
+        self.height = json["height"]?.double ?? 0.0
+        self.color = json["color"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -7496,7 +7518,7 @@ public struct RecursiveUnionExternalShape: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -7530,7 +7552,6 @@ public struct RecursiveUnionExternalShape: ArriClientModel {
             color: self.color
         )
     }
-    
 }
     
 
@@ -7543,7 +7564,7 @@ public enum RecursiveUnionInternal: ArriClientModel {
         self = .children(RecursiveUnionInternalChildren())
     }
     public init(json: JSON) {
-        let __tag = json["kind"].string ?? ""
+        let __tag = json["kind"]?.string ?? ""
         switch (__tag) {
             case "child":
                 self = .child(RecursiveUnionInternalChild(json: json))
@@ -7573,7 +7594,7 @@ public enum RecursiveUnionInternal: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -7618,19 +7639,19 @@ public enum RecursiveUnionInternal: ArriClientModel {
     }
 }
 
-public final class RecursiveUnionInternalChild: ArriClientModel {
+public struct RecursiveUnionInternalChild: ArriClientModel {
     let kind: String = "child"
-    public var data: RecursiveUnionInternal = RecursiveUnionInternal()
-    public required init(
+    @ArriBox public var data: RecursiveUnionInternal = RecursiveUnionInternal()
+    public init(
         data: RecursiveUnionInternal
     ) {
             self.data = data
     }
-    public required init() {}
-    public required init(json: JSON) {
-self.data = RecursiveUnionInternal(json: json["data"])
+    public init() {}
+    public init(json: JSON) {
+self.data = RecursiveUnionInternal(json: json["data"] ?? .null)
     }
-    public required convenience init(JSONData: Data) {
+    public init(JSONData: Data) {
         do {
             let json = try JSON(data: JSONData)
             self.init(json: json)
@@ -7639,9 +7660,9 @@ self.data = RecursiveUnionInternal(json: json["data"])
             self.init()
         }
     }
-    public required convenience init(JSONString: String) {
+    public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -7669,11 +7690,6 @@ print("[WARNING] nested objects cannot be serialized to query params. Skipping f
             data: self.data.clone()
         )
     }
-    public static func == (lhs: RecursiveUnionInternalChild, rhs: RecursiveUnionInternalChild) -> Bool {
-            return
-               lhs.kind == rhs.kind &&
-               lhs.data == rhs.data
-        }
 }
     
 
@@ -7689,9 +7705,9 @@ public struct RecursiveUnionInternalChildren: ArriClientModel {
     public init() {}
     public init(json: JSON) {
         self.data = []
-            for __dataJsonElement in json["data"].array ?? [] {
+            for __dataJsonElement in json["data"]?.array ?? [] {
                 var __dataJsonElementValue: RecursiveUnionInternal
-                __dataJsonElementValue = RecursiveUnionInternal(json: __dataJsonElement)
+                __dataJsonElementValue = RecursiveUnionInternal(json: Optional(__dataJsonElement) ?? .null)
                 self.data.append(__dataJsonElementValue)
             }
     }
@@ -7706,7 +7722,7 @@ public struct RecursiveUnionInternalChildren: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -7745,7 +7761,6 @@ var __dataCloned: [RecursiveUnionInternal] = []
             data: __dataCloned
         )
     }
-    
 }
     
 
@@ -7760,7 +7775,7 @@ public struct RecursiveUnionInternalText: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.data = json["data"].string ?? ""
+        self.data = json["data"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -7773,7 +7788,7 @@ public struct RecursiveUnionInternalText: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -7801,7 +7816,6 @@ public struct RecursiveUnionInternalText: ArriClientModel {
             data: self.data
         )
     }
-    
 }
     
 
@@ -7816,7 +7830,7 @@ public struct RecursiveUnionInternalShape: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.data = RecursiveUnionInternalShapeData(json: json["data"])
+        self.data = RecursiveUnionInternalShapeData(json: json["data"] ?? .null)
     }
     public init(JSONData: Data) {
         do {
@@ -7829,7 +7843,7 @@ public struct RecursiveUnionInternalShape: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -7857,7 +7871,6 @@ public struct RecursiveUnionInternalShape: ArriClientModel {
             data: self.data.clone()
         )
     }
-    
 }
     
 /// Shape node
@@ -7876,9 +7889,9 @@ public struct RecursiveUnionInternalShapeData: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.width = json["width"].double ?? 0.0
-        self.height = json["height"].double ?? 0.0
-        self.color = json["color"].string ?? ""
+        self.width = json["width"]?.double ?? 0.0
+        self.height = json["height"]?.double ?? 0.0
+        self.color = json["color"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -7891,7 +7904,7 @@ public struct RecursiveUnionInternalShapeData: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -7925,7 +7938,6 @@ public struct RecursiveUnionInternalShapeData: ArriClientModel {
             color: self.color
         )
     }
-    
 }
     
 
@@ -7936,7 +7948,7 @@ public enum UnionInternalGetRequest: ArriClientModel {
         self = .withFields(UnionInternalGetRequestWithFields())
     }
     public init(json: JSON) {
-        let __tag = json["kind"].string ?? ""
+        let __tag = json["kind"]?.string ?? ""
         switch (__tag) {
             case "with-fields":
                 self = .withFields(UnionInternalGetRequestWithFields(json: json))
@@ -7960,7 +7972,7 @@ public enum UnionInternalGetRequest: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -8024,20 +8036,14 @@ public struct UnionInternalGetRequestWithFields: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.string = json["string"].string ?? ""
-        if json["nullableString"].string != nil {
-            self.nullableString = json["nullableString"].string
-        }
-        self.float64 = json["float64"].double ?? 0.0
-        self.int64 = Int64(json["int64"].string ?? "0") ?? 0
-        self.boolean = json["boolean"].bool ?? false
-        self.timestamp = parseDate(json["timestamp"].string ?? "") ?? Date(timeIntervalSince1970: 0)
-        if json["nullableEnum"].string != nil {
-                    self.nullableEnum = UnionInternalGetRequestWithFieldsNullableEnum(serialValue: json["nullableEnum"].string ?? "")
-                }
-        if json["optionalString"].exists() {
-            self.optionalString = json["optionalString"].string    
-        }
+        self.string = json["string"]?.string ?? ""
+        self.nullableString = json["nullableString"]?.string
+        self.float64 = json["float64"]?.double ?? 0.0
+        self.int64 = json["int64"]?.string.flatMap { Int64($0) } ?? 0
+        self.boolean = json["boolean"]?.bool ?? false
+        self.timestamp = json["timestamp"]?.string.flatMap { parseDate($0) } ?? Date(timeIntervalSince1970: 0)
+        self.nullableEnum = json["nullableEnum"]?.string.map { UnionInternalGetRequestWithFieldsNullableEnum(serialValue: $0) }
+        self.optionalString = json["optionalString"]?.string
     }
     public init(JSONData: Data) {
         do {
@@ -8050,7 +8056,7 @@ public struct UnionInternalGetRequestWithFields: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -8126,7 +8132,6 @@ public struct UnionInternalGetRequestWithFields: ArriClientModel {
             optionalString: self.optionalString
         )
     }
-    
 }
     
 public enum UnionInternalGetRequestWithFieldsNullableEnum: ArriClientEnum {
@@ -8178,7 +8183,7 @@ public struct UnionInternalGetRequestEmpty: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -8203,7 +8208,6 @@ public struct UnionInternalGetRequestEmpty: ArriClientModel {
 
         )
     }
-    
 }
     
 
@@ -8222,9 +8226,9 @@ public struct UnionVariantShapes: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.`internal` = UnionVariantShapesInternal(json: json["internal"])
-        self.external = UnionVariantShapesExternal(json: json["external"])
-        self.adjacent = UnionVariantShapesAdjacent(json: json["adjacent"])
+        self.`internal` = UnionVariantShapesInternal(json: json["internal"] ?? .null)
+        self.external = UnionVariantShapesExternal(json: json["external"] ?? .null)
+        self.adjacent = UnionVariantShapesAdjacent(json: json["adjacent"] ?? .null)
     }
     public init(JSONData: Data) {
         do {
@@ -8237,7 +8241,7 @@ public struct UnionVariantShapes: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -8273,7 +8277,6 @@ public struct UnionVariantShapes: ArriClientModel {
             adjacent: self.adjacent.clone()
         )
     }
-    
 }
     
 public enum UnionVariantShapesInternal: ArriClientModel {
@@ -8285,7 +8288,7 @@ public enum UnionVariantShapesInternal: ArriClientModel {
         self = .empty(UnionVariantShapesInternalEmpty())
     }
     public init(json: JSON) {
-        let __tag = json["kind"].string ?? ""
+        let __tag = json["kind"]?.string ?? ""
         switch (__tag) {
             case "empty":
                 self = .empty(UnionVariantShapesInternalEmpty(json: json))
@@ -8315,7 +8318,7 @@ public enum UnionVariantShapesInternal: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -8382,7 +8385,7 @@ public struct UnionVariantShapesInternalEmpty: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -8407,7 +8410,6 @@ public struct UnionVariantShapesInternalEmpty: ArriClientModel {
 
         )
     }
-    
 }
     
 
@@ -8424,12 +8426,8 @@ public struct UnionVariantShapesInternalAllOptional: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        if json["first"].exists() {
-            self.first = json["first"].string    
-        }
-        if json["second"].exists() {
-                    self.second = json["second"].int32
-                }
+        self.first = json["first"]?.string
+        self.second = json["second"]?.int32
     }
     public init(JSONData: Data) {
         do {
@@ -8442,7 +8440,7 @@ public struct UnionVariantShapesInternalAllOptional: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -8482,7 +8480,6 @@ public struct UnionVariantShapesInternalAllOptional: ArriClientModel {
             second: self.second
         )
     }
-    
 }
     
 
@@ -8502,13 +8499,9 @@ public struct UnionVariantShapesInternalMixed: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.required = json["required"].string ?? ""
-        if json["nullable"].string != nil {
-            self.nullable = json["nullable"].string
-        }
-        if json["optional"].exists() {
-            self.optional = json["optional"].string    
-        }
+        self.required = json["required"]?.string ?? ""
+        self.nullable = json["nullable"]?.string
+        self.optional = json["optional"]?.string
     }
     public init(JSONData: Data) {
         do {
@@ -8521,7 +8514,7 @@ public struct UnionVariantShapesInternalMixed: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -8569,7 +8562,6 @@ public struct UnionVariantShapesInternalMixed: ArriClientModel {
             optional: self.optional
         )
     }
-    
 }
     
 
@@ -8590,18 +8582,18 @@ public struct UnionVariantShapesInternalNested: ArriClientModel {
     public init() {}
     public init(json: JSON) {
         self.array = []
-            for __arrayJsonElement in json["array"].array ?? [] {
+            for __arrayJsonElement in json["array"]?.array ?? [] {
                 var __arrayJsonElementValue: UnionVariantShapesInternalNestedArrayElement
-                        __arrayJsonElementValue = UnionVariantShapesInternalNestedArrayElement(json: __arrayJsonElement)
+                        __arrayJsonElementValue = UnionVariantShapesInternalNestedArrayElement(json: Optional(__arrayJsonElement) ?? .null)
                 self.array.append(__arrayJsonElementValue)
             }
         self.record = Dictionary()
-            for (__key, __value) in json["record"].dictionary ?? Dictionary() {
+            for (__key, __value) in json["record"]?.object ?? JSONObject() {
                 var __parsedValue: Int64
-                        __parsedValue = Int64(__value.string ?? "0") ?? 0
+                        __parsedValue = Optional(__value)?.string.flatMap { Int64($0) } ?? 0
                 self.record[__key] = __parsedValue            
             }
-        self.object = UnionVariantShapesInternalNestedObject(json: json["object"])
+        self.object = UnionVariantShapesInternalNestedObject(json: json["object"] ?? .null)
     }
     public init(JSONData: Data) {
         do {
@@ -8614,7 +8606,7 @@ public struct UnionVariantShapesInternalNested: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -8675,7 +8667,6 @@ var __recordCloned: Dictionary<String, Int64> = Dictionary()
             object: self.object.clone()
         )
     }
-    
 }
     
 public struct UnionVariantShapesInternalNestedArrayElement: ArriClientModel {
@@ -8687,7 +8678,7 @@ public struct UnionVariantShapesInternalNestedArrayElement: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.id = json["id"].string ?? ""
+        self.id = json["id"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -8700,7 +8691,7 @@ public struct UnionVariantShapesInternalNestedArrayElement: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -8726,7 +8717,6 @@ public struct UnionVariantShapesInternalNestedArrayElement: ArriClientModel {
             id: self.id
         )
     }
-    
 }
     
 
@@ -8739,7 +8729,7 @@ public struct UnionVariantShapesInternalNestedObject: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.timestamp = parseDate(json["timestamp"].string ?? "") ?? Date(timeIntervalSince1970: 0)
+        self.timestamp = json["timestamp"]?.string.flatMap { parseDate($0) } ?? Date(timeIntervalSince1970: 0)
     }
     public init(JSONData: Data) {
         do {
@@ -8752,7 +8742,7 @@ public struct UnionVariantShapesInternalNestedObject: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -8778,7 +8768,6 @@ public struct UnionVariantShapesInternalNestedObject: ArriClientModel {
             timestamp: self.timestamp
         )
     }
-    
 }
     
 
@@ -8790,17 +8779,17 @@ public enum UnionVariantShapesExternal: ArriClientModel {
         self = .empty(UnionVariantShapesExternalEmpty())
     }
     public init(json: JSON) {
-        if json["empty"].exists() {
+        if json["empty"] != nil {
                 var __variantValue: UnionVariantShapesExternalEmpty
-                __variantValue = UnionVariantShapesExternalEmpty(json: json["empty"])
+                __variantValue = UnionVariantShapesExternalEmpty(json: json["empty"] ?? .null)
                 self = .empty(__variantValue)
-        } else if json["all-optional"].exists() {
+        } else if json["all-optional"] != nil {
                 var __variantValue: UnionVariantShapesExternalAllOptional
-                __variantValue = UnionVariantShapesExternalAllOptional(json: json["all-optional"])
+                __variantValue = UnionVariantShapesExternalAllOptional(json: json["all-optional"] ?? .null)
                 self = .allOptional(__variantValue)
-        } else if json["mixed"].exists() {
+        } else if json["mixed"] != nil {
                 var __variantValue: UnionVariantShapesExternalMixed
-                __variantValue = UnionVariantShapesExternalMixed(json: json["mixed"])
+                __variantValue = UnionVariantShapesExternalMixed(json: json["mixed"] ?? .null)
                 self = .mixed(__variantValue)
         } else {
             self = .empty(UnionVariantShapesExternalEmpty())
@@ -8817,7 +8806,7 @@ public enum UnionVariantShapesExternal: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -8884,7 +8873,7 @@ public struct UnionVariantShapesExternalEmpty: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -8909,7 +8898,6 @@ public struct UnionVariantShapesExternalEmpty: ArriClientModel {
 
         )
     }
-    
 }
     
 
@@ -8925,12 +8913,8 @@ public struct UnionVariantShapesExternalAllOptional: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        if json["first"].exists() {
-            self.first = json["first"].string    
-        }
-        if json["second"].exists() {
-                    self.second = json["second"].int32
-                }
+        self.first = json["first"]?.string
+        self.second = json["second"]?.int32
     }
     public init(JSONData: Data) {
         do {
@@ -8943,7 +8927,7 @@ public struct UnionVariantShapesExternalAllOptional: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -8986,7 +8970,6 @@ __numKeys += 1
             second: self.second
         )
     }
-    
 }
     
 
@@ -9005,13 +8988,9 @@ public struct UnionVariantShapesExternalMixed: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.required = json["required"].string ?? ""
-        if json["nullable"].string != nil {
-            self.nullable = json["nullable"].string
-        }
-        if json["optional"].exists() {
-            self.optional = json["optional"].string    
-        }
+        self.required = json["required"]?.string ?? ""
+        self.nullable = json["nullable"]?.string
+        self.optional = json["optional"]?.string
     }
     public init(JSONData: Data) {
         do {
@@ -9024,7 +9003,7 @@ public struct UnionVariantShapesExternalMixed: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -9070,7 +9049,6 @@ public struct UnionVariantShapesExternalMixed: ArriClientModel {
             optional: self.optional
         )
     }
-    
 }
     
 
@@ -9082,21 +9060,21 @@ public enum UnionVariantShapesAdjacent: ArriClientModel {
         self = .empty(UnionVariantShapesAdjacentEmpty())
     }
     public init(json: JSON) {
-        let __tag = json["kind"].string ?? ""
+        let __tag = json["kind"]?.string ?? ""
         switch (__tag) {
             case "empty":
                 var __variantValue: UnionVariantShapesAdjacentEmpty
-                __variantValue = UnionVariantShapesAdjacentEmpty(json: json["data"])
+                __variantValue = UnionVariantShapesAdjacentEmpty(json: json["data"] ?? .null)
                 self = .empty(__variantValue)
                 break
             case "all-optional":
                 var __variantValue: UnionVariantShapesAdjacentAllOptional
-                __variantValue = UnionVariantShapesAdjacentAllOptional(json: json["data"])
+                __variantValue = UnionVariantShapesAdjacentAllOptional(json: json["data"] ?? .null)
                 self = .allOptional(__variantValue)
                 break
             case "mixed":
                 var __variantValue: UnionVariantShapesAdjacentMixed
-                __variantValue = UnionVariantShapesAdjacentMixed(json: json["data"])
+                __variantValue = UnionVariantShapesAdjacentMixed(json: json["data"] ?? .null)
                 self = .mixed(__variantValue)
                 break
             default:
@@ -9115,7 +9093,7 @@ public enum UnionVariantShapesAdjacent: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -9182,7 +9160,7 @@ public struct UnionVariantShapesAdjacentEmpty: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -9207,7 +9185,6 @@ public struct UnionVariantShapesAdjacentEmpty: ArriClientModel {
 
         )
     }
-    
 }
     
 
@@ -9223,12 +9200,8 @@ public struct UnionVariantShapesAdjacentAllOptional: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        if json["first"].exists() {
-            self.first = json["first"].string    
-        }
-        if json["second"].exists() {
-                    self.second = json["second"].int32
-                }
+        self.first = json["first"]?.string
+        self.second = json["second"]?.int32
     }
     public init(JSONData: Data) {
         do {
@@ -9241,7 +9214,7 @@ public struct UnionVariantShapesAdjacentAllOptional: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -9284,7 +9257,6 @@ __numKeys += 1
             second: self.second
         )
     }
-    
 }
     
 
@@ -9303,13 +9275,9 @@ public struct UnionVariantShapesAdjacentMixed: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.required = json["required"].string ?? ""
-        if json["nullable"].string != nil {
-            self.nullable = json["nullable"].string
-        }
-        if json["optional"].exists() {
-            self.optional = json["optional"].string    
-        }
+        self.required = json["required"]?.string ?? ""
+        self.nullable = json["nullable"]?.string
+        self.optional = json["optional"]?.string
     }
     public init(JSONData: Data) {
         do {
@@ -9322,7 +9290,7 @@ public struct UnionVariantShapesAdjacentMixed: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -9368,7 +9336,6 @@ public struct UnionVariantShapesAdjacentMixed: ArriClientModel {
             optional: self.optional
         )
     }
-    
 }
     
 
@@ -9387,9 +9354,9 @@ public struct UnionVariantTypes: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.external = UnionVariantTypesExternal(json: json["external"])
-        self.adjacent = UnionVariantTypesAdjacent(json: json["adjacent"])
-        self.`internal` = UnionVariantTypesInternal(json: json["internal"])
+        self.external = UnionVariantTypesExternal(json: json["external"] ?? .null)
+        self.adjacent = UnionVariantTypesAdjacent(json: json["adjacent"] ?? .null)
+        self.`internal` = UnionVariantTypesInternal(json: json["internal"] ?? .null)
     }
     public init(JSONData: Data) {
         do {
@@ -9402,7 +9369,7 @@ public struct UnionVariantTypes: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -9438,7 +9405,6 @@ public struct UnionVariantTypes: ArriClientModel {
             `internal`: self.`internal`.clone()
         )
     }
-    
 }
     
 public enum UnionVariantTypesExternal: ArriClientModel {
@@ -9460,75 +9426,73 @@ public enum UnionVariantTypesExternal: ArriClientModel {
         self = .string("")
     }
     public init(json: JSON) {
-        if json["string"].exists() {
+        if json["string"] != nil {
                 var __variantValue: String
-                __variantValue = json["string"].string ?? ""
+                __variantValue = json["string"]?.string ?? ""
                 self = .string(__variantValue)
-        } else if json["int64"].exists() {
+        } else if json["int64"] != nil {
                 var __variantValue: Int64
-                __variantValue = Int64(json["int64"].string ?? "0") ?? 0
+                __variantValue = json["int64"]?.string.flatMap { Int64($0) } ?? 0
                 self = .int64(__variantValue)
-        } else if json["uint64"].exists() {
+        } else if json["uint64"] != nil {
                 var __variantValue: UInt64
-                __variantValue = UInt64(json["uint64"].string ?? "0") ?? 0
+                __variantValue = json["uint64"]?.string.flatMap { UInt64($0) } ?? 0
                 self = .uint64(__variantValue)
-        } else if json["float64"].exists() {
+        } else if json["float64"] != nil {
                 var __variantValue: Float64
-                __variantValue = json["float64"].double ?? 0.0
+                __variantValue = json["float64"]?.double ?? 0.0
                 self = .float64(__variantValue)
-        } else if json["enumerator"].exists() {
+        } else if json["enumerator"] != nil {
                 var __variantValue: UnionVariantTypesExternalEnumerator
-                __variantValue = UnionVariantTypesExternalEnumerator(serialValue: json["enumerator"].string ?? "")
+                __variantValue = UnionVariantTypesExternalEnumerator(serialValue: json["enumerator"]?.string ?? "")
                 self = .enumerator(__variantValue)
-        } else if json["record"].exists() {
+        } else if json["record"] != nil {
                 var __variantValue: Dictionary<String, String>
                 __variantValue = Dictionary()
-            for (__key, __value) in json["record"].dictionary ?? Dictionary() {
+            for (__key, __value) in json["record"]?.object ?? JSONObject() {
                 var __parsedValue: String
-                        __parsedValue = __value.string ?? ""
+                        __parsedValue = Optional(__value)?.string ?? ""
                 __variantValue[__key] = __parsedValue            
             }
                 self = .record(__variantValue)
-        } else if json["any"].exists() {
+        } else if json["any"] != nil {
                 var __variantValue: JSON
-                __variantValue = json["any"]
+                __variantValue = json["any"] ?? .null
                 self = .any(__variantValue)
-        } else if json["nullableString"].exists() {
+        } else if json["nullableString"] != nil {
                 var __variantValue: String?
-                if json["nullableString"].string != nil {
-            __variantValue = json["nullableString"].string
-        }
+                __variantValue = json["nullableString"]?.string
                 self = .nullableString(__variantValue)
-        } else if json["nullableArray"].exists() {
+        } else if json["nullableArray"] != nil {
                 var __variantValue: [String]?
-                if json["nullableArray"].array != nil {
+                if let __variantValueJsonArray = json["nullableArray"]?.array {
         __variantValue = []
-            for __variantValueJsonElement in json["nullableArray"].array ?? [] {
+            for __variantValueJsonElement in __variantValueJsonArray {
                 var __variantValueJsonElementValue: String
-                        __variantValueJsonElementValue = __variantValueJsonElement.string ?? ""
+                        __variantValueJsonElementValue = Optional(__variantValueJsonElement)?.string ?? ""
                 __variantValue!.append(__variantValueJsonElementValue)
             }
                 }
                 self = .nullableArray(__variantValue)
-        } else if json["externalUnion"].exists() {
+        } else if json["externalUnion"] != nil {
                 var __variantValue: UnionVariantTypesExternalExternalUnion
-                __variantValue = UnionVariantTypesExternalExternalUnion(json: json["externalUnion"])
+                __variantValue = UnionVariantTypesExternalExternalUnion(json: json["externalUnion"] ?? .null)
                 self = .externalUnion(__variantValue)
-        } else if json["internalUnion"].exists() {
+        } else if json["internalUnion"] != nil {
                 var __variantValue: UnionVariantTypesExternalInternalUnion
-                __variantValue = UnionVariantTypesExternalInternalUnion(json: json["internalUnion"])
+                __variantValue = UnionVariantTypesExternalInternalUnion(json: json["internalUnion"] ?? .null)
                 self = .internalUnion(__variantValue)
-        } else if json["adjacentUnion"].exists() {
+        } else if json["adjacentUnion"] != nil {
                 var __variantValue: UnionVariantTypesExternalAdjacentUnion
-                __variantValue = UnionVariantTypesExternalAdjacentUnion(json: json["adjacentUnion"])
+                __variantValue = UnionVariantTypesExternalAdjacentUnion(json: json["adjacentUnion"] ?? .null)
                 self = .adjacentUnion(__variantValue)
-        } else if json["class"].exists() {
+        } else if json["class"] != nil {
                 var __variantValue: String
-                __variantValue = json["class"].string ?? ""
+                __variantValue = json["class"]?.string ?? ""
                 self = .`class`(__variantValue)
-        } else if json["default"].exists() {
+        } else if json["default"] != nil {
                 var __variantValue: String
-                __variantValue = json["default"].string ?? ""
+                __variantValue = json["default"]?.string ?? ""
                 self = .`default`(__variantValue)
         } else {
             self = .string("")
@@ -9545,7 +9509,7 @@ public enum UnionVariantTypesExternal: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -9589,7 +9553,7 @@ public enum UnionVariantTypesExternal: ArriClientModel {
                 break
             case .any(let __variantValue):
                 __json += "\"any\":"
-                __json += serializeAny(input: __variantValue)
+                __json += __variantValue.toJSONString()
                 break
             case .nullableString(let __variantValue):
                 __json += "\"nullableString\":"
@@ -9734,9 +9698,9 @@ public enum UnionVariantTypesExternalExternalUnion: ArriClientModel {
         self = .text("")
     }
     public init(json: JSON) {
-        if json["text"].exists() {
+        if json["text"] != nil {
                 var __variantValue: String
-                __variantValue = json["text"].string ?? ""
+                __variantValue = json["text"]?.string ?? ""
                 self = .text(__variantValue)
         } else {
             self = .text("")
@@ -9753,7 +9717,7 @@ public enum UnionVariantTypesExternalExternalUnion: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -9791,7 +9755,7 @@ public enum UnionVariantTypesExternalInternalUnion: ArriClientModel {
         self = .circle(UnionVariantTypesExternalInternalUnionCircle())
     }
     public init(json: JSON) {
-        let __tag = json["shape"].string ?? ""
+        let __tag = json["shape"]?.string ?? ""
         switch (__tag) {
             case "circle":
                 self = .circle(UnionVariantTypesExternalInternalUnionCircle(json: json))
@@ -9812,7 +9776,7 @@ public enum UnionVariantTypesExternalInternalUnion: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -9849,7 +9813,7 @@ public struct UnionVariantTypesExternalInternalUnionCircle: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.radius = json["radius"].double ?? 0.0
+        self.radius = json["radius"]?.double ?? 0.0
     }
     public init(JSONData: Data) {
         do {
@@ -9862,7 +9826,7 @@ public struct UnionVariantTypesExternalInternalUnionCircle: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -9890,7 +9854,6 @@ public struct UnionVariantTypesExternalInternalUnionCircle: ArriClientModel {
             radius: self.radius
         )
     }
-    
 }
     
 
@@ -9900,11 +9863,11 @@ public enum UnionVariantTypesExternalAdjacentUnion: ArriClientModel {
         self = .text("")
     }
     public init(json: JSON) {
-        let __tag = json["kind"].string ?? ""
+        let __tag = json["kind"]?.string ?? ""
         switch (__tag) {
             case "text":
                 var __variantValue: String
-                __variantValue = json["data"].string ?? ""
+                __variantValue = json["data"]?.string ?? ""
                 self = .text(__variantValue)
                 break
             default:
@@ -9923,7 +9886,7 @@ public enum UnionVariantTypesExternalAdjacentUnion: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -9974,62 +9937,60 @@ public enum UnionVariantTypesAdjacent: ArriClientModel {
         self = .string("")
     }
     public init(json: JSON) {
-        let __tag = json["kind"].string ?? ""
+        let __tag = json["kind"]?.string ?? ""
         switch (__tag) {
             case "string":
                 var __variantValue: String
-                __variantValue = json["data"].string ?? ""
+                __variantValue = json["data"]?.string ?? ""
                 self = .string(__variantValue)
                 break
             case "int64":
                 var __variantValue: Int64
-                __variantValue = Int64(json["data"].string ?? "0") ?? 0
+                __variantValue = json["data"]?.string.flatMap { Int64($0) } ?? 0
                 self = .int64(__variantValue)
                 break
             case "uint64":
                 var __variantValue: UInt64
-                __variantValue = UInt64(json["data"].string ?? "0") ?? 0
+                __variantValue = json["data"]?.string.flatMap { UInt64($0) } ?? 0
                 self = .uint64(__variantValue)
                 break
             case "float64":
                 var __variantValue: Float64
-                __variantValue = json["data"].double ?? 0.0
+                __variantValue = json["data"]?.double ?? 0.0
                 self = .float64(__variantValue)
                 break
             case "enumerator":
                 var __variantValue: UnionVariantTypesAdjacentEnumerator
-                __variantValue = UnionVariantTypesAdjacentEnumerator(serialValue: json["data"].string ?? "")
+                __variantValue = UnionVariantTypesAdjacentEnumerator(serialValue: json["data"]?.string ?? "")
                 self = .enumerator(__variantValue)
                 break
             case "record":
                 var __variantValue: Dictionary<String, String>
                 __variantValue = Dictionary()
-            for (__key, __value) in json["data"].dictionary ?? Dictionary() {
+            for (__key, __value) in json["data"]?.object ?? JSONObject() {
                 var __parsedValue: String
-                        __parsedValue = __value.string ?? ""
+                        __parsedValue = Optional(__value)?.string ?? ""
                 __variantValue[__key] = __parsedValue            
             }
                 self = .record(__variantValue)
                 break
             case "any":
                 var __variantValue: JSON
-                __variantValue = json["data"]
+                __variantValue = json["data"] ?? .null
                 self = .any(__variantValue)
                 break
             case "nullableString":
                 var __variantValue: String?
-                if json["data"].string != nil {
-            __variantValue = json["data"].string
-        }
+                __variantValue = json["data"]?.string
                 self = .nullableString(__variantValue)
                 break
             case "nullableArray":
                 var __variantValue: [String]?
-                if json["data"].array != nil {
+                if let __variantValueJsonArray = json["data"]?.array {
         __variantValue = []
-            for __variantValueJsonElement in json["data"].array ?? [] {
+            for __variantValueJsonElement in __variantValueJsonArray {
                 var __variantValueJsonElementValue: String
-                        __variantValueJsonElementValue = __variantValueJsonElement.string ?? ""
+                        __variantValueJsonElementValue = Optional(__variantValueJsonElement)?.string ?? ""
                 __variantValue!.append(__variantValueJsonElementValue)
             }
                 }
@@ -10037,27 +9998,27 @@ public enum UnionVariantTypesAdjacent: ArriClientModel {
                 break
             case "externalUnion":
                 var __variantValue: UnionVariantTypesAdjacentExternalUnion
-                __variantValue = UnionVariantTypesAdjacentExternalUnion(json: json["data"])
+                __variantValue = UnionVariantTypesAdjacentExternalUnion(json: json["data"] ?? .null)
                 self = .externalUnion(__variantValue)
                 break
             case "internalUnion":
                 var __variantValue: UnionVariantTypesAdjacentInternalUnion
-                __variantValue = UnionVariantTypesAdjacentInternalUnion(json: json["data"])
+                __variantValue = UnionVariantTypesAdjacentInternalUnion(json: json["data"] ?? .null)
                 self = .internalUnion(__variantValue)
                 break
             case "adjacentUnion":
                 var __variantValue: UnionVariantTypesAdjacentAdjacentUnion
-                __variantValue = UnionVariantTypesAdjacentAdjacentUnion(json: json["data"])
+                __variantValue = UnionVariantTypesAdjacentAdjacentUnion(json: json["data"] ?? .null)
                 self = .adjacentUnion(__variantValue)
                 break
             case "class":
                 var __variantValue: String
-                __variantValue = json["data"].string ?? ""
+                __variantValue = json["data"]?.string ?? ""
                 self = .`class`(__variantValue)
                 break
             case "default":
                 var __variantValue: String
-                __variantValue = json["data"].string ?? ""
+                __variantValue = json["data"]?.string ?? ""
                 self = .`default`(__variantValue)
                 break
             default:
@@ -10076,7 +10037,7 @@ public enum UnionVariantTypesAdjacent: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -10120,7 +10081,7 @@ public enum UnionVariantTypesAdjacent: ArriClientModel {
                 break
             case .any(let __variantValue):
                 __json += "\"kind\":\"any\",\"data\":"
-                __json += serializeAny(input: __variantValue)
+                __json += __variantValue.toJSONString()
                 break
             case .nullableString(let __variantValue):
                 __json += "\"kind\":\"nullableString\",\"data\":"
@@ -10265,9 +10226,9 @@ public enum UnionVariantTypesAdjacentExternalUnion: ArriClientModel {
         self = .text("")
     }
     public init(json: JSON) {
-        if json["text"].exists() {
+        if json["text"] != nil {
                 var __variantValue: String
-                __variantValue = json["text"].string ?? ""
+                __variantValue = json["text"]?.string ?? ""
                 self = .text(__variantValue)
         } else {
             self = .text("")
@@ -10284,7 +10245,7 @@ public enum UnionVariantTypesAdjacentExternalUnion: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -10322,7 +10283,7 @@ public enum UnionVariantTypesAdjacentInternalUnion: ArriClientModel {
         self = .circle(UnionVariantTypesAdjacentInternalUnionCircle())
     }
     public init(json: JSON) {
-        let __tag = json["shape"].string ?? ""
+        let __tag = json["shape"]?.string ?? ""
         switch (__tag) {
             case "circle":
                 self = .circle(UnionVariantTypesAdjacentInternalUnionCircle(json: json))
@@ -10343,7 +10304,7 @@ public enum UnionVariantTypesAdjacentInternalUnion: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -10380,7 +10341,7 @@ public struct UnionVariantTypesAdjacentInternalUnionCircle: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.radius = json["radius"].double ?? 0.0
+        self.radius = json["radius"]?.double ?? 0.0
     }
     public init(JSONData: Data) {
         do {
@@ -10393,7 +10354,7 @@ public struct UnionVariantTypesAdjacentInternalUnionCircle: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -10421,7 +10382,6 @@ public struct UnionVariantTypesAdjacentInternalUnionCircle: ArriClientModel {
             radius: self.radius
         )
     }
-    
 }
     
 
@@ -10431,11 +10391,11 @@ public enum UnionVariantTypesAdjacentAdjacentUnion: ArriClientModel {
         self = .text("")
     }
     public init(json: JSON) {
-        let __tag = json["kind"].string ?? ""
+        let __tag = json["kind"]?.string ?? ""
         switch (__tag) {
             case "text":
                 var __variantValue: String
-                __variantValue = json["data"].string ?? ""
+                __variantValue = json["data"]?.string ?? ""
                 self = .text(__variantValue)
                 break
             default:
@@ -10454,7 +10414,7 @@ public enum UnionVariantTypesAdjacentAdjacentUnion: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -10493,7 +10453,7 @@ public enum UnionVariantTypesInternal: ArriClientModel {
         self = .`class`(UnionVariantTypesInternalClass())
     }
     public init(json: JSON) {
-        let __tag = json["kind"].string ?? ""
+        let __tag = json["kind"]?.string ?? ""
         switch (__tag) {
             case "class":
                 self = .`class`(UnionVariantTypesInternalClass(json: json))
@@ -10517,7 +10477,7 @@ public enum UnionVariantTypesInternal: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -10563,8 +10523,8 @@ public struct UnionVariantTypesInternalClass: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.`for` = json["for"].string ?? ""
-        self.`default` = json["default"].string ?? ""
+        self.`for` = json["for"]?.string ?? ""
+        self.`default` = json["default"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -10577,7 +10537,7 @@ public struct UnionVariantTypesInternalClass: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -10609,7 +10569,6 @@ public struct UnionVariantTypesInternalClass: ArriClientModel {
             default: self.`default`
         )
     }
-    
 }
     
 
@@ -10632,10 +10591,10 @@ public struct UnionVariantTypesInternalDefault: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.`class` = json["class"].string ?? ""
-        self.internalUnion = UnionVariantTypesInternalDefaultInternalUnion(json: json["internalUnion"])
-        self.adjacentUnion = UnionVariantTypesInternalDefaultAdjacentUnion(json: json["adjacentUnion"])
-        self.externalUnion = UnionVariantTypesInternalDefaultExternalUnion(json: json["externalUnion"])
+        self.`class` = json["class"]?.string ?? ""
+        self.internalUnion = UnionVariantTypesInternalDefaultInternalUnion(json: json["internalUnion"] ?? .null)
+        self.adjacentUnion = UnionVariantTypesInternalDefaultAdjacentUnion(json: json["adjacentUnion"] ?? .null)
+        self.externalUnion = UnionVariantTypesInternalDefaultExternalUnion(json: json["externalUnion"] ?? .null)
     }
     public init(JSONData: Data) {
         do {
@@ -10648,7 +10607,7 @@ public struct UnionVariantTypesInternalDefault: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -10690,7 +10649,6 @@ public struct UnionVariantTypesInternalDefault: ArriClientModel {
             externalUnion: self.externalUnion.clone()
         )
     }
-    
 }
     
 public enum UnionVariantTypesInternalDefaultInternalUnion: ArriClientModel {
@@ -10699,7 +10657,7 @@ public enum UnionVariantTypesInternalDefaultInternalUnion: ArriClientModel {
         self = .circle(UnionVariantTypesInternalDefaultInternalUnionCircle())
     }
     public init(json: JSON) {
-        let __tag = json["shape"].string ?? ""
+        let __tag = json["shape"]?.string ?? ""
         switch (__tag) {
             case "circle":
                 self = .circle(UnionVariantTypesInternalDefaultInternalUnionCircle(json: json))
@@ -10720,7 +10678,7 @@ public enum UnionVariantTypesInternalDefaultInternalUnion: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -10757,7 +10715,7 @@ public struct UnionVariantTypesInternalDefaultInternalUnionCircle: ArriClientMod
     }
     public init() {}
     public init(json: JSON) {
-        self.radius = json["radius"].double ?? 0.0
+        self.radius = json["radius"]?.double ?? 0.0
     }
     public init(JSONData: Data) {
         do {
@@ -10770,7 +10728,7 @@ public struct UnionVariantTypesInternalDefaultInternalUnionCircle: ArriClientMod
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -10798,7 +10756,6 @@ public struct UnionVariantTypesInternalDefaultInternalUnionCircle: ArriClientMod
             radius: self.radius
         )
     }
-    
 }
     
 
@@ -10808,11 +10765,11 @@ public enum UnionVariantTypesInternalDefaultAdjacentUnion: ArriClientModel {
         self = .text("")
     }
     public init(json: JSON) {
-        let __tag = json["kind"].string ?? ""
+        let __tag = json["kind"]?.string ?? ""
         switch (__tag) {
             case "text":
                 var __variantValue: String
-                __variantValue = json["data"].string ?? ""
+                __variantValue = json["data"]?.string ?? ""
                 self = .text(__variantValue)
                 break
             default:
@@ -10831,7 +10788,7 @@ public enum UnionVariantTypesInternalDefaultAdjacentUnion: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -10869,9 +10826,9 @@ public enum UnionVariantTypesInternalDefaultExternalUnion: ArriClientModel {
         self = .text("")
     }
     public init(json: JSON) {
-        if json["text"].exists() {
+        if json["text"] != nil {
                 var __variantValue: String
-                __variantValue = json["text"].string ?? ""
+                __variantValue = json["text"]?.string ?? ""
                 self = .text(__variantValue)
         } else {
             self = .text("")
@@ -10888,7 +10845,7 @@ public enum UnionVariantTypesInternalDefaultExternalUnion: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -10929,7 +10886,7 @@ public struct AutoReconnectParams: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.messageCount = json["messageCount"].uInt8 ?? 0
+        self.messageCount = json["messageCount"]?.uint8 ?? 0
     }
     public init(JSONData: Data) {
         do {
@@ -10942,7 +10899,7 @@ public struct AutoReconnectParams: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -10968,7 +10925,6 @@ public struct AutoReconnectParams: ArriClientModel {
             messageCount: self.messageCount
         )
     }
-    
 }
     
 
@@ -10984,8 +10940,8 @@ public struct AutoReconnectResponse: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.count = json["count"].uInt8 ?? 0
-        self.message = json["message"].string ?? ""
+        self.count = json["count"]?.uint8 ?? 0
+        self.message = json["message"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -10998,7 +10954,7 @@ public struct AutoReconnectResponse: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -11028,223 +10984,6 @@ public struct AutoReconnectResponse: ArriClientModel {
             message: self.message
         )
     }
-    
-}
-    
-
-public struct StreamConnectionErrorTestParams: ArriClientModel {
-    public var statusCode: Int32 = 0
-    public var statusMessage: String = ""
-    public init(
-        statusCode: Int32,
-        statusMessage: String
-    ) {
-            self.statusCode = statusCode
-            self.statusMessage = statusMessage
-    }
-    public init() {}
-    public init(json: JSON) {
-        self.statusCode = json["statusCode"].int32 ?? 0
-        self.statusMessage = json["statusMessage"].string ?? ""
-    }
-    public init(JSONData: Data) {
-        do {
-            let json = try JSON(data: JSONData)
-            self.init(json: json)
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public init(JSONString: String) {
-        do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
-            self.init(json: json) 
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public func toJSONString() -> String {
-        var __json = "{"
-
-        __json += "\"statusCode\":"
-        __json += "\(self.statusCode)"
-        __json += ",\"statusMessage\":"
-        __json += serializeString(input: self.statusMessage)
-        __json += "}"
-        return __json
-    }
-    public func toURLQueryParts() -> [URLQueryItem] {
-        var __queryParts: [URLQueryItem] = []
-        __queryParts.append(URLQueryItem(name: "statusCode", value: "\(self.statusCode)"))
-        __queryParts.append(URLQueryItem(name: "statusMessage", value: self.statusMessage))
-        return __queryParts
-    }
-    public func clone() -> StreamConnectionErrorTestParams {
-
-        return StreamConnectionErrorTestParams(
-            statusCode: self.statusCode,
-            statusMessage: self.statusMessage
-        )
-    }
-    
-}
-    
-
-public struct StreamConnectionErrorTestResponse: ArriClientModel {
-    public var message: String = ""
-    public init(
-        message: String
-    ) {
-            self.message = message
-    }
-    public init() {}
-    public init(json: JSON) {
-        self.message = json["message"].string ?? ""
-    }
-    public init(JSONData: Data) {
-        do {
-            let json = try JSON(data: JSONData)
-            self.init(json: json)
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public init(JSONString: String) {
-        do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
-            self.init(json: json) 
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public func toJSONString() -> String {
-        var __json = "{"
-
-        __json += "\"message\":"
-        __json += serializeString(input: self.message)
-        __json += "}"
-        return __json
-    }
-    public func toURLQueryParts() -> [URLQueryItem] {
-        var __queryParts: [URLQueryItem] = []
-        __queryParts.append(URLQueryItem(name: "message", value: self.message))
-        return __queryParts
-    }
-    public func clone() -> StreamConnectionErrorTestResponse {
-
-        return StreamConnectionErrorTestResponse(
-            message: self.message
-        )
-    }
-    
-}
-    
-
-public struct StreamHeartbeatDetectionTestParams: ArriClientModel {
-    public var heartbeatEnabled: Bool = false
-    public init(
-        heartbeatEnabled: Bool
-    ) {
-            self.heartbeatEnabled = heartbeatEnabled
-    }
-    public init() {}
-    public init(json: JSON) {
-        self.heartbeatEnabled = json["heartbeatEnabled"].bool ?? false
-    }
-    public init(JSONData: Data) {
-        do {
-            let json = try JSON(data: JSONData)
-            self.init(json: json)
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public init(JSONString: String) {
-        do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
-            self.init(json: json) 
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public func toJSONString() -> String {
-        var __json = "{"
-
-        __json += "\"heartbeatEnabled\":"
-        __json += "\(self.heartbeatEnabled)"
-        __json += "}"
-        return __json
-    }
-    public func toURLQueryParts() -> [URLQueryItem] {
-        var __queryParts: [URLQueryItem] = []
-        __queryParts.append(URLQueryItem(name: "heartbeatEnabled", value: "\(self.heartbeatEnabled)"))
-        return __queryParts
-    }
-    public func clone() -> StreamHeartbeatDetectionTestParams {
-
-        return StreamHeartbeatDetectionTestParams(
-            heartbeatEnabled: self.heartbeatEnabled
-        )
-    }
-    
-}
-    
-
-public struct StreamHeartbeatDetectionTestResponse: ArriClientModel {
-    public var message: String = ""
-    public init(
-        message: String
-    ) {
-            self.message = message
-    }
-    public init() {}
-    public init(json: JSON) {
-        self.message = json["message"].string ?? ""
-    }
-    public init(JSONData: Data) {
-        do {
-            let json = try JSON(data: JSONData)
-            self.init(json: json)
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public init(JSONString: String) {
-        do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
-            self.init(json: json) 
-        } catch {
-            print("[WARNING] Error parsing JSON: \(error)")
-            self.init()
-        }
-    }
-    public func toJSONString() -> String {
-        var __json = "{"
-
-        __json += "\"message\":"
-        __json += serializeString(input: self.message)
-        __json += "}"
-        return __json
-    }
-    public func toURLQueryParts() -> [URLQueryItem] {
-        var __queryParts: [URLQueryItem] = []
-        __queryParts.append(URLQueryItem(name: "message", value: self.message))
-        return __queryParts
-    }
-    public func clone() -> StreamHeartbeatDetectionTestResponse {
-
-        return StreamHeartbeatDetectionTestResponse(
-            message: self.message
-        )
-    }
-    
 }
     
 
@@ -11261,15 +11000,15 @@ public struct StreamLargeObjectsResponse: ArriClientModel {
     public init() {}
     public init(json: JSON) {
         self.numbers = []
-            for __numbersJsonElement in json["numbers"].array ?? [] {
+            for __numbersJsonElement in json["numbers"]?.array ?? [] {
                 var __numbersJsonElementValue: Float64
-                        __numbersJsonElementValue = __numbersJsonElement.double ?? 0.0
+                        __numbersJsonElementValue = Optional(__numbersJsonElement)?.double ?? 0.0
                 self.numbers.append(__numbersJsonElementValue)
             }
         self.objects = []
-            for __objectsJsonElement in json["objects"].array ?? [] {
+            for __objectsJsonElement in json["objects"]?.array ?? [] {
                 var __objectsJsonElementValue: StreamLargeObjectsResponseObjectsElement
-                        __objectsJsonElementValue = StreamLargeObjectsResponseObjectsElement(json: __objectsJsonElement)
+                        __objectsJsonElementValue = StreamLargeObjectsResponseObjectsElement(json: Optional(__objectsJsonElement) ?? .null)
                 self.objects.append(__objectsJsonElementValue)
             }
     }
@@ -11284,7 +11023,7 @@ public struct StreamLargeObjectsResponse: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -11337,7 +11076,6 @@ var __objectsCloned: [StreamLargeObjectsResponseObjectsElement] = []
             objects: __objectsCloned
         )
     }
-    
 }
     
 public struct StreamLargeObjectsResponseObjectsElement: ArriClientModel {
@@ -11355,9 +11093,9 @@ public struct StreamLargeObjectsResponseObjectsElement: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.id = json["id"].string ?? ""
-        self.name = json["name"].string ?? ""
-        self.email = json["email"].string ?? ""
+        self.id = json["id"]?.string ?? ""
+        self.name = json["name"]?.string ?? ""
+        self.email = json["email"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -11370,7 +11108,7 @@ public struct StreamLargeObjectsResponseObjectsElement: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -11404,7 +11142,6 @@ public struct StreamLargeObjectsResponseObjectsElement: ArriClientModel {
             email: self.email
         )
     }
-    
 }
     
 
@@ -11417,7 +11154,7 @@ public struct ChatMessageParams: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.channelId = json["channelId"].string ?? ""
+        self.channelId = json["channelId"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -11430,7 +11167,7 @@ public struct ChatMessageParams: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -11456,7 +11193,6 @@ public struct ChatMessageParams: ArriClientModel {
             channelId: self.channelId
         )
     }
-    
 }
     
 
@@ -11468,7 +11204,7 @@ public enum ChatMessage: ArriClientModel {
         self = .text(ChatMessageText())
     }
     public init(json: JSON) {
-        let __tag = json["messageType"].string ?? ""
+        let __tag = json["messageType"]?.string ?? ""
         switch (__tag) {
             case "TEXT":
                 self = .text(ChatMessageText(json: json))
@@ -11495,7 +11231,7 @@ public enum ChatMessage: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -11556,11 +11292,11 @@ public struct ChatMessageText: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.id = json["id"].string ?? ""
-        self.channelId = json["channelId"].string ?? ""
-        self.userId = json["userId"].string ?? ""
-        self.date = parseDate(json["date"].string ?? "") ?? Date(timeIntervalSince1970: 0)
-        self.text = json["text"].string ?? ""
+        self.id = json["id"]?.string ?? ""
+        self.channelId = json["channelId"]?.string ?? ""
+        self.userId = json["userId"]?.string ?? ""
+        self.date = json["date"]?.string.flatMap { parseDate($0) } ?? Date(timeIntervalSince1970: 0)
+        self.text = json["text"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -11573,7 +11309,7 @@ public struct ChatMessageText: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -11617,7 +11353,6 @@ public struct ChatMessageText: ArriClientModel {
             text: self.text
         )
     }
-    
 }
     
 
@@ -11643,11 +11378,11 @@ public struct ChatMessageImage: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.id = json["id"].string ?? ""
-        self.channelId = json["channelId"].string ?? ""
-        self.userId = json["userId"].string ?? ""
-        self.date = parseDate(json["date"].string ?? "") ?? Date(timeIntervalSince1970: 0)
-        self.image = json["image"].string ?? ""
+        self.id = json["id"]?.string ?? ""
+        self.channelId = json["channelId"]?.string ?? ""
+        self.userId = json["userId"]?.string ?? ""
+        self.date = json["date"]?.string.flatMap { parseDate($0) } ?? Date(timeIntervalSince1970: 0)
+        self.image = json["image"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -11660,7 +11395,7 @@ public struct ChatMessageImage: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -11704,7 +11439,6 @@ public struct ChatMessageImage: ArriClientModel {
             image: self.image
         )
     }
-    
 }
     
 
@@ -11730,11 +11464,11 @@ public struct ChatMessageUrl: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.id = json["id"].string ?? ""
-        self.channelId = json["channelId"].string ?? ""
-        self.userId = json["userId"].string ?? ""
-        self.date = parseDate(json["date"].string ?? "") ?? Date(timeIntervalSince1970: 0)
-        self.url = json["url"].string ?? ""
+        self.id = json["id"]?.string ?? ""
+        self.channelId = json["channelId"]?.string ?? ""
+        self.userId = json["userId"]?.string ?? ""
+        self.date = json["date"]?.string.flatMap { parseDate($0) } ?? Date(timeIntervalSince1970: 0)
+        self.url = json["url"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -11747,7 +11481,7 @@ public struct ChatMessageUrl: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -11791,20 +11525,23 @@ public struct ChatMessageUrl: ArriClientModel {
             url: self.url
         )
     }
-    
 }
     
 
-public struct TestsStreamRetryWithNewCredentialsResponse: ArriClientModel {
-    public var message: String = ""
+public struct StreamResumableParams: ArriClientModel {
+    public var total: UInt16 = 0
+    public var perConnection: UInt16 = 0
     public init(
-        message: String
+        total: UInt16,
+        perConnection: UInt16
     ) {
-            self.message = message
+            self.total = total
+            self.perConnection = perConnection
     }
     public init() {}
     public init(json: JSON) {
-        self.message = json["message"].string ?? ""
+        self.total = json["total"]?.uint16 ?? 0
+        self.perConnection = json["perConnection"]?.uint16 ?? 0
     }
     public init(JSONData: Data) {
         do {
@@ -11817,7 +11554,113 @@ public struct TestsStreamRetryWithNewCredentialsResponse: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"total\":"
+        __json += "\(self.total)"
+        __json += ",\"perConnection\":"
+        __json += "\(self.perConnection)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "total", value: "\(self.total)"))
+        __queryParts.append(URLQueryItem(name: "perConnection", value: "\(self.perConnection)"))
+        return __queryParts
+    }
+    public func clone() -> StreamResumableParams {
+
+        return StreamResumableParams(
+            total: self.total,
+            perConnection: self.perConnection
+        )
+    }
+}
+    
+
+public struct StreamResumableResponse: ArriClientModel {
+    public var index: UInt16 = 0
+    public init(
+        index: UInt16
+    ) {
+            self.index = index
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.index = json["index"]?.uint16 ?? 0
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(parsing: JSONString)
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"index\":"
+        __json += "\(self.index)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "index", value: "\(self.index)"))
+        return __queryParts
+    }
+    public func clone() -> StreamResumableResponse {
+
+        return StreamResumableResponse(
+            index: self.index
+        )
+    }
+}
+    
+
+public struct StreamRetryWithNewCredentialsResponse: ArriClientModel {
+    public var message: String = ""
+    public init(
+        message: String
+    ) {
+            self.message = message
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.message = json["message"]?.string ?? ""
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -11837,26 +11680,25 @@ public struct TestsStreamRetryWithNewCredentialsResponse: ArriClientModel {
         __queryParts.append(URLQueryItem(name: "message", value: self.message))
         return __queryParts
     }
-    public func clone() -> TestsStreamRetryWithNewCredentialsResponse {
+    public func clone() -> StreamRetryWithNewCredentialsResponse {
 
-        return TestsStreamRetryWithNewCredentialsResponse(
+        return StreamRetryWithNewCredentialsResponse(
             message: self.message
         )
     }
-    
 }
     
 
-public struct UsersWatchUserParams: ArriClientModel {
-    public var userId: String = ""
+public struct StreamThenFailParams: ArriClientModel {
+    public var itemCount: UInt8 = 0
     public init(
-        userId: String
+        itemCount: UInt8
     ) {
-            self.userId = userId
+            self.itemCount = itemCount
     }
     public init() {}
     public init(json: JSON) {
-        self.userId = json["userId"].string ?? ""
+        self.itemCount = json["itemCount"]?.uint8 ?? 0
     }
     public init(JSONData: Data) {
         do {
@@ -11869,7 +11711,490 @@ public struct UsersWatchUserParams: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"itemCount\":"
+        __json += "\(self.itemCount)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "itemCount", value: "\(self.itemCount)"))
+        return __queryParts
+    }
+    public func clone() -> StreamThenFailParams {
+
+        return StreamThenFailParams(
+            itemCount: self.itemCount
+        )
+    }
+}
+    
+
+public struct StreamThenFailResponse: ArriClientModel {
+    public var index: UInt8 = 0
+    public init(
+        index: UInt8
+    ) {
+            self.index = index
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.index = json["index"]?.uint8 ?? 0
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(parsing: JSONString)
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"index\":"
+        __json += "\(self.index)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "index", value: "\(self.index)"))
+        return __queryParts
+    }
+    public func clone() -> StreamThenFailResponse {
+
+        return StreamThenFailResponse(
+            index: self.index
+        )
+    }
+}
+    
+
+public struct StreamUntilCancelledResponse: ArriClientModel {
+    public var index: UInt32 = 0
+    public init(
+        index: UInt32
+    ) {
+            self.index = index
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.index = json["index"]?.uint32 ?? 0
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(parsing: JSONString)
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"index\":"
+        __json += "\(self.index)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "index", value: "\(self.index)"))
+        return __queryParts
+    }
+    public func clone() -> StreamUntilCancelledResponse {
+
+        return StreamUntilCancelledResponse(
+            index: self.index
+        )
+    }
+}
+    
+
+public struct StreamWithPauseParams: ArriClientModel {
+    public var pauseMs: UInt32 = 0
+    public init(
+        pauseMs: UInt32
+    ) {
+            self.pauseMs = pauseMs
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.pauseMs = json["pauseMs"]?.uint32 ?? 0
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(parsing: JSONString)
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"pauseMs\":"
+        __json += "\(self.pauseMs)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "pauseMs", value: "\(self.pauseMs)"))
+        return __queryParts
+    }
+    public func clone() -> StreamWithPauseParams {
+
+        return StreamWithPauseParams(
+            pauseMs: self.pauseMs
+        )
+    }
+}
+    
+
+public struct StreamWithPauseResponse: ArriClientModel {
+    public var index: UInt8 = 0
+    public init(
+        index: UInt8
+    ) {
+            self.index = index
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.index = json["index"]?.uint8 ?? 0
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(parsing: JSONString)
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"index\":"
+        __json += "\(self.index)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "index", value: "\(self.index)"))
+        return __queryParts
+    }
+    public func clone() -> StreamWithPauseResponse {
+
+        return StreamWithPauseResponse(
+            index: self.index
+        )
+    }
+}
+    
+
+public struct UploadChatMessagesResult: ArriClientModel {
+    public var count: UInt32 = 0
+    public var messages: [ChatMessage] = []
+    public init(
+        count: UInt32,
+        messages: [ChatMessage]
+    ) {
+            self.count = count
+            self.messages = messages
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.count = json["count"]?.uint32 ?? 0
+        self.messages = []
+            for __messagesJsonElement in json["messages"]?.array ?? [] {
+                var __messagesJsonElementValue: ChatMessage
+                        __messagesJsonElementValue = ChatMessage(json: Optional(__messagesJsonElement) ?? .null)
+                self.messages.append(__messagesJsonElementValue)
+            }
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(parsing: JSONString)
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"count\":"
+        __json += "\(self.count)"
+        __json += ",\"messages\":"
+       __json += "["
+            for (__index, __element) in self.messages.enumerated() {
+                if __index > 0 {
+                    __json += ","
+                }
+                        __json += __element.toJSONString()
+            }
+            __json += "]"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "count", value: "\(self.count)"))
+        print("[WARNING] arrays cannot be serialized to query params. Skipping field at /UploadChatMessagesResult/messages.")
+        return __queryParts
+    }
+    public func clone() -> UploadChatMessagesResult {
+var __messagesCloned: [ChatMessage] = []
+                for __messagesElement in self.messages {
+                    
+                    __messagesCloned.append(__messagesElement.clone())
+                }
+        return UploadChatMessagesResult(
+            count: self.count,
+            messages: __messagesCloned
+        )
+    }
+}
+    
+
+public struct UploadThenFailResponse: ArriClientModel {
+    public var count: UInt32 = 0
+    public init(
+        count: UInt32
+    ) {
+            self.count = count
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.count = json["count"]?.uint32 ?? 0
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(parsing: JSONString)
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"count\":"
+        __json += "\(self.count)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "count", value: "\(self.count)"))
+        return __queryParts
+    }
+    public func clone() -> UploadThenFailResponse {
+
+        return UploadThenFailResponse(
+            count: self.count
+        )
+    }
+}
+    
+
+public struct UploadUntilCancelledItem: ArriClientModel {
+    public var index: UInt32 = 0
+    public init(
+        index: UInt32
+    ) {
+            self.index = index
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.index = json["index"]?.uint32 ?? 0
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(parsing: JSONString)
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"index\":"
+        __json += "\(self.index)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "index", value: "\(self.index)"))
+        return __queryParts
+    }
+    public func clone() -> UploadUntilCancelledItem {
+
+        return UploadUntilCancelledItem(
+            index: self.index
+        )
+    }
+}
+    
+
+public struct UploadUntilCancelledResponse: ArriClientModel {
+    public var count: UInt32 = 0
+    public init(
+        count: UInt32
+    ) {
+            self.count = count
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.count = json["count"]?.uint32 ?? 0
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(parsing: JSONString)
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"count\":"
+        __json += "\(self.count)"
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "count", value: "\(self.count)"))
+        return __queryParts
+    }
+    public func clone() -> UploadUntilCancelledResponse {
+
+        return UploadUntilCancelledResponse(
+            count: self.count
+        )
+    }
+}
+    
+
+public struct UsersWatchUserInput: ArriClientModel {
+    public var userId: String = ""
+    public init(
+        userId: String
+    ) {
+            self.userId = userId
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.userId = json["userId"]?.string ?? ""
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -11889,38 +12214,37 @@ public struct UsersWatchUserParams: ArriClientModel {
         __queryParts.append(URLQueryItem(name: "userId", value: self.userId))
         return __queryParts
     }
-    public func clone() -> UsersWatchUserParams {
+    public func clone() -> UsersWatchUserInput {
 
-        return UsersWatchUserParams(
+        return UsersWatchUserInput(
             userId: self.userId
         )
     }
-    
 }
     
 
-public struct UsersWatchUserResponse: ArriClientModel {
+public struct UsersWatchUserOutput: ArriClientModel {
     public var id: String = ""
-    public var role: UsersWatchUserResponseRole = UsersWatchUserResponseRole.standard
+    public var role: UsersWatchUserOutputRole = UsersWatchUserOutputRole.standard
     /// A profile picture
     public var photo: UserPhoto?
     public var createdAt: Date = Date(timeIntervalSince1970: 0)
     public var numFollowers: Int32 = 0
     public var settings: UserSettings = UserSettings()
-    public var recentNotifications: [UsersWatchUserResponseRecentNotificationsElement] = []
-    public var bookmarks: Dictionary<String, UsersWatchUserResponseBookmarksValue> = Dictionary()
+    public var recentNotifications: [UsersWatchUserOutputRecentNotificationsElement] = []
+    public var bookmarks: Dictionary<String, UsersWatchUserOutputBookmarksValue> = Dictionary()
     public var metadata: Dictionary<String, JSON> = Dictionary()
     public var randomList: [JSON] = []
     public var bio: String?
     public init(
         id: String,
-        role: UsersWatchUserResponseRole,
+        role: UsersWatchUserOutputRole,
         photo: UserPhoto?,
         createdAt: Date,
         numFollowers: Int32,
         settings: UserSettings,
-        recentNotifications: [UsersWatchUserResponseRecentNotificationsElement],
-        bookmarks: Dictionary<String, UsersWatchUserResponseBookmarksValue>,
+        recentNotifications: [UsersWatchUserOutputRecentNotificationsElement],
+        bookmarks: Dictionary<String, UsersWatchUserOutputBookmarksValue>,
         metadata: Dictionary<String, JSON>,
         randomList: [JSON],
         bio: String?
@@ -11939,41 +12263,39 @@ public struct UsersWatchUserResponse: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.id = json["id"].string ?? ""
-        self.role = UsersWatchUserResponseRole(serialValue: json["role"].string ?? "")
-        if json["photo"].dictionary != nil {
-                    self.photo = UserPhoto(json: json["photo"])
+        self.id = json["id"]?.string ?? ""
+        self.role = UsersWatchUserOutputRole(serialValue: json["role"]?.string ?? "")
+        if let __json = json["photo"], case .object = __json {
+                    self.photo = UserPhoto(json: __json)
                 }
-        self.createdAt = parseDate(json["createdAt"].string ?? "") ?? Date(timeIntervalSince1970: 0)
-        self.numFollowers = json["numFollowers"].int32 ?? 0
-        self.settings = UserSettings(json: json["settings"])
+        self.createdAt = json["createdAt"]?.string.flatMap { parseDate($0) } ?? Date(timeIntervalSince1970: 0)
+        self.numFollowers = json["numFollowers"]?.int32 ?? 0
+        self.settings = UserSettings(json: json["settings"] ?? .null)
         self.recentNotifications = []
-            for __recentNotificationsJsonElement in json["recentNotifications"].array ?? [] {
-                var __recentNotificationsJsonElementValue: UsersWatchUserResponseRecentNotificationsElement
-                        __recentNotificationsJsonElementValue = UsersWatchUserResponseRecentNotificationsElement(json: __recentNotificationsJsonElement)
+            for __recentNotificationsJsonElement in json["recentNotifications"]?.array ?? [] {
+                var __recentNotificationsJsonElementValue: UsersWatchUserOutputRecentNotificationsElement
+                        __recentNotificationsJsonElementValue = UsersWatchUserOutputRecentNotificationsElement(json: Optional(__recentNotificationsJsonElement) ?? .null)
                 self.recentNotifications.append(__recentNotificationsJsonElementValue)
             }
         self.bookmarks = Dictionary()
-            for (__key, __value) in json["bookmarks"].dictionary ?? Dictionary() {
-                var __parsedValue: UsersWatchUserResponseBookmarksValue
-                        __parsedValue = UsersWatchUserResponseBookmarksValue(json: __value)
+            for (__key, __value) in json["bookmarks"]?.object ?? JSONObject() {
+                var __parsedValue: UsersWatchUserOutputBookmarksValue
+                        __parsedValue = UsersWatchUserOutputBookmarksValue(json: Optional(__value) ?? .null)
                 self.bookmarks[__key] = __parsedValue            
             }
         self.metadata = Dictionary()
-            for (__key, __value) in json["metadata"].dictionary ?? Dictionary() {
+            for (__key, __value) in json["metadata"]?.object ?? JSONObject() {
                 var __parsedValue: JSON
-                        __parsedValue = __value
+                        __parsedValue = Optional(__value) ?? .null
                 self.metadata[__key] = __parsedValue            
             }
         self.randomList = []
-            for __randomListJsonElement in json["randomList"].array ?? [] {
+            for __randomListJsonElement in json["randomList"]?.array ?? [] {
                 var __randomListJsonElementValue: JSON
-                        __randomListJsonElementValue = __randomListJsonElement
+                        __randomListJsonElementValue = Optional(__randomListJsonElement) ?? .null
                 self.randomList.append(__randomListJsonElementValue)
             }
-        if json["bio"].exists() {
-            self.bio = json["bio"].string    
-        }
+        self.bio = json["bio"]?.string
     }
     public init(JSONData: Data) {
         do {
@@ -11986,7 +12308,7 @@ public struct UsersWatchUserResponse: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -12038,7 +12360,7 @@ public struct UsersWatchUserResponse: ArriClientModel {
                     __json += ","
                 }
                 __json += "\(serializeString(input: __key)):"
-                        __json += serializeAny(input: __value)
+                        __json += __value.toJSONString()
             }
             __json += "}"
         __json += ",\"randomList\":"
@@ -12047,7 +12369,7 @@ public struct UsersWatchUserResponse: ArriClientModel {
                 if __index > 0 {
                     __json += ","
                 }
-                        __json += serializeAny(input: __element)
+                        __json += __element.toJSONString()
             }
             __json += "]"
         if self.bio != nil {
@@ -12061,28 +12383,28 @@ public struct UsersWatchUserResponse: ArriClientModel {
         var __queryParts: [URLQueryItem] = []
         __queryParts.append(URLQueryItem(name: "id", value: self.id))
         __queryParts.append(URLQueryItem(name: "role", value: self.role.serialValue()))
-        print("[WARNING] nested objects cannot be serialized to query params. Skipping field at /UsersWatchUserResponse/photo.")
+        print("[WARNING] nested objects cannot be serialized to query params. Skipping field at /UsersWatchUserOutput/photo.")
         __queryParts.append(URLQueryItem(name: "createdAt", value: serializeDate(self.createdAt, withQuotes: false)))
         __queryParts.append(URLQueryItem(name: "numFollowers", value: "\(self.numFollowers)"))
-        print("[WARNING] nested objects cannot be serialized to query params. Skipping field at /UsersWatchUserResponse/settings.")
-        print("[WARNING] arrays cannot be serialized to query params. Skipping field at /UsersWatchUserResponse/recentNotifications.")
-        print("[WARNING] nested objects cannot be serialized to query params. Skipping field at /UsersWatchUserResponse/bookmarks.")
-        print("[WARNING] nested objects cannot be serialized to query params. Skipping field at /UsersWatchUserResponse/metadata.")
-        print("[WARNING] arrays cannot be serialized to query params. Skipping field at /UsersWatchUserResponse/randomList.")
+        print("[WARNING] nested objects cannot be serialized to query params. Skipping field at /UsersWatchUserOutput/settings.")
+        print("[WARNING] arrays cannot be serialized to query params. Skipping field at /UsersWatchUserOutput/recentNotifications.")
+        print("[WARNING] nested objects cannot be serialized to query params. Skipping field at /UsersWatchUserOutput/bookmarks.")
+        print("[WARNING] nested objects cannot be serialized to query params. Skipping field at /UsersWatchUserOutput/metadata.")
+        print("[WARNING] arrays cannot be serialized to query params. Skipping field at /UsersWatchUserOutput/randomList.")
         if self.bio != nil {
                     __queryParts.append(URLQueryItem(name: "bio", value: self.bio!))
                 }
         return __queryParts
     }
-    public func clone() -> UsersWatchUserResponse {
+    public func clone() -> UsersWatchUserOutput {
 
 
-var __recentNotificationsCloned: [UsersWatchUserResponseRecentNotificationsElement] = []
+var __recentNotificationsCloned: [UsersWatchUserOutputRecentNotificationsElement] = []
                 for __recentNotificationsElement in self.recentNotifications {
                     
                     __recentNotificationsCloned.append(__recentNotificationsElement.clone())
                 }
-var __bookmarksCloned: Dictionary<String, UsersWatchUserResponseBookmarksValue> = Dictionary()
+var __bookmarksCloned: Dictionary<String, UsersWatchUserOutputBookmarksValue> = Dictionary()
                     for (__bookmarksKey, __bookmarksValue) in self.bookmarks {
                         
                         __bookmarksCloned[__bookmarksKey] = __bookmarksValue.clone()
@@ -12097,7 +12419,7 @@ var __randomListCloned: [JSON] = []
                     
                     __randomListCloned.append(__randomListElement)
                 }
-        return UsersWatchUserResponse(
+        return UsersWatchUserOutput(
             id: self.id,
             role: self.role,
             photo: self.photo?.clone(),
@@ -12111,10 +12433,9 @@ var __randomListCloned: [JSON] = []
             bio: self.bio
         )
     }
-    
 }
     
-public enum UsersWatchUserResponseRole: ArriClientEnum {
+public enum UsersWatchUserOutputRole: ArriClientEnum {
     case standard
     case admin
     public init() {
@@ -12164,11 +12485,11 @@ public struct UserPhoto: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.url = json["url"].string ?? ""
-        self.width = json["width"].double ?? 0.0
-        self.height = json["height"].double ?? 0.0
-        self.bytes = Int64(json["bytes"].string ?? "0") ?? 0
-        self.nanoseconds = UInt64(json["nanoseconds"].string ?? "0") ?? 0
+        self.url = json["url"]?.string ?? ""
+        self.width = json["width"]?.double ?? 0.0
+        self.height = json["height"]?.double ?? 0.0
+        self.bytes = json["bytes"]?.string.flatMap { Int64($0) } ?? 0
+        self.nanoseconds = json["nanoseconds"]?.string.flatMap { UInt64($0) } ?? 0
     }
     public init(JSONData: Data) {
         do {
@@ -12181,7 +12502,7 @@ public struct UserPhoto: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -12223,7 +12544,6 @@ public struct UserPhoto: ArriClientModel {
             nanoseconds: self.nanoseconds
         )
     }
-    
 }
     
 
@@ -12239,8 +12559,8 @@ public struct UserSettings: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.notificationsEnabled = json["notificationsEnabled"].bool ?? false
-        self.preferredTheme = UserSettingsPreferredTheme(serialValue: json["preferredTheme"].string ?? "")
+        self.notificationsEnabled = json["notificationsEnabled"]?.bool ?? false
+        self.preferredTheme = UserSettingsPreferredTheme(serialValue: json["preferredTheme"]?.string ?? "")
     }
     public init(JSONData: Data) {
         do {
@@ -12253,7 +12573,7 @@ public struct UserSettings: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -12283,7 +12603,6 @@ public struct UserSettings: ArriClientModel {
             preferredTheme: self.preferredTheme
         )
     }
-    
 }
     
 public enum UserSettingsPreferredTheme: ArriClientEnum {
@@ -12319,23 +12638,23 @@ public enum UserSettingsPreferredTheme: ArriClientEnum {
         }
     }
 }
-public enum UsersWatchUserResponseRecentNotificationsElement: ArriClientModel {
-    case postLike(UsersWatchUserResponseRecentNotificationsElementPostLike)
-    case postComment(UsersWatchUserResponseRecentNotificationsElementPostComment)
+public enum UsersWatchUserOutputRecentNotificationsElement: ArriClientModel {
+    case postLike(UsersWatchUserOutputRecentNotificationsElementPostLike)
+    case postComment(UsersWatchUserOutputRecentNotificationsElementPostComment)
     public init() {
-        self = .postLike(UsersWatchUserResponseRecentNotificationsElementPostLike())
+        self = .postLike(UsersWatchUserOutputRecentNotificationsElementPostLike())
     }
     public init(json: JSON) {
-        let __tag = json["notificationType"].string ?? ""
+        let __tag = json["notificationType"]?.string ?? ""
         switch (__tag) {
             case "POST_LIKE":
-                self = .postLike(UsersWatchUserResponseRecentNotificationsElementPostLike(json: json))
+                self = .postLike(UsersWatchUserOutputRecentNotificationsElementPostLike(json: json))
                 break
             case "POST_COMMENT":
-                self = .postComment(UsersWatchUserResponseRecentNotificationsElementPostComment(json: json))
+                self = .postComment(UsersWatchUserOutputRecentNotificationsElementPostComment(json: json))
                 break
             default:
-                self = .postLike(UsersWatchUserResponseRecentNotificationsElementPostLike())
+                self = .postLike(UsersWatchUserOutputRecentNotificationsElementPostLike())
                 break
         }
     }
@@ -12350,7 +12669,7 @@ public enum UsersWatchUserResponseRecentNotificationsElement: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json)
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -12373,7 +12692,7 @@ public enum UsersWatchUserResponseRecentNotificationsElement: ArriClientModel {
                 return __innerVal.toURLQueryParts()
         }
     }
-    public func clone() -> UsersWatchUserResponseRecentNotificationsElement {
+    public func clone() -> UsersWatchUserOutputRecentNotificationsElement {
         switch(self) {
             case .postLike(let __innerVal):
                 return .postLike(__innerVal.clone())
@@ -12383,7 +12702,7 @@ public enum UsersWatchUserResponseRecentNotificationsElement: ArriClientModel {
     }
 }
 
-public struct UsersWatchUserResponseRecentNotificationsElementPostLike: ArriClientModel {
+public struct UsersWatchUserOutputRecentNotificationsElementPostLike: ArriClientModel {
     let notificationType: String = "POST_LIKE"
     public var postId: String = ""
     public var userId: String = ""
@@ -12396,8 +12715,8 @@ public struct UsersWatchUserResponseRecentNotificationsElementPostLike: ArriClie
     }
     public init() {}
     public init(json: JSON) {
-        self.postId = json["postId"].string ?? ""
-        self.userId = json["userId"].string ?? ""
+        self.postId = json["postId"]?.string ?? ""
+        self.userId = json["userId"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -12410,7 +12729,7 @@ public struct UsersWatchUserResponseRecentNotificationsElementPostLike: ArriClie
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -12435,18 +12754,17 @@ public struct UsersWatchUserResponseRecentNotificationsElementPostLike: ArriClie
         __queryParts.append(URLQueryItem(name: "userId", value: self.userId))
         return __queryParts
     }
-    public func clone() -> UsersWatchUserResponseRecentNotificationsElementPostLike {
+    public func clone() -> UsersWatchUserOutputRecentNotificationsElementPostLike {
 
-        return UsersWatchUserResponseRecentNotificationsElementPostLike(
+        return UsersWatchUserOutputRecentNotificationsElementPostLike(
             postId: self.postId,
             userId: self.userId
         )
     }
-    
 }
     
 
-public struct UsersWatchUserResponseRecentNotificationsElementPostComment: ArriClientModel {
+public struct UsersWatchUserOutputRecentNotificationsElementPostComment: ArriClientModel {
     let notificationType: String = "POST_COMMENT"
     public var postId: String = ""
     public var userId: String = ""
@@ -12462,9 +12780,9 @@ public struct UsersWatchUserResponseRecentNotificationsElementPostComment: ArriC
     }
     public init() {}
     public init(json: JSON) {
-        self.postId = json["postId"].string ?? ""
-        self.userId = json["userId"].string ?? ""
-        self.commentText = json["commentText"].string ?? ""
+        self.postId = json["postId"]?.string ?? ""
+        self.userId = json["userId"]?.string ?? ""
+        self.commentText = json["commentText"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -12477,7 +12795,7 @@ public struct UsersWatchUserResponseRecentNotificationsElementPostComment: ArriC
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -12505,19 +12823,18 @@ public struct UsersWatchUserResponseRecentNotificationsElementPostComment: ArriC
         __queryParts.append(URLQueryItem(name: "commentText", value: self.commentText))
         return __queryParts
     }
-    public func clone() -> UsersWatchUserResponseRecentNotificationsElementPostComment {
+    public func clone() -> UsersWatchUserOutputRecentNotificationsElementPostComment {
 
-        return UsersWatchUserResponseRecentNotificationsElementPostComment(
+        return UsersWatchUserOutputRecentNotificationsElementPostComment(
             postId: self.postId,
             userId: self.userId,
             commentText: self.commentText
         )
     }
-    
 }
     
 
-public struct UsersWatchUserResponseBookmarksValue: ArriClientModel {
+public struct UsersWatchUserOutputBookmarksValue: ArriClientModel {
     public var postId: String = ""
     public var userId: String = ""
     public init(
@@ -12529,8 +12846,8 @@ public struct UsersWatchUserResponseBookmarksValue: ArriClientModel {
     }
     public init() {}
     public init(json: JSON) {
-        self.postId = json["postId"].string ?? ""
-        self.userId = json["userId"].string ?? ""
+        self.postId = json["postId"]?.string ?? ""
+        self.userId = json["userId"]?.string ?? ""
     }
     public init(JSONData: Data) {
         do {
@@ -12543,7 +12860,7 @@ public struct UsersWatchUserResponseBookmarksValue: ArriClientModel {
     }
     public init(JSONString: String) {
         do {
-            let json = try JSON(data: JSONString.data(using: .utf8) ?? Data())
+            let json = try JSON(parsing: JSONString)
             self.init(json: json) 
         } catch {
             print("[WARNING] Error parsing JSON: \(error)")
@@ -12566,13 +12883,63 @@ public struct UsersWatchUserResponseBookmarksValue: ArriClientModel {
         __queryParts.append(URLQueryItem(name: "userId", value: self.userId))
         return __queryParts
     }
-    public func clone() -> UsersWatchUserResponseBookmarksValue {
+    public func clone() -> UsersWatchUserOutputBookmarksValue {
 
-        return UsersWatchUserResponseBookmarksValue(
+        return UsersWatchUserOutputBookmarksValue(
             postId: self.postId,
             userId: self.userId
         )
     }
+}
     
+
+public struct ManuallyAddedModel: ArriClientModel {
+    public var hello: String = ""
+    public init(
+        hello: String
+    ) {
+            self.hello = hello
+    }
+    public init() {}
+    public init(json: JSON) {
+        self.hello = json["hello"]?.string ?? ""
+    }
+    public init(JSONData: Data) {
+        do {
+            let json = try JSON(data: JSONData)
+            self.init(json: json)
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public init(JSONString: String) {
+        do {
+            let json = try JSON(parsing: JSONString)
+            self.init(json: json) 
+        } catch {
+            print("[WARNING] Error parsing JSON: \(error)")
+            self.init()
+        }
+    }
+    public func toJSONString() -> String {
+        var __json = "{"
+
+        __json += "\"hello\":"
+        __json += serializeString(input: self.hello)
+        __json += "}"
+        return __json
+    }
+    public func toURLQueryParts() -> [URLQueryItem] {
+        var __queryParts: [URLQueryItem] = []
+        __queryParts.append(URLQueryItem(name: "hello", value: self.hello))
+        return __queryParts
+    }
+    public func clone() -> ManuallyAddedModel {
+
+        return ManuallyAddedModel(
+            hello: self.hello
+        )
+    }
 }
     

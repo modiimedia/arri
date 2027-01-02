@@ -22,6 +22,8 @@ jobs:
           sdk: 3.7.2
       - name: Setup Golang
         uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
       - name: Setup pnpm
         uses: pnpm/action-setup@v2
         with:
@@ -70,17 +72,19 @@ jobs:
         uses: gradle/actions/setup-gradle@v3
       - name: Setup Golang
         uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
       - name: Setup pnpm
         uses: pnpm/action-setup@v2
         with:
           version: 10.6.3
-      # temporary work around for https://github.com/swift-actions/setup-swift/issues/681 and https://github.com/swift-actions/setup-swift/issues/709
+      # Swift isn't set up on Windows: https://github.com/swift-actions/setup-swift/issues/681 and https://github.com/swift-actions/setup-swift/issues/709
       - if: matrix.os != 'windows-latest'
         name: Setup Swift
-        # uses: swift-actions/setup-swift@v2
-        uses: redsun82/setup-swift@b2b6f77ab14f6a9b136b520dc53ec8eca27d2b992 # temporary work around for https://github.com/swift-actions/setup-swift/issues/591
+        # v3 installs through swiftly, so it has every release (v2 stops at 6.2.1)
+        uses: swift-actions/setup-swift@364295d9c23900ce04d4e5cc708387921b4e50f9 # v3.0.0-beta.1
         with:
-          swift-version: '5.10'
+          swift-version: '6.4'
       - name: Install Node.js
         uses: actions/setup-node@v4
         with:
@@ -108,6 +112,22 @@ jobs:
         run: pnpm server-output-test --configuration windows-ci
       - if: matrix.os != 'windows-latest'
         run: pnpm server-output-test
+  swift-minimum-version:
+    # the Swift packages declare swift-tools-version 6.0, so they have to build with Swift 6.0
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Swift
+        uses: swift-actions/setup-swift@364295d9c23900ce04d4e5cc708387921b4e50f9 # v3.0.0-beta.1
+        with:
+          swift-version: '6.0'
+      - name: Build Swift client
+        run: swift build --build-tests
+        working-directory: languages/swift/swift-client
+      - name: Build Swift codegen reference
+        run: swift build --build-tests
+        working-directory: languages/swift/swift-codegen-reference
   integration-tests-ts-server:
     if: github.event.pull_request.draft == false
     runs-on: ubuntu-22.04
@@ -137,10 +157,10 @@ jobs:
         with:
           version: 10.6.3
       - name: Setup Swift
-        # uses: swift-actions/setup-swift@v2
-        uses: redsun82/setup-swift@b2b6f77ab14f6a9b136b520dc53ec8eca27d2b99 # temporary work around for https://github.com/swift-actions/setup-swift/issues/591
+        # v3 installs through swiftly, so it has every release (v2 stops at 6.2.1)
+        uses: swift-actions/setup-swift@364295d9c23900ce04d4e5cc708387921b4e50f9 # v3.0.0-beta.1
         with:
-          swift-version: '5.10'
+          swift-version: '6.4'
       - name: Install Node.js
         uses: actions/setup-node@v4
         with:
@@ -183,15 +203,17 @@ jobs:
         uses: gradle/actions/setup-gradle@v3
       - name: Setup Golang
         uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
       - name: Setup pnpm
         uses: pnpm/action-setup@v2
         with:
           version: 10.6.3
       - name: Setup Swift
-        # uses: swift-actions/setup-swift@v2
-        uses: redsun82/setup-swift@b2b6f77ab14f6a9b136b520dc53ec8eca27d2b99 # temporary work around for https://github.com/swift-actions/setup-swift/issues/591
+        # v3 installs through swiftly, so it has every release (v2 stops at 6.2.1)
+        uses: swift-actions/setup-swift@364295d9c23900ce04d4e5cc708387921b4e50f9 # v3.0.0-beta.1
         with:
-          swift-version: '5.10'
+          swift-version: '6.4'
       - name: Install Node.js
         uses: actions/setup-node@v4
         with:
